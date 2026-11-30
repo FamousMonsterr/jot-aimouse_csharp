@@ -205,18 +205,17 @@ public enum AiMouseProtocol {
         }
 
         // 1. Report 0xA5: Bluetooth HID / USB Audio stream
-        // Header layout (7 bytes, verified against AiMouse M108L / Telink HOGP):
+        // Header layout (7 bytes, verified live on AiMouse M108L / Telink HOGP):
         //   [0] = 0xA5 (reportID)
         //   [3] bit 7 = sample rate flag (1 → 16 kHz, 0 → 8 kHz)
-        //   [4] = per-packet ADPCM stepIndex (int8, clamped 0...88)
-        //   [5..6] = per-packet ADPCM predictor ((uint8(b5) << 8) + int8(b6), truncated to int16)
+        //   [4] = per-packet ADPCM stepIndex (0...88)
+        //   [5..6] = big-endian Int16 initial ADPCM predictor
         //   [7...] = 57-byte (0x39) or 114-byte (0x72) IMA ADPCM payload, HIGH nibble first
         if reportID == 0xA5 {
             guard bytes.count > 7 else { return nil }
             let sampleRateHz = ((bytes[3] >> 7) & 1) == 1 ? 16_000 : 8_000
-            let stepIndex = Int32(Int8(bitPattern: bytes[4]))
-            let rawPred = (Int32(bytes[5]) << 8) + Int32(Int8(bitPattern: bytes[6]))
-            let predictor = Int32(Int16(truncatingIfNeeded: rawPred))
+            let stepIndex = Int32(bytes[4])
+            let predictor = Int32(Int16(bitPattern: (UInt16(bytes[5]) << 8) | UInt16(bytes[6])))
 
             var payload = Data(bytes[7...])
             // macOS IOHID sometimes zero-pads a 64-byte (57B payload) report to MaxInputReportSize (121B).
@@ -282,13 +281,15 @@ public enum AiMouseProtocol {
     public static func classifyControlCommand(_ cmd: UInt8) -> ParsedEvent? {
         switch cmd {
         // MARK: Key 1 — Primary Voice Button (MicLink keyType = 3)
+        // NOTE: 0x62 (OpenMic ACK) and 0x63 (CloseMic ACK) are echoed back by AiMouse M108L
+        // when the host opens/closes the mouse microphone — they MUST be ignored as ACKs below!
         case 0x33, 0xB0:
             return .button(.voicePrimary, gesture: .shortClick, rawCode: cmd)
         case 0x40:
             return .button(.voicePrimary, gesture: .doubleClick, rawCode: cmd)
-        case 0x37, 0xB2, 0x62, 0x5A, 0x9C:
+        case 0x37, 0xB2, 0x5A, 0x9C:
             return .button(.voicePrimary, gesture: .longPressDown, rawCode: cmd)
-        case 0x38, 0xB3, 0x63, 0x9D, 0x93, 0x9A:
+        case 0x38, 0xB3, 0x9D, 0x93, 0x9A:
             return .button(.voicePrimary, gesture: .longPressUp, rawCode: cmd)
 
         // MARK: Key 2 — Translate / Search Button (MicLink keyType = 4)
@@ -335,8 +336,8 @@ public enum AiMouseProtocol {
         case 0x9B:
             return .button(.cancel, gesture: .shortClick, rawCode: cmd)
 
-        // Keepalive / battery / DPI / LED ack packets — ignore silently
-        case 0x00, 0x10, 0x64, 0x65, 0x68, 0x69, 0x6A, 0x6B, 0x6C, 0x6D, 0x6E, 0x70, 0x80, 0x81, 0x82:
+        // Keepalive / OpenMic(0x62) / CloseMic(0x63) / LED(0x64,0x65) / battery / DPI ack packets — ignore silently
+        case 0x00, 0x10, 0x62, 0x63, 0x64, 0x65, 0x68, 0x69, 0x6A, 0x6B, 0x6C, 0x6D, 0x6E, 0x70, 0x80, 0x81, 0x82:
             return nil
 
         default:

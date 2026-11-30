@@ -745,27 +745,38 @@ private struct MicScreen: View {
     @State private var deadCheck: Timer?
     @State private var maxLevel: Float = 0
     @State private var settled = false
+    @State private var player: AVAudioPlayer?
+    @State private var isPlayingBack = false
     @State private var denied = AVCaptureDevice.authorizationStatus(for: .audio) == .denied
         || AVCaptureDevice.authorizationStatus(for: .audio) == .restricted
+
+    private var scratchURL: URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("onboarding-mic-test.caf")
+    }
 
     private var canListen: Bool {
         audioSource == .mouseMic ? aiMouseEngine.isConnected : granted
     }
 
     private var headline: String {
+        if heard { return "Loud and clear!" }
         if canListen { return "Say hello." }
         if audioSource == .mouseMic { return "Mouse not connected." }
         return denied ? "The mic is switched off." : "Turn on the mic."
     }
 
     private var sub: String {
-        if heard { return "Heard you loud and clear." }
+        if heard {
+            return audioSource == .mouseMic
+                ? "Jot received your voice from your AI Mouse microphone. You can play back the clip or continue."
+                : "Your Mac microphone is working great."
+        }
         if audioSource == .mouseMic {
             return aiMouseEngine.isConnected
-                ? "Speak into your AI Mouse built-in microphone — Jot is checking the Bluetooth ADPCM audio stream."
+                ? "Speak a few words into your AI Mouse built-in microphone — watch the level bar move."
                 : "Connect your AI Mouse first, or switch to your Mac microphone below."
         }
-        if granted { return "Jot is listening — this just checks your mic." }
+        if granted { return "Jot is listening — speak a few words to check your mic." }
         return denied
             ? "macOS only asks once. Turn Jot AI Mouse on under Privacy & Security → Microphone, then come back."
             : "macOS asks once. Jot only ever records while you're dictating."
@@ -783,6 +794,7 @@ private struct MicScreen: View {
                 .frame(width: 420)
                 .onChange(of: audioSource) { _, newSource in
                     settings.setAiMouseAudioSource(newSource)
+                    stopPlayback()
                     heard = false
                     speechFrames = 0
                     stopMeter()
@@ -796,20 +808,59 @@ private struct MicScreen: View {
                         WaveformView(level: level, processing: false)
                             .opacity(heard ? 0 : 1)
                         if heard {
-                            Image(systemName: "checkmark.circle.fill")
-                                .font(.system(size: 26))
-                                .foregroundStyle(JotUI.Colors.success)
-                                .transition(.scale.combined(with: .opacity))
+                            HStack(spacing: 8) {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.system(size: 22))
+                                    .foregroundStyle(JotUI.Colors.success)
+                                Text("Voice detected · \(Int(min(100, maxLevel * 100)))%")
+                                    .font(JotUI.TypeScale.body())
+                                    .foregroundStyle(JotUI.Colors.onSurface)
+                            }
+                            .transition(.scale.combined(with: .opacity))
                         }
                     }
-                    .frame(width: 200, height: 48)
+                    .frame(width: 240, height: 48)
                     .background(Capsule().fill(JotUI.Colors.surface).shadow(color: .black.opacity(0.15), radius: 10, y: 2))
                     .animation(JotMotion.expressiveDefaultSpatial, value: heard)
-                    .animation(JotMotion.defaultEffects, value: maxLevel >= 0.06)
-                    .onAppear(perform: startMeter)
-                    .onDisappear(perform: stopMeter)
-                    .onReceive(NotificationCenter.default.publisher(for: .onboardingWindowClosed)) { _ in
+                    .onAppear {
+                        aiMouseEngine.interceptForTesting = true
+                        startMeter()
+                    }
+                    .onDisappear {
+                        aiMouseEngine.interceptForTesting = false
+                        stopPlayback()
                         stopMeter()
+                    }
+                    .onReceive(NotificationCenter.default.publisher(for: .onboardingWindowClosed)) { _ in
+                        aiMouseEngine.interceptForTesting = false
+                        stopPlayback()
+                        stopMeter()
+                    }
+
+                    // Live numeric level bar so the user immediately sees whether real voice signal is arriving.
+                    if !heard {
+                        VStack(spacing: 4) {
+                            GeometryReader { geo in
+                                ZStack(alignment: .leading) {
+                                    Capsule().fill(JotUI.Colors.surfaceContainer)
+                                    Capsule()
+                                        .fill(level > 0.14 ? JotUI.Colors.success : JotUI.Colors.primary)
+                                        .frame(width: max(6, geo.size.width * CGFloat(min(1, level))))
+                                        .animation(.linear(duration: 0.06), value: level)
+                                }
+                            }
+                            .frame(width: 260, height: 8)
+
+                            HStack(spacing: 10) {
+                                Text("Level: \(Int(min(100, level * 100)))%")
+                                Text("Peak: \(Int(min(100, maxLevel * 100)))%")
+                                if audioSource == .mouseMic, aiMouseEngine.audioPacketsReceived > 0 {
+                                    Text("\(aiMouseEngine.lastAudioSampleRateHz / 1000) kHz · \(aiMouseEngine.audioPacketsReceived) pkts")
+                                }
+                            }
+                            .font(JotUI.TypeScale.code)
+                            .foregroundStyle(JotUI.Colors.onSurfaceVariant)
+                        }
                     }
 
                     if let status = micStatus {
@@ -818,11 +869,11 @@ private struct MicScreen: View {
                             .foregroundStyle(status.bad ? JotUI.Colors.error : JotUI.Colors.onSurfaceVariant)
                             .multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: 380)
+                            .frame(maxWidth: 400)
                             .transition(.opacity)
                     }
 
-                    if audioSource == .systemMic && inputs.count > 1 {
+                    if audioSource == .systemMic && inputs.count > 1 && !heard {
                         Picker("", selection: Binding(
                             get: { selectedInput ?? AudioInputDevices.currentDefaultID() },
                             set: { newValue in
@@ -845,10 +896,29 @@ private struct MicScreen: View {
                         .font(JotUI.TypeScale.labelSmall())
                     }
 
-                    Button("Continue without speaking") { advance() }
-                        .buttonStyle(.plain)
-                        .font(JotUI.TypeScale.labelSmall())
-                        .foregroundStyle(JotUI.Colors.onSurfaceVariant)
+                    if heard {
+                        HStack(spacing: JotUI.Spacing.s) {
+                            Button(isPlayingBack ? "Playing…" : "Play back test audio") {
+                                playRecordedClip()
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(isPlayingBack)
+
+                            Button("Test again") {
+                                stopPlayback()
+                                heard = false
+                                speechFrames = 0
+                                startMeter()
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                        PrimaryButton(title: "Continue") { advance() }
+                    } else {
+                        Button("Continue without speaking") { advance() }
+                            .buttonStyle(.plain)
+                            .font(JotUI.TypeScale.labelSmall())
+                            .foregroundStyle(JotUI.Colors.onSurfaceVariant)
+                    }
                 } else if audioSource == .systemMic {
                     PermissionCard(
                         icon: "mic.fill",
@@ -890,11 +960,12 @@ private struct MicScreen: View {
         }
         .onChange(of: level) { _, value in
             guard !heard else { return }
-            if value > 0.16 {
+            if value > 0.14 {
                 speechFrames += 1
-                if speechFrames >= 6 {
+                if speechFrames >= 5 {
                     heard = true
-                    advance(after: 0.9)
+                    // Stop meter cleanly so the CAF file flushes and can be played back immediately!
+                    stopMeter(deleteScratch: false)
                 }
             } else {
                 speechFrames = max(0, speechFrames - 1)
@@ -906,10 +977,41 @@ private struct MicScreen: View {
         guard !advancing else { return }
         advancing = true
         Task { @MainActor in
-            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-            stopMeter()
+            if delay > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            }
+            stopPlayback()
+            stopMeter(deleteScratch: true)
+            aiMouseEngine.interceptForTesting = false
             onNext()
         }
+    }
+
+    private func playRecordedClip() {
+        stopPlayback()
+        guard FileManager.default.fileExists(atPath: scratchURL.path) else { return }
+        do {
+            let p = try AVAudioPlayer(contentsOf: scratchURL)
+            p.prepareToPlay()
+            p.play()
+            player = p
+            isPlayingBack = true
+            let dur = max(0.4, p.duration)
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: UInt64((dur + 0.15) * 1_000_000_000))
+                if player === p {
+                    isPlayingBack = false
+                }
+            }
+        } catch {
+            Log.ui.error("mic check playback failed: \(error)")
+        }
+    }
+
+    private func stopPlayback() {
+        player?.stop()
+        player = nil
+        isPlayingBack = false
     }
 
     private var micStatus: (text: String, bad: Bool)? {
@@ -920,8 +1022,7 @@ private struct MicScreen: View {
                 return ("No audio frames arrived from \(name). Check Input Monitoring or switch to Mac Microphone above.", true)
             }
             if aiMouseEngine.audioPacketsReceived > 0 {
-                let khz = aiMouseEngine.lastAudioSampleRateHz / 1000
-                return ("Receiving \(khz) kHz Bluetooth audio from \(name) (\(aiMouseEngine.audioPacketsReceived) packets) — speak close to the mouse.", false)
+                return ("Stream active from \(name) — say a couple of words clearly near the mouse.", false)
             }
             return ("Opening built-in microphone on \(name)…", false)
         }
@@ -948,6 +1049,7 @@ private struct MicScreen: View {
         meterTicks = 0
         deadDevice = false
         maxLevel = 0
+        level = 0
         settled = false
         deadCheck?.invalidate()
         deadCheck = Timer.scheduledTimer(withTimeInterval: 4.0, repeats: false) { _ in
@@ -956,7 +1058,7 @@ private struct MicScreen: View {
                 settled = true
             }
         }
-        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("onboarding-mic-test.caf")
+        try? FileManager.default.removeItem(at: scratchURL)
         if audioSource == .mouseMic {
             let capture = AiMouseAudioCapture(mouseEngine: aiMouseEngine)
             capture.onLevel = { value in
@@ -966,7 +1068,7 @@ private struct MicScreen: View {
                     maxLevel = max(maxLevel, value)
                 }
             }
-            try? capture.start(writingTo: scratch, pcmSink: nil)
+            try? capture.start(writingTo: scratchURL, pcmSink: nil)
             mouseMeter = capture
         } else {
             let engine = AudioCaptureEngine()
@@ -977,23 +1079,26 @@ private struct MicScreen: View {
                     maxLevel = max(maxLevel, value)
                 }
             }
-            try? engine.start(writingTo: scratch)
+            try? engine.start(writingTo: scratchURL)
             macMeter = engine
         }
     }
 
-    private func stopMeter() {
-        if let engine = macMeter {
-            Task.detached(priority: .utility) { _ = await engine.stop() }
-        }
-        if let capture = mouseMeter {
-            Task.detached(priority: .utility) { _ = await capture.stop() }
-        }
+    private func stopMeter(deleteScratch: Bool = true) {
+        let mac = macMeter
+        let mouse = mouseMeter
         macMeter = nil
         mouseMeter = nil
         deadCheck?.invalidate()
         deadCheck = nil
-        try? FileManager.default.removeItem(at: FileManager.default.temporaryDirectory.appendingPathComponent("onboarding-mic-test.caf"))
+        let url = scratchURL
+        Task.detached(priority: .utility) {
+            if let mac { _ = await mac.stop() }
+            if let mouse { _ = await mouse.stop() }
+            if deleteScratch {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
     }
 }
 

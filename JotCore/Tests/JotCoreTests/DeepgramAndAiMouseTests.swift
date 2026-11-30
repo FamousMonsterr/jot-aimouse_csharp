@@ -100,17 +100,24 @@ final class DeepgramAndAiMouseTests: XCTestCase {
         XCTAssertEqual(Array(closeMic.prefix(5)), [0xA6, 0x03, 0x4D, 0x63, 0x4C])
     }
 
+    func testHIDReportA6IgnoresMicAndLedAckCodes() {
+        // 0x62 (OpenMic ACK), 0x63 (CloseMic ACK), 0x64 (OpenLed ACK), 0x65 (CloseLed ACK) must NOT fire button presses.
+        for ack: UInt8 in [0x62, 0x63, 0x64, 0x65] {
+            XCTAssertNil(AiMouseProtocol.parseHIDReport(reportID: 0xA6, data: Data([0xA6, 0x03, 0x4D, ack, 0x4C])))
+        }
+    }
+
     func testHIDReportA5HeaderSampleRateAndPredictor() {
-        // bytes[3] = 0x80 → bit 7 = 1 → 16 kHz; bytes[4] = 12 (stepIndex); bytes[5..6] = 0x01, 0x20 → predictor 288
-        var pkt16k = Data([0xA5, 0x01, 0x02, 0x80, 12, 0x01, 0x20])
+        // Real AiMouse M108L packet header: bytes[3] = 0x80 (16 kHz), bytes[4] = 0x1D (29), bytes[5..6] = FE D2 (-302)
+        var pkt16k = Data([0xA5, 0x77, 0x41, 0x80, 0x1D, 0xFE, 0xD2])
         let audio = Data(repeating: 0xAB, count: 57)
         pkt16k.append(audio)
         XCTAssertEqual(
             AiMouseProtocol.parseHIDReport(reportID: 0xA5, data: pkt16k),
             .audioADPCM(AiMouseProtocol.AudioFrame(
                 payload: audio,
-                initialPredictor: 288,
-                initialStepIndex: 12,
+                initialPredictor: -302,
+                initialStepIndex: 29,
                 highNibbleFirst: true,
                 sampleRateHz: 16_000
             ))

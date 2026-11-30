@@ -55,15 +55,21 @@ All buttons and double-click actions are customizable in **Settings → AI Mouse
 
 ## Quick Start (macOS 14+) / Быстрый старт
 
-### 1. Build without Xcode (Command Line Tools only)
+### 1. Build, Sign & Install without Xcode (Command Line Tools only)
 ```bash
 git clone https://github.com/FamousMonsterr/jot-aimouse-deepgram.git
 cd jot-aimouse-deepgram
-./scripts/build-spm.sh
-open "build/Jot AI Mouse.app"
+
+# Optional (recommended once): create a persistent local code-signing cert so
+# macOS Input Monitoring & Accessibility permissions survive future updates:
+./scripts/setup-local-signing.sh
+
+# Build, sign, and install into /Applications/Jot AI Mouse.app:
+./scripts/build-spm.sh --install
+open "/Applications/Jot AI Mouse.app"
 ```
 
-*(Optionally move `build/Jot AI Mouse.app` into `/Applications/`.)*
+See [VERSION](VERSION) and [CHANGELOG.md](CHANGELOG.md) for release history.
 
 ### 2. Get a Free Deepgram API Key (BYOK)
 1. Create a free account at [console.deepgram.com](https://console.deepgram.com) (Deepgram includes free starter credits — \$200 for new accounts).
