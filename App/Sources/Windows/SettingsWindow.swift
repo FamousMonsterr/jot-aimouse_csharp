@@ -30,11 +30,12 @@ final class MainWindowController: NSWindowController {
         store: HistoryStore?,
         aiMouseEngine: AiMouseHIDEngine,
         onRetry: @escaping (DictationRecord) -> Void,
-        onDeleteAllHistory: @escaping () -> Void
+        onDeleteAllHistory: @escaping () -> Void,
+        onRunSetupWizard: @escaping () -> Void = {}
     ) {
         model = MainWindowModel()
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 900, height: 610),
+            contentRect: NSRect(x: 0, y: 0, width: 920, height: 640),
             styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -51,7 +52,8 @@ final class MainWindowController: NSWindowController {
             store: store,
             aiMouseEngine: aiMouseEngine,
             onRetry: onRetry,
-            onDeleteAllHistory: onDeleteAllHistory
+            onDeleteAllHistory: onDeleteAllHistory,
+            onRunSetupWizard: onRunSetupWizard
         ))
     }
 
@@ -116,7 +118,7 @@ enum MainSection: String, CaseIterable, Identifiable {
 
 @MainActor
 final class MainWindowModel: ObservableObject {
-    @Published var selection: MainSection = .history
+    @Published var selection: MainSection = .aiMouse
 }
 
 private struct MainView: View {
@@ -125,6 +127,7 @@ private struct MainView: View {
     let aiMouseEngine: AiMouseHIDEngine
     let onRetry: (DictationRecord) -> Void
     let onDeleteAllHistory: () -> Void
+    let onRunSetupWizard: () -> Void
 
     var body: some View {
         HStack(spacing: 0) {
@@ -132,7 +135,7 @@ private struct MainView: View {
             Divider()
             detail
         }
-        .frame(minWidth: 900, minHeight: 610)
+        .frame(minWidth: 920, minHeight: 640)
     }
 
     private var sidebar: some View {
@@ -178,9 +181,9 @@ private struct MainView: View {
             case .dictionary:
                 DictionaryView()
             case .aiMouse:
-                AiMousePane(engine: aiMouseEngine).formStyle(.grouped)
+                AiMousePane(engine: aiMouseEngine, onRunSetupWizard: onRunSetupWizard).formStyle(.grouped)
             case .general:
-                GeneralPane().formStyle(.grouped)
+                GeneralPane(onRunSetupWizard: onRunSetupWizard).formStyle(.grouped)
             case .dictation:
                 DictationPane().formStyle(.grouped)
             case .privacy:
@@ -234,33 +237,54 @@ private struct SidebarRow: View {
 
 struct AiMousePane: View {
     @ObservedObject var engine: AiMouseHIDEngine
+    let onRunSetupWizard: () -> Void
     private let settings = SettingsStore()
 
     @State private var enabled = SettingsStore().aiMouseEnabled
     @State private var audioSource = SettingsStore().aiMouseAudioSource
+    @State private var primaryClickAction = SettingsStore().aiMousePrimaryButtonAction
+    @State private var primaryDoubleClickAction = SettingsStore().aiMousePrimaryDoubleClickAction
     @State private var secondaryAction = SettingsStore().aiMouseSecondaryButtonAction
+    @State private var secondaryDoubleClickAction = SettingsStore().aiMouseSecondaryDoubleClickAction
     @State private var aiButtonAction = SettingsStore().aiMouseAiButtonAction
+    @State private var sideButtonAction = SettingsStore().aiMouseSideButtonAction
+    @State private var ledSync = SettingsStore().aiMouseLedSyncEnabled
+    @State private var testMode = false
     @State private var learning = false
     @State private var learnedNote: String?
 
     var body: some View {
         Form {
             Section {
-                HStack(spacing: 10) {
+                HStack(spacing: 12) {
                     statusIcon
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(statusHeadline)
-                            .font(JotUI.TypeScale.body())
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text(statusHeadline)
+                                .font(JotUI.TypeScale.body())
+                            if let pct = engine.detectedMouse?.batteryPercent {
+                                Label("\(pct)%", systemImage: "battery.100")
+                                    .font(JotUI.TypeScale.labelSmall())
+                                    .foregroundStyle(JotUI.Colors.success)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1)
+                                    .background(Capsule().fill(JotUI.Colors.success.opacity(0.14)))
+                            }
+                        }
                         Text(statusSubtitle)
                             .font(JotUI.TypeScale.labelSmall())
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
                     if case .permissionDenied = engine.connectionState {
-                        Button("Open Input Monitoring") {
+                        Button("Grant Input Monitoring") {
+                            _ = AiMouseHIDEngine.requestInputMonitoringPermission()
                             NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent")!)
                         }
                         .buttonStyle(.borderedProminent)
+                    } else {
+                        Button("Setup Wizard…", action: onRunSetupWizard)
+                            .buttonStyle(.bordered)
                     }
                 }
                 .padding(.vertical, 2)
@@ -269,14 +293,47 @@ struct AiMousePane: View {
                     .onChange(of: enabled) { _, val in
                         settings.setAiMouseEnabled(val)
                     }
+
+                Toggle("Sync mouse LED indicator while recording", isOn: $ledSync)
+                    .onChange(of: ledSync) { _, val in
+                        settings.setAiMouseLedSyncEnabled(val)
+                    }
             } header: {
-                Text("Bluetooth / 2.4 GHz AI Mouse")
+                Text("Identified AI Mouse")
             } footer: {
-                Text("Supports VenFish, MicLink, and Telink Bluetooth AI mice (including AiMouse M108L). Quit MicLink Pro so it doesn't intercept mouse buttons or open Baidu. macOS requires Input Monitoring & Bluetooth permissions.")
+                Text("Supports VenFish, MicLink, and Telink Bluetooth & 2.4 GHz AI mice (including AiMouse M108L). Quit MicLink Pro so it doesn't intercept mouse buttons or open Baidu.")
             }
 
             Section {
-                Picker("Microphone when using mouse button", selection: $audioSource) {
+                Toggle("Test buttons here (pause live dictation while testing)", isOn: $testMode)
+                    .onChange(of: testMode) { _, active in
+                        engine.interceptForTesting = active
+                    }
+
+                HStack(spacing: 10) {
+                    Image(systemName: engine.lastButtonEvent != nil ? "checkmark.circle.fill" : "cursorarrow.click.2")
+                        .foregroundStyle(engine.lastButtonEvent != nil ? JotUI.Colors.success : .secondary)
+                    if let ev = engine.lastButtonEvent {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(ev.button.displayName)
+                                .font(JotUI.TypeScale.body())
+                            Text("\(ev.gesture.displayName) · 0x\(String(format: "%02X", ev.rawCode)) · \(ev.transport)")
+                                .font(JotUI.TypeScale.code)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Text("Press any button on your mouse (Click, Double-Click, or Hold) to identify it here.")
+                            .font(JotUI.TypeScale.labelSmall())
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }
+            } header: {
+                Text("Interactive Button Checker")
+            }
+
+            Section {
+                Picker("Microphone source", selection: $audioSource) {
                     ForEach(SettingsStore.AiMouseAudioSource.allCases) { src in
                         Text(src.displayName).tag(src)
                     }
@@ -285,7 +342,25 @@ struct AiMousePane: View {
                     settings.setAiMouseAudioSource(src)
                 }
 
-                Picker("Secondary Voice / Translate button", selection: $secondaryAction) {
+                Picker("Voice Button (Key 1) — Short Click", selection: $primaryClickAction) {
+                    ForEach(SettingsStore.AiMouseButtonAction.allCases) { act in
+                        Text(act.displayName).tag(act)
+                    }
+                }
+                .onChange(of: primaryClickAction) { _, act in
+                    settings.setAiMousePrimaryButtonAction(act)
+                }
+
+                Picker("Voice Button (Key 1) — Double Click", selection: $primaryDoubleClickAction) {
+                    ForEach(SettingsStore.AiMouseButtonAction.allCases) { act in
+                        Text(act.displayName).tag(act)
+                    }
+                }
+                .onChange(of: primaryDoubleClickAction) { _, act in
+                    settings.setAiMousePrimaryDoubleClickAction(act)
+                }
+
+                Picker("Translate / Search (Key 2) — Click / Hold", selection: $secondaryAction) {
                     ForEach(SettingsStore.AiMouseButtonAction.allCases) { act in
                         Text(act.displayName).tag(act)
                     }
@@ -294,7 +369,16 @@ struct AiMousePane: View {
                     settings.setAiMouseSecondaryButtonAction(act)
                 }
 
-                Picker("AI / Extra button", selection: $aiButtonAction) {
+                Picker("Translate / Search (Key 2) — Double Click", selection: $secondaryDoubleClickAction) {
+                    ForEach(SettingsStore.AiMouseButtonAction.allCases) { act in
+                        Text(act.displayName).tag(act)
+                    }
+                }
+                .onChange(of: secondaryDoubleClickAction) { _, act in
+                    settings.setAiMouseSecondaryDoubleClickAction(act)
+                }
+
+                Picker("AI Button (Key 3)", selection: $aiButtonAction) {
                     ForEach(SettingsStore.AiMouseButtonAction.allCases) { act in
                         Text(act.displayName).tag(act)
                     }
@@ -302,10 +386,19 @@ struct AiMousePane: View {
                 .onChange(of: aiButtonAction) { _, act in
                     settings.setAiMouseAiButtonAction(act)
                 }
+
+                Picker("Side Buttons (Key 4 / Key 5)", selection: $sideButtonAction) {
+                    ForEach(SettingsStore.AiMouseButtonAction.allCases) { act in
+                        Text(act.displayName).tag(act)
+                    }
+                }
+                .onChange(of: sideButtonAction) { _, act in
+                    settings.setAiMouseSideButtonAction(act)
+                }
             } header: {
-                Text("Audio & Button Mapping")
+                Text("Microphone & All 5 Mouse Buttons")
             } footer: {
-                Text("Hold the primary Voice button on your mouse to dictate, release to insert text at your cursor. Use \"AI Mouse Built-in Mic\" on Mac mini / desktops without a microphone.")
+                Text("Short-clicking Key 1 toggles hands-free dictation (1 click start, 1 click stop); holding Key 1 always works as Push-to-Talk. Use \"AI Mouse Built-in Mic\" on Mac mini / desktops without a mic.")
             }
 
             Section {
@@ -321,7 +414,7 @@ struct AiMousePane: View {
                                 Task { @MainActor in
                                     engine.setCustomPrimaryCodes(down: code, up: nil)
                                     learning = false
-                                    learnedNote = String(format: "Bound custom down code 0x%02X to primary Voice button.", code)
+                                    learnedNote = String(format: "Bound custom code 0x%02X to primary Voice button.", code)
                                 }
                             }
                         }
@@ -343,6 +436,15 @@ struct AiMousePane: View {
                         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Bluetooth")!)
                     }
                     .buttonStyle(.link)
+                    Button("Open Log…") {
+                        let logURL = FileLayout.appSupportRoot.appendingPathComponent("aimouse.log")
+                        if FileManager.default.fileExists(atPath: logURL.path) {
+                            NSWorkspace.shared.activateFileViewerSelecting([logURL])
+                        } else {
+                            NSWorkspace.shared.open(FileLayout.appSupportRoot)
+                        }
+                    }
+                    .buttonStyle(.link)
                 }
                 if let learnedNote {
                     Text(learnedNote)
@@ -350,7 +452,7 @@ struct AiMousePane: View {
                         .foregroundStyle(JotUI.Colors.success)
                 }
             } header: {
-                Text("Custom Firmware & Permissions")
+                Text("Custom Firmware & Diagnostics")
             }
 
             Section {
@@ -359,13 +461,20 @@ struct AiMousePane: View {
                         .font(JotUI.TypeScale.code)
                         .foregroundStyle(.secondary)
                 }
+                if engine.audioPacketsReceived > 0 {
+                    LabeledContent("Mouse mic stream") {
+                        Text("\(engine.audioPacketsReceived) packets @ \(engine.lastAudioSampleRateHz / 1000) kHz")
+                            .font(JotUI.TypeScale.code)
+                            .foregroundStyle(JotUI.Colors.success)
+                    }
+                }
                 if engine.recentPackets.isEmpty {
-                    Text("Press a Voice or AI button on your mouse to see live HID / BLE packets here.")
+                    Text("Press a Voice, Translate, or AI button on your mouse to see live HID / BLE packets here.")
                         .font(JotUI.TypeScale.labelSmall())
                         .foregroundStyle(.secondary)
                 } else {
                     VStack(alignment: .leading, spacing: 4) {
-                        ForEach(engine.recentPackets.prefix(8)) { pkt in
+                        ForEach(engine.recentPackets.prefix(10)) { pkt in
                             HStack(spacing: 8) {
                                 Text(pkt.transport)
                                     .font(JotUI.TypeScale.code)
@@ -385,6 +494,12 @@ struct AiMousePane: View {
                 }
             } header: {
                 Text("Live Hardware Monitor")
+            }
+        }
+        .onDisappear {
+            if testMode {
+                testMode = false
+                engine.interceptForTesting = false
             }
         }
     }
@@ -414,6 +529,9 @@ struct AiMousePane: View {
         case .connected(let name, _):
             return "\(name) connected"
         case .permissionDenied:
+            if let info = engine.detectedMouse {
+                return "\(info.name) detected — Input Monitoring needed"
+            }
             return "Input Monitoring permission required"
         case .scanning:
             return "Listening for AI Mouse (Bluetooth / 2.4 GHz)…"
@@ -423,9 +541,13 @@ struct AiMousePane: View {
     }
 
     private var statusSubtitle: String {
+        if let info = engine.detectedMouse {
+            let fw = info.firmwareVersion.map { " · FW \($0)" } ?? ""
+            return "\(info.manufacturer) · \(info.vidPidLabel) · \(info.transport)\(fw)"
+        }
         switch engine.connectionState {
         case .connected(_, let transport):
-            return "Active over \(transport) — hold your mouse Voice button to dictate"
+            return "Active over \(transport)"
         case .permissionDenied:
             return "Enable Jot AI Mouse in System Settings → Privacy & Security → Input Monitoring"
         case .scanning:
@@ -439,8 +561,10 @@ struct AiMousePane: View {
 // MARK: - General
 
 struct GeneralPane: View {
+    let onRunSetupWizard: () -> Void
     private let settings = SettingsStore()
 
+    @State private var keyboardEnabled = SettingsStore().keyboardHotkeyEnabled
     @State private var hotkey = SettingsStore().hotkeyKey
     @State private var doubleTapLock = SettingsStore().doubleTapLockEnabled
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
@@ -448,28 +572,33 @@ struct GeneralPane: View {
     var body: some View {
         Form {
             Section {
-                Picker("Dictation key", selection: $hotkey) {
-                    ForEach(HotkeyKey.allCases, id: \.self) { key in
-                        Text(key.displayName).tag(key)
+                Toggle("Enable optional keyboard hotkey (fn / Option)", isOn: $keyboardEnabled)
+                    .onChange(of: keyboardEnabled) { _, val in
+                        settings.setKeyboardHotkeyEnabled(val)
                     }
-                }
-                .onChange(of: hotkey) { _, newKey in
-                    settings.setHotkeyKey(newKey)
-                }
-                Toggle("Double-tap to lock hands-free", isOn: $doubleTapLock)
-                    .onChange(of: doubleTapLock) { _, enabled in
-                        settings.setDoubleTapLock(enabled)
+                if keyboardEnabled {
+                    Picker("Dictation key", selection: $hotkey) {
+                        ForEach(HotkeyKey.allCases, id: \.self) { key in
+                            Text(key.displayName).tag(key)
+                        }
                     }
+                    .onChange(of: hotkey) { _, newKey in
+                        settings.setHotkeyKey(newKey)
+                    }
+                    Toggle("Double-tap to lock hands-free", isOn: $doubleTapLock)
+                        .onChange(of: doubleTapLock) { _, enabled in
+                            settings.setDoubleTapLock(enabled)
+                        }
+                }
+            } header: {
+                Text("Keyboard Hotkey (Optional)")
             } footer: {
-                Text("Hold to talk. Tap Space while holding to go hands-free. Esc cancels.")
+                Text("Off by default because Jot AI Mouse is built for your Bluetooth AI Mouse buttons. Turn this on only if you also want a keyboard shortcut.")
             }
 
             Section {
-                Toggle("Start Jot at login", isOn: $launchAtLogin)
+                Toggle("Start Jot AI Mouse at login", isOn: $launchAtLogin)
                     .onChange(of: launchAtLogin) { _, enabled in
-                        // The failure-path revert below re-enters onChange with the
-                        // inverted value — this guard stops the bounce from calling
-                        // into SMAppService a second time.
                         guard enabled != (SMAppService.mainApp.status == .enabled) else { return }
                         do {
                             if enabled {
@@ -482,23 +611,18 @@ struct GeneralPane: View {
                             launchAtLogin = SMAppService.mainApp.status == .enabled
                         }
                     }
+                Button("Run AI Mouse Setup Wizard…", action: onRunSetupWizard)
             }
         }
-        // Login-item state lives in macOS, not in our defaults, so it can change
-        // with the app running — System Settings › General › Login Items turns it
-        // off without telling us. A stale ON toggle is worse than cosmetic here:
-        // the onChange guard above compares against the REAL status, so tapping
-        // the stale toggle decides nothing changed and silently does nothing.
-        // Re-reading on appear also covers reopening the window.
         .onAppear {
             launchAtLogin = SMAppService.mainApp.status == .enabled
+            keyboardEnabled = settings.keyboardHotkeyEnabled
             hotkey = settings.hotkeyKey
             doubleTapLock = settings.doubleTapLockEnabled
         }
-        // The other panes guard the same way; these two can move under us from
-        // the DEBUG jot://set driver.
         .onReceive(NotificationCenter.default.publisher(for: .gtSettingDidChange).receive(on: RunLoop.main)) { note in
             switch note.object as? String {
+            case "keyboardHotkeyEnabled": keyboardEnabled = settings.keyboardHotkeyEnabled
             case "hotkeyKey": hotkey = settings.hotkeyKey
             case "doubleTapLock": doubleTapLock = settings.doubleTapLockEnabled
             default: break
@@ -515,6 +639,9 @@ struct DictationPane: View {
     @State private var deepgramLanguage = SettingsStore().deepgramLanguage
     @State private var deepgramModel = SettingsStore().deepgramModel
     @State private var deepgramSmartFormat = SettingsStore().deepgramSmartFormat
+    @State private var deepgramRemoveFillers = SettingsStore().deepgramRemoveFillers
+    @State private var deepgramParagraphs = SettingsStore().deepgramParagraphs
+    @State private var deepgramDictationCommands = SettingsStore().deepgramDictationCommands
     @State private var deepgramLive = SettingsStore().deepgramLiveStreaming
     @State private var sounds = SettingsStore().soundsEnabled
     @State private var smartTranscription = SettingsStore().smartTranscriptionEnabled
@@ -536,7 +663,7 @@ struct DictationPane: View {
                 }
 
                 if provider == .deepgram {
-                    Picker("Language", selection: $deepgramLanguage) {
+                    Picker("Default language", selection: $deepgramLanguage) {
                         ForEach(SettingsStore.DeepgramLanguagePreset.all) { lang in
                             Text(lang.label).tag(lang.code)
                         }
@@ -558,6 +685,21 @@ struct DictationPane: View {
                             settings.setDeepgramSmartFormat(val)
                         }
 
+                    Toggle("Remove filler words (\"ээ\", \"um\", \"uh\")", isOn: $deepgramRemoveFillers)
+                        .onChange(of: deepgramRemoveFillers) { _, val in
+                            settings.setDeepgramRemoveFillers(val)
+                        }
+
+                    Toggle("Auto-split paragraphs on long dictations", isOn: $deepgramParagraphs)
+                        .onChange(of: deepgramParagraphs) { _, val in
+                            settings.setDeepgramParagraphs(val)
+                        }
+
+                    Toggle("Spoken punctuation commands (\"comma\", \"new line\")", isOn: $deepgramDictationCommands)
+                        .onChange(of: deepgramDictationCommands) { _, val in
+                            settings.setDeepgramDictationCommands(val)
+                        }
+
                     Toggle("Live WebSocket streaming (real-time preview)", isOn: $deepgramLive)
                         .onChange(of: deepgramLive) { _, val in
                             settings.setDeepgramLiveStreaming(val)
@@ -565,10 +707,10 @@ struct DictationPane: View {
                         }
                 }
             } header: {
-                Text("Transcription Engine & Language")
+                Text("Transcription Engine & Deepgram Nova-3")
             } footer: {
                 if provider == .deepgram {
-                    Text("Deepgram Nova-3 with \"Auto-detect (multi)\" seamlessly understands Russian, English, code-switching, and 40+ languages. If live streaming drops, Jot automatically falls back to uploading the saved recording.")
+                    Text("Deepgram Nova-3 with \"Auto-detect (multi)\" understands Russian, English, code-switching, and 40+ languages. You can also bind a dedicated English or Russian mouse button in Settings → AI Mouse.")
                 } else {
                     Text("Using Google Gemini speech recognition. Switch to Deepgram Nova-3 for fast multilingual / Russian live streaming.")
                 }
@@ -583,51 +725,43 @@ struct DictationPane: View {
                 Text("The resting dot grows into a Dictate button on hover; click it for hands-free. Off = the pill appears only while dictating.")
             }
 
-            Section {
-                Toggle("Smart transcription", isOn: $smartTranscription)
-                    .onChange(of: smartTranscription) { _, enabled in
-                        settings.setSmartTranscription(enabled)
-                    }
-            } footer: {
-                Text("Removes filler words and applies self-corrections (\"at 2 — actually 3\") as it transcribes. Off = word for word — unless tone matching below is on, which rewrites either way.")
-            }
+            if provider == .gemini {
+                Section {
+                    Toggle("Smart transcription", isOn: $smartTranscription)
+                        .onChange(of: smartTranscription) { _, enabled in
+                            settings.setSmartTranscription(enabled)
+                        }
+                } footer: {
+                    Text("Removes filler words and applies self-corrections as Gemini transcribes.")
+                }
 
-            Section {
-                Toggle("Match tone to the app you're in", isOn: $cleanupPass)
-                    .onChange(of: cleanupPass) { _, enabled in
-                        guard enabled != settings.smartCleanupPassEnabled else { return }
-                        settings.setSmartCleanupPass(enabled)
-                    }
-                Toggle("Better hearing in loud rooms", isOn: $noiseHandling)
-                    .onChange(of: noiseHandling) { _, enabled in
-                        settings.setExperimentalNoiseHandling(enabled)
-                    }
-                Toggle("Live transcription", isOn: $liveTranscription)
-                    .onChange(of: liveTranscription) { _, enabled in
-                        settings.setLiveTranscription(enabled)
-                        // Switching it on is an explicit "try again" — clear the
-                        // streak that suppressed it, but keep the history so the
-                        // footer still tells the truth about how it has gone.
-                        if enabled { LiveStats().clearStreak() }
-                    }
-                    // The legacy transport is a different endpoint entirely, so
-                    // live cannot run alongside it. Disabling the control says so;
-                    // leaving it tappable but inert is the exact silent no-op this
-                    // app keeps writing comments about.
-                    .disabled(settings.usesLegacyTranscribeEndpoint)
-            } header: {
-                Text("Experimental")
-            } footer: {
-                if settings.usesLegacyTranscribeEndpoint {
-                    Text("Live transcription is unavailable while the legacy transcription endpoint is on in Advanced.")
-                } else {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Tone runs a second model over the transcript so email reads like email and chat like chat — it adds about half a second and sends the transcript text once more. Loud rooms judges your voice against the actual room noise instead of a fixed level. Live streams your voice as you speak instead of uploading at the end — if the connection stumbles it quietly falls back to the normal upload, so nothing is ever lost. All off by default.")
-                        // Live failing is invisible by design — it just looks like
-                        // a slower dictation — so without this the question "is it
-                        // actually working?" has no answer.
-                        if let summary = LiveStats().summary {
-                            Text(summary)
+                Section {
+                    Toggle("Match tone to the app you're in", isOn: $cleanupPass)
+                        .onChange(of: cleanupPass) { _, enabled in
+                            guard enabled != settings.smartCleanupPassEnabled else { return }
+                            settings.setSmartCleanupPass(enabled)
+                        }
+                    Toggle("Better hearing in loud rooms", isOn: $noiseHandling)
+                        .onChange(of: noiseHandling) { _, enabled in
+                            settings.setExperimentalNoiseHandling(enabled)
+                        }
+                    Toggle("Gemini live transcription", isOn: $liveTranscription)
+                        .onChange(of: liveTranscription) { _, enabled in
+                            settings.setLiveTranscription(enabled)
+                            if enabled { LiveStats().clearStreak() }
+                        }
+                        .disabled(settings.usesLegacyTranscribeEndpoint)
+                } header: {
+                    Text("Gemini Experimental")
+                } footer: {
+                    if settings.usesLegacyTranscribeEndpoint {
+                        Text("Live transcription is unavailable while the legacy transcription endpoint is on in Advanced.")
+                    } else {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Gemini-only options. If live streaming stumbles, Jot falls back to batch upload automatically.")
+                            if let summary = LiveStats().summary {
+                                Text(summary)
+                            }
                         }
                     }
                 }
@@ -640,13 +774,9 @@ struct DictationPane: View {
             if note.object as? String == "liveTranscription" {
                 liveTranscription = settings.liveTranscription
             }
-            // Auto-degrade flips this one off after three gate trips, so a stale
-            // ON toggle would make the user's next tap a silent no-op.
             if note.object as? String == "smartCleanupPass" {
                 cleanupPass = settings.smartCleanupPassEnabled
             }
-            // jot://set drives this headlessly in DEBUG — the pane must not show
-            // a stale toggle after the flag moved underneath it.
             if note.object as? String == "experimentalNoiseHandling" {
                 noiseHandling = settings.experimentalNoiseHandling
             }

@@ -1,4 +1,5 @@
 // Copyright 2026 Google LLC
+// Modifications Copyright 2026 Jot-AiMouse contributors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -15,43 +16,42 @@
 import AppKit
 import ApplicationServices
 import AVFoundation
+import ServiceManagement
 import SwiftUI
 import JotCore
 
-/// First-launch onboarding: welcome → key → mic → accessibility → Globe key →
-/// try it → done. Warm, plain-spoken, one screen at a time (experience spec §5).
+/// First-launch AI Mouse onboarding: welcome → Deepgram key & language →
+/// AI Mouse identification & interactive button test → microphone (Mac or Mouse) →
+/// Accessibility → mouse gestures → try it → done.
 @MainActor
 final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
     private var onClosed: (() -> Void)?
 
     convenience init(
+        aiMouseEngine: AiMouseHIDEngine,
         onFinished: @escaping () -> Void,
         onClosed: @escaping () -> Void,
         latestRecord: @escaping () -> DictationRecord? = { nil }
     ) {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 640, height: 560),
+            contentRect: NSRect(x: 0, y: 0, width: 660, height: 590),
             styleMask: [.titled, .closable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
         window.title = ""
         window.titlebarAppearsTransparent = true
-        // Pin the SwiftUI content to the design size — assigning an NSHostingView
-        // whose fitting size is unbounded (Spacer + maxHeight: .infinity) resizes
-        // the window to near screen height.
         window.contentView = NSHostingView(
-            rootView: OnboardingFlow(onFinished: onFinished, latestRecord: latestRecord)
-                .frame(width: 640, height: 560)
+            rootView: OnboardingFlow(
+                aiMouseEngine: aiMouseEngine,
+                onFinished: onFinished,
+                latestRecord: latestRecord
+            )
+            .frame(width: 660, height: 590)
         )
-        window.setContentSize(NSSize(width: 640, height: 560))
+        window.setContentSize(NSSize(width: 660, height: 590))
         window.center()
-        // Setup sends people into System Settings twice (microphone, then
-        // accessibility), and every trip steals focus. Jot is an accessory app,
-        // so it has no Dock icon and no Cmd-Tab entry — once this window fell
-        // behind System Settings there was NO way back to it except finding the
-        // menu bar icon, and users reported exactly that. Floating keeps it in
-        // sight the whole time, which also means they watch the checkmark flip.
+        // Keep the wizard visible above System Settings when granting Input Monitoring / Mic / Accessibility.
         window.level = .floating
         window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         self.init(window: window)
@@ -59,8 +59,6 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
         window.delegate = self
     }
 
-    /// Red-button close mid-flow must stop any live resources — the mic-test
-    /// engine kept the mic (and the orange dot) alive forever (audit #6).
     func windowWillClose(_ notification: Notification) {
         NotificationCenter.default.post(name: .onboardingWindowClosed, object: nil)
         onClosed?()
@@ -73,26 +71,22 @@ extension Notification.Name {
 }
 
 private struct OnboardingFlow: View {
+    let aiMouseEngine: AiMouseHIDEngine
     let onFinished: () -> Void
     var latestRecord: () -> DictationRecord? = { nil }
 
     enum Screen: Int, CaseIterable {
-        case welcome, apiKey, microphone, accessibility, globeKey, howTo, tryIt, done
+        case welcome, apiKey, aiMouse, microphone, accessibility, howTo, tryIt, done
     }
 
     @State private var screen: Screen = .welcome
-    /// Where we came from, so Back honours screens that were skipped (the Globe
-    /// step) instead of guessing with rawValue - 1. Reported from the wild:
-    /// "I accidentally skipped past the key screen and I can't get back."
     @State private var backStack: [Screen] = []
-    @Environment(\.colorScheme) private var scheme
-    private var grad: CGFloat { scheme == .dark ? 25 : 0 }
 
     var body: some View {
         VStack(spacing: 0) {
-            Spacer(minLength: JotUI.Spacing.l)
+            Spacer(minLength: JotUI.Spacing.m)
             currentScreen
-                .frame(maxWidth: 480)
+                .frame(maxWidth: 520)
                 .transition(.asymmetric(
                     insertion: .move(edge: .trailing).combined(with: .opacity),
                     removal: .move(edge: .leading).combined(with: .opacity)
@@ -122,7 +116,6 @@ private struct OnboardingFlow: View {
             }
         }
         .animation(JotMotion.expressiveDefaultSpatial, value: screen)
-        // jot://onboarding/<n> — deep-link to a screen (automation + UI checks).
         .onReceive(NotificationCenter.default.publisher(for: .onboardingJumpToScreen)) { note in
             if let index = note.object as? Int, let target = Screen(rawValue: index) {
                 backStack.append(screen)
@@ -136,21 +129,17 @@ private struct OnboardingFlow: View {
         switch screen {
         case .welcome: WelcomeScreen(onNext: { advance() })
         case .apiKey: APIKeyScreen(onNext: { advance() })
-        case .microphone: MicScreen(onNext: { advance() })
+        case .aiMouse: AiMouseSetupScreen(engine: aiMouseEngine, onNext: { advance() })
+        case .microphone: MicScreen(aiMouseEngine: aiMouseEngine, onNext: { advance() })
         case .accessibility: AccessibilityScreen(onNext: { advance() })
-        case .globeKey: GlobeKeyScreen(onNext: { advance() })
-        case .howTo: HowToScreen(onNext: { advance() })
-        case .tryIt: TryItScreen(onNext: { advance() }, latestRecord: latestRecord)
-        case .done: DoneScreen(onFinish: onFinished)
+        case .howTo: HowToScreen(engine: aiMouseEngine, onNext: { advance() })
+        case .tryIt: TryItScreen(engine: aiMouseEngine, onNext: { advance() }, latestRecord: latestRecord)
+        case .done: DoneScreen(engine: aiMouseEngine, onFinish: onFinished)
         }
     }
 
     private func advance() {
-        var next = Screen(rawValue: screen.rawValue + 1) ?? .done
-        // Skip the Globe screen when the system action is already Do Nothing.
-        if next == .globeKey, !FnUsageAdvisor.currentGlobeKeyAction().conflictsWithFnHotkey {
-            next = .howTo
-        }
+        let next = Screen(rawValue: screen.rawValue + 1) ?? .done
         backStack.append(screen)
         screen = next
     }
@@ -186,7 +175,7 @@ private struct ScreenScaffold<Content: View>: View {
     }
 
     var body: some View {
-        VStack(spacing: JotUI.Spacing.l) {
+        VStack(spacing: JotUI.Spacing.m) {
             Text(headline)
                 .font(JotUI.TypeScale.display(grad: scheme == .dark ? 25 : 0))
                 .foregroundStyle(JotUI.Colors.onSurface)
@@ -210,13 +199,6 @@ private struct PrimaryButton: View {
         Button(action: action) {
             Text(title)
                 .font(JotUI.TypeScale.title())
-                // Disabled needs its OWN pair. Keeping onPrimary (a dark navy in
-                // dark mode) over a grey container put dark text on a dark pill:
-                // 1.37:1, effectively invisible — reported from the wild.
-                // Material's 38% disabled label would only reach 2.8:1, and this
-                // particular button is what a first-time user stares at while
-                // they go and fetch their API key, so it is legible on purpose:
-                // 4.2:1 dark / 3.4:1 light, still obviously inactive.
                 .foregroundStyle(disabled ? JotUI.Colors.onSurface.opacity(0.55) : JotUI.Colors.onPrimary)
                 .padding(.horizontal, JotUI.Spacing.xl)
                 .padding(.vertical, JotUI.Spacing.s)
@@ -262,7 +244,7 @@ private struct PermissionCard: View {
     }
 }
 
-// MARK: - Screens
+// MARK: - 1. Welcome
 
 private struct WelcomeScreen: View {
     let onNext: () -> Void
@@ -272,24 +254,26 @@ private struct WelcomeScreen: View {
     @State private var cleanShown = ""
     @State private var demoTask: Task<Void, Never>?
 
-    // The whole promise in one loop: messy thought in, clean sentence out.
-    private static let heardLine = "um so let's meet at 1pm… actually no, 2pm"
-    private static let cleanLine = "Let's meet at 2pm."
+    private static let heardLine = "эээ давай созвонимся в час… нет, лучше в два часа"
+    private static let cleanLine = "Давай созвонимся в два часа."
 
     var body: some View {
-        ScreenScaffold("Speak. It types.", "Hold your AI Mouse voice button or a key, speak in Russian or 40+ languages, and clean text lands at your cursor.") {
+        ScreenScaffold(
+            "Speak with your AI Mouse.",
+            "Click or hold your AI Mouse voice button, speak in Russian or 40+ languages, and clean text lands right at your cursor."
+        ) {
             VStack(spacing: JotUI.Spacing.m) {
                 WaveformView(level: demoLevel, processing: false)
                     .frame(width: 200, height: 48)
                     .background(Capsule().fill(JotUI.Colors.surface).shadow(color: .black.opacity(0.15), radius: 10, y: 2))
                 demoText
-                    .frame(width: 420, height: 48)
-                PrimaryButton(title: "Get started", action: onNext)
+                    .frame(width: 440, height: 48)
+                PrimaryButton(title: "Set up AI Mouse", action: onNext)
             }
         }
         .onAppear(perform: startDemo)
         .onDisappear {
-            demoTask?.cancel() // process-lifetime leak otherwise (audit L32)
+            demoTask?.cancel()
             demoTask = nil
         }
     }
@@ -316,8 +300,6 @@ private struct WelcomeScreen: View {
                     .font(JotUI.TypeScale.body())
                     .foregroundStyle(JotUI.Colors.onSurface)
             }
-            // The typewriter IS the animation — inherited implicit animations
-            // crossfade every character and ghost the previous loop's text.
             .transaction { $0.animation = nil }
         }
     }
@@ -327,7 +309,6 @@ private struct WelcomeScreen: View {
         demoTask = Task { @MainActor in
             while !Task.isCancelled {
                 heardShown = ""; cleanShown = ""
-                // "Hearing": the messy line types in while the waveform speaks.
                 for char in Self.heardLine {
                     guard !Task.isCancelled else { return }
                     heardShown.append(char)
@@ -336,7 +317,6 @@ private struct WelcomeScreen: View {
                 }
                 demoLevel = 0.08
                 try? await Task.sleep(nanoseconds: 450_000_000)
-                // "Writing": the clean line lands, correction already applied.
                 for char in Self.cleanLine {
                     guard !Task.isCancelled else { return }
                     cleanShown.append(char)
@@ -348,10 +328,13 @@ private struct WelcomeScreen: View {
     }
 }
 
+// MARK: - 2. Deepgram / Gemini Key & Language
+
 private struct APIKeyScreen: View {
     let onNext: () -> Void
     private let settings = SettingsStore()
     @State private var provider = SettingsStore().transcriptionProvider
+    @State private var deepgramLanguage = SettingsStore().deepgramLanguage
     @State private var key = ""
     @State private var validating = false
     @State private var failed = false
@@ -371,7 +354,7 @@ private struct APIKeyScreen: View {
         ScreenScaffold(
             "Bring your own key.",
             provider == .deepgram
-                ? "Jot AI Mouse uses Deepgram Nova-3 for fast Russian & 40+ language speech recognition. Your key stays in macOS Keychain."
+                ? "Jot AI Mouse uses Deepgram Nova-3 for fast Russian & 40+ language dictation. Your key stays in macOS Keychain."
                 : "Jot uses your Gemini API key. It's stored in your Mac's Keychain and only ever sent to Google."
         ) {
             VStack(spacing: JotUI.Spacing.s) {
@@ -382,7 +365,7 @@ private struct APIKeyScreen: View {
                 }
                 .labelsHidden()
                 .pickerStyle(.segmented)
-                .frame(width: 340)
+                .frame(width: 360)
                 .onChange(of: provider) { _, newProvider in
                     settings.setTranscriptionProvider(newProvider)
                     storedKeyExists = KeychainStore.hasActiveProviderKey()
@@ -394,10 +377,30 @@ private struct APIKeyScreen: View {
                     noModelAccess = false
                 }
 
+                if provider == .deepgram {
+                    HStack(spacing: 8) {
+                        Text("Language:")
+                            .font(JotUI.TypeScale.labelSmall())
+                            .foregroundStyle(JotUI.Colors.onSurfaceVariant)
+                        Picker("Language", selection: $deepgramLanguage) {
+                            ForEach(SettingsStore.DeepgramLanguagePreset.all) { lang in
+                                Text(lang.label).tag(lang.code)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .frame(maxWidth: 270)
+                        .onChange(of: deepgramLanguage) { _, code in
+                            settings.setDeepgramLanguage(code)
+                        }
+                    }
+                }
+
                 if !showingField {
                     Label("\(providerTitle) key already in your Keychain", systemImage: "checkmark.circle.fill")
                         .font(JotUI.TypeScale.body())
                         .foregroundStyle(JotUI.Colors.success)
+                        .padding(.top, 4)
                     Button("Use a different key") {
                         replacing = true
                         key = ""
@@ -412,7 +415,7 @@ private struct APIKeyScreen: View {
                     SecureField("Paste your \(providerTitle) API key", text: $key)
                         .textFieldStyle(.roundedBorder)
                         .font(JotUI.TypeScale.code)
-                        .frame(width: 320)
+                        .frame(width: 340)
                     if failed {
                         Text(rejection.map { "That key was rejected: \($0)" }
                              ?? "That key didn't work — check it in \(provider == .deepgram ? "Deepgram Console" : "Google AI Studio").")
@@ -420,15 +423,15 @@ private struct APIKeyScreen: View {
                             .foregroundStyle(JotUI.Colors.error)
                             .multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: 320)
+                            .frame(maxWidth: 340)
                     }
                     if unverified {
-                        Text("Couldn't reach \(providerTitle) to check this key — saved it anyway. Your first dictation will verify it.")
+                        Text("Couldn't reach \(providerTitle) to check this key — saved it anyway.")
                             .font(JotUI.TypeScale.labelSmall())
                             .foregroundStyle(JotUI.Colors.onSurfaceVariant)
                             .multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: 320)
+                            .frame(maxWidth: 340)
                     }
                     if saveFailed {
                         Text("Couldn't save to your Mac's Keychain — try again.")
@@ -457,6 +460,7 @@ private struct APIKeyScreen: View {
                                   disabled: showingField && key.trimmingCharacters(in: .whitespaces).isEmpty) {
                         showingField ? validate() : onNext()
                     }
+                    .padding(.top, 4)
                     if showingField {
                         Button("I'll add it later", action: onNext)
                             .buttonStyle(.plain)
@@ -520,54 +524,274 @@ private struct APIKeyScreen: View {
     }
 }
 
-private struct MicScreen: View {
+// MARK: - 3. AI Mouse Identification & Live Button Checker
+
+private struct AiMouseSetupScreen: View {
+    @ObservedObject var engine: AiMouseHIDEngine
     let onNext: () -> Void
+    @State private var seenGestures: Set<AiMouseProtocol.ButtonGesture> = []
+    @State private var testedEvent: AiMouseHIDEngine.ButtonTestEvent?
+
+    private var needsPermission: Bool {
+        if case .permissionDenied = engine.connectionState { return true }
+        return !engine.inputMonitoringGranted
+    }
+
+    private var headline: String {
+        if testedEvent != nil { return "Button verified!" }
+        if let info = engine.detectedMouse { return "Found \(info.name)." }
+        return "Connect your AI Mouse."
+    }
+
+    private var subtitle: String {
+        if testedEvent != nil {
+            return "Try clicking, holding, or double-clicking any button on your mouse — Jot sees all of them."
+        }
+        if needsPermission {
+            return "macOS needs Input Monitoring permission before Jot can read hardware buttons from your Bluetooth mouse."
+        }
+        if engine.detectedMouse != nil {
+            return "Press your mouse Voice, Translate, or AI button right now to verify the connection."
+        }
+        return "Pair your AiMouse M108L / MicLink mouse in macOS Bluetooth Settings (or plug in its 2.4 GHz dongle). Quit MicLink Pro if running."
+    }
+
+    var body: some View {
+        ScreenScaffold(headline, subtitle) {
+            VStack(spacing: JotUI.Spacing.s) {
+                hardwareCard
+
+                if needsPermission {
+                    PermissionCard(
+                        icon: "hand.tap.fill",
+                        title: "Input Monitoring (for mouse buttons)",
+                        granted: !needsPermission,
+                        actionTitle: "Grant"
+                    ) {
+                        _ = AiMouseHIDEngine.requestInputMonitoringPermission()
+                        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent")!)
+                    }
+                } else {
+                    buttonTestCard
+                }
+
+                HStack(spacing: JotUI.Spacing.m) {
+                    if testedEvent != nil {
+                        PrimaryButton(title: "Continue", action: onNext)
+                    } else if engine.isConnected {
+                        PrimaryButton(title: "Continue", action: onNext)
+                    } else {
+                        Button("Skip for now", action: onNext)
+                            .buttonStyle(.plain)
+                            .font(JotUI.TypeScale.body())
+                            .foregroundStyle(JotUI.Colors.onSurfaceVariant)
+                    }
+                }
+                .padding(.top, 4)
+            }
+        }
+        .onAppear {
+            engine.start()
+            engine.refreshInputMonitoringStatus()
+            engine.interceptForTesting = true
+        }
+        .onDisappear {
+            engine.interceptForTesting = false
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .onboardingWindowClosed)) { _ in
+            engine.interceptForTesting = false
+        }
+        .onChange(of: engine.lastButtonEvent) { _, ev in
+            guard let ev else { return }
+            testedEvent = ev
+            seenGestures.insert(ev.gesture)
+        }
+    }
+
+    private var hardwareCard: some View {
+        HStack(spacing: JotUI.Spacing.s) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(engine.isConnected ? JotUI.Colors.success.opacity(0.14) : JotUI.Colors.primary.opacity(0.12))
+                    .frame(width: 42, height: 42)
+                Image(systemName: "computermouse.fill")
+                    .font(.system(size: 20))
+                    .foregroundStyle(engine.isConnected ? JotUI.Colors.success : JotUI.Colors.primary)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(engine.detectedMouse?.name ?? "Searching for AI Mouse…")
+                        .font(JotUI.TypeScale.title())
+                        .foregroundStyle(JotUI.Colors.onSurface)
+                    if let pct = engine.detectedMouse?.batteryPercent {
+                        Label("\(pct)%", systemImage: "battery.100")
+                            .font(JotUI.TypeScale.labelSmall())
+                            .foregroundStyle(JotUI.Colors.success)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(JotUI.Colors.success.opacity(0.12)))
+                    }
+                }
+                if let info = engine.detectedMouse {
+                    let fw = info.firmwareVersion.map { " · FW \($0)" } ?? ""
+                    Text("\(info.manufacturer) · \(info.vidPidLabel) · \(info.transport)\(fw)")
+                        .font(JotUI.TypeScale.labelSmall())
+                        .foregroundStyle(JotUI.Colors.onSurfaceVariant)
+                } else {
+                    Text("Telink / MicLink / VenFish · Bluetooth HID & 2.4 GHz")
+                        .font(JotUI.TypeScale.labelSmall())
+                        .foregroundStyle(JotUI.Colors.onSurfaceVariant)
+                }
+            }
+            Spacer()
+            if engine.isConnected {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 18))
+                    .foregroundStyle(JotUI.Colors.success)
+            } else {
+                ProgressView().controlSize(.small)
+            }
+        }
+        .padding(JotUI.Spacing.m)
+        .background(RoundedRectangle(cornerRadius: JotUI.Radius.large).fill(JotUI.Colors.surface))
+        .overlay(RoundedRectangle(cornerRadius: JotUI.Radius.large).strokeBorder(JotUI.Colors.outlineVariant.opacity(0.35), lineWidth: 1))
+    }
+
+    private var buttonTestCard: some View {
+        VStack(spacing: JotUI.Spacing.s) {
+            if let ev = testedEvent {
+                HStack(spacing: 10) {
+                    Image(systemName: "checkmark.seal.fill")
+                        .font(.system(size: 22))
+                        .foregroundStyle(JotUI.Colors.success)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(ev.button.displayName)
+                            .font(JotUI.TypeScale.title())
+                            .foregroundStyle(JotUI.Colors.onSurface)
+                        HStack(spacing: 6) {
+                            Text(ev.gesture.displayName)
+                                .font(JotUI.TypeScale.labelSmall())
+                                .foregroundStyle(JotUI.Colors.primary)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(Capsule().fill(JotUI.Colors.primary.opacity(0.12)))
+                            Text(String(format: "Code 0x%02X · %@", ev.rawCode, ev.transport))
+                                .font(JotUI.TypeScale.code)
+                                .foregroundStyle(JotUI.Colors.onSurfaceVariant)
+                        }
+                    }
+                    Spacer()
+                }
+            } else {
+                HStack(spacing: 10) {
+                    Image(systemName: "cursorarrow.click.2")
+                        .font(.system(size: 20))
+                        .foregroundStyle(JotUI.Colors.primary)
+                    Text("Press your mouse Voice button (Click, Double-Click, or Hold)…")
+                        .font(JotUI.TypeScale.body())
+                        .foregroundStyle(JotUI.Colors.onSurfaceVariant)
+                    Spacer()
+                }
+            }
+
+            HStack(spacing: 8) {
+                gesturePill("Short Click", active: seenGestures.contains(.shortClick))
+                gesturePill("Double Click", active: seenGestures.contains(.doubleClick))
+                gesturePill("Hold", active: seenGestures.contains(.longPressDown) || seenGestures.contains(.longPressUp))
+            }
+        }
+        .padding(JotUI.Spacing.m)
+        .background(RoundedRectangle(cornerRadius: JotUI.Radius.large).fill(JotUI.Colors.surface))
+        .overlay(
+            RoundedRectangle(cornerRadius: JotUI.Radius.large)
+                .strokeBorder(testedEvent != nil ? JotUI.Colors.success.opacity(0.55) : JotUI.Colors.outlineVariant.opacity(0.35), lineWidth: 1.5)
+        )
+        .animation(JotMotion.expressiveFastSpatial, value: testedEvent)
+    }
+
+    private func gesturePill(_ title: String, active: Bool) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: active ? "checkmark.circle.fill" : "circle")
+                .font(.system(size: 11))
+            Text(title)
+                .font(JotUI.TypeScale.labelSmall())
+        }
+        .foregroundStyle(active ? JotUI.Colors.success : JotUI.Colors.onSurfaceVariant)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 4)
+        .background(Capsule().fill(active ? JotUI.Colors.success.opacity(0.12) : JotUI.Colors.surfaceContainer))
+    }
+}
+
+// MARK: - 4. Microphone (Mac Mic OR AI Mouse Built-in Mic)
+
+private struct MicScreen: View {
+    @ObservedObject var aiMouseEngine: AiMouseHIDEngine
+    let onNext: () -> Void
+    private let settings = SettingsStore()
+
+    @State private var audioSource = SettingsStore().aiMouseAudioSource
     @State private var granted = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
     @State private var level: Float = 0
-    @State private var meter: AudioCaptureEngine?
+    @State private var macMeter: AudioCaptureEngine?
+    @State private var mouseMeter: AiMouseAudioCapture?
     @State private var heard = false
     @State private var advancing = false
     @State private var speechFrames = 0
-    /// Users reported setup picking the wrong input with no way to change it —
-    /// the menu bar has had a Microphone submenu all along, but onboarding, the
-    /// one place you are actually watching a level meter, did not.
     @State private var inputs: [AudioInputDevices.Device] = []
     @State private var selectedInput: AudioDeviceID?
-    /// Counts level callbacks, NOT their value. A live mic in a silent room still
-    /// ticks (with level ~0); a device that delivers nothing never ticks at all,
-    /// which is the only way to tell "quiet" from "dead" from up here.
     @State private var meterTicks = 0
     @State private var deadDevice = false
     @State private var deadCheck: Timer?
-    /// Loudest thing heard since this device was selected. A Bluetooth headset on
-    /// the HFP path can be live but so quiet it never reaches the "heard you"
-    /// threshold — indistinguishable, from the user's side, from a dead mic,
-    /// because the waveform idles either way.
     @State private var maxLevel: Float = 0
     @State private var settled = false
-    /// macOS asks ONCE per install. After a denial the prompt never reappears,
-    /// so the button must stop pretending and send the user to System Settings.
     @State private var denied = AVCaptureDevice.authorizationStatus(for: .audio) == .denied
         || AVCaptureDevice.authorizationStatus(for: .audio) == .restricted
 
-    // "Can we listen?" read as surveillance (dogfood). This screen is a mic
-    // CHECK, so it behaves like one: say hello, Jot hears you, it moves on.
+    private var canListen: Bool {
+        audioSource == .mouseMic ? aiMouseEngine.isConnected : granted
+    }
+
     private var headline: String {
-        if granted { return "Say hello." }
+        if canListen { return "Say hello." }
+        if audioSource == .mouseMic { return "Mouse not connected." }
         return denied ? "The mic is switched off." : "Turn on the mic."
     }
+
     private var sub: String {
         if heard { return "Heard you loud and clear." }
+        if audioSource == .mouseMic {
+            return aiMouseEngine.isConnected
+                ? "Speak into your AI Mouse built-in microphone — Jot is checking the Bluetooth ADPCM audio stream."
+                : "Connect your AI Mouse first, or switch to your Mac microphone below."
+        }
         if granted { return "Jot is listening — this just checks your mic." }
         return denied
-            ? "macOS only asks once. Turn Jot on under Privacy & Security → Microphone, then come back."
+            ? "macOS only asks once. Turn Jot AI Mouse on under Privacy & Security → Microphone, then come back."
             : "macOS asks once. Jot only ever records while you're dictating."
     }
 
     var body: some View {
         ScreenScaffold(headline, sub) {
             VStack(spacing: JotUI.Spacing.m) {
-                if granted {
+                Picker("Audio Source", selection: $audioSource) {
+                    Text("Mac Microphone (Best quality)").tag(SettingsStore.AiMouseAudioSource.systemMic)
+                    Text("AI Mouse Built-in Mic (Bluetooth)").tag(SettingsStore.AiMouseAudioSource.mouseMic)
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .frame(width: 420)
+                .onChange(of: audioSource) { _, newSource in
+                    settings.setAiMouseAudioSource(newSource)
+                    heard = false
+                    speechFrames = 0
+                    stopMeter()
+                    if (newSource == .mouseMic && aiMouseEngine.isConnected) || (newSource == .systemMic && granted) {
+                        startMeter()
+                    }
+                }
+
+                if canListen {
                     ZStack {
                         WaveformView(level: level, processing: false)
                             .opacity(heard ? 0 : 1)
@@ -581,38 +805,30 @@ private struct MicScreen: View {
                     .frame(width: 200, height: 48)
                     .background(Capsule().fill(JotUI.Colors.surface).shadow(color: .black.opacity(0.15), radius: 10, y: 2))
                     .animation(JotMotion.expressiveDefaultSpatial, value: heard)
-        .animation(JotMotion.defaultEffects, value: maxLevel >= 0.06)
+                    .animation(JotMotion.defaultEffects, value: maxLevel >= 0.06)
                     .onAppear(perform: startMeter)
                     .onDisappear(perform: stopMeter)
                     .onReceive(NotificationCenter.default.publisher(for: .onboardingWindowClosed)) { _ in
-                        stopMeter() // window close bypasses onDisappear (audit #6)
+                        stopMeter()
                     }
-                    // Always say what the mic is doing. The waveform breathes
-                    // whether or not anything is arriving, so on its own it can
-                    // never answer "is this working?".
+
                     if let status = micStatus {
                         Text(status.text)
                             .font(JotUI.TypeScale.labelSmall())
                             .foregroundStyle(status.bad ? JotUI.Colors.error : JotUI.Colors.onSurfaceVariant)
                             .multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: 340)
+                            .frame(maxWidth: 380)
                             .transition(.opacity)
                     }
-                    if inputs.count > 1 {
+
+                    if audioSource == .systemMic && inputs.count > 1 {
                         Picker("", selection: Binding(
                             get: { selectedInput ?? AudioInputDevices.currentDefaultID() },
                             set: { newValue in
                                 guard let newValue, newValue != selectedInput else { return }
                                 selectedInput = newValue
-                                // Moves the SYSTEM default, exactly like the menu
-                                // bar picker and Control Center — Jot always
-                                // records from the default rather than pinning a
-                                // device, which kills the tap on macOS 26.
                                 AudioInputDevices.setDefault(id: newValue)
-                                // Re-arm: the level meter is bound to whatever was
-                                // open when it started, so a switch has to restart
-                                // it or the user watches the OLD mic.
                                 heard = false
                                 speechFrames = 0
                                 stopMeter()
@@ -625,17 +841,15 @@ private struct MicScreen: View {
                         }
                         .labelsHidden()
                         .pickerStyle(.menu)
-                        .frame(maxWidth: 260)
+                        .frame(maxWidth: 280)
                         .font(JotUI.TypeScale.labelSmall())
                     }
 
-                    // Speaking IS the continue gesture; the quiet link remains for
-                    // silent environments and users who can't speak.
                     Button("Continue without speaking") { advance() }
                         .buttonStyle(.plain)
                         .font(JotUI.TypeScale.labelSmall())
                         .foregroundStyle(JotUI.Colors.onSurfaceVariant)
-                } else {
+                } else if audioSource == .systemMic {
                     PermissionCard(
                         icon: "mic.fill",
                         title: "Microphone",
@@ -654,9 +868,12 @@ private struct MicScreen: View {
                             }
                         }
                     }
-                    // Never a dead end: setup continues, and the menu bar keeps
-                    // saying what is still missing.
                     Button("Skip for now", action: { advance() })
+                        .buttonStyle(.plain)
+                        .font(JotUI.TypeScale.labelSmall())
+                        .foregroundStyle(JotUI.Colors.onSurfaceVariant)
+                } else {
+                    Button("Continue anyway", action: { advance() })
                         .buttonStyle(.plain)
                         .font(JotUI.TypeScale.labelSmall())
                         .foregroundStyle(JotUI.Colors.onSurfaceVariant)
@@ -672,12 +889,10 @@ private struct MicScreen: View {
             selectedInput = AudioInputDevices.currentDefaultID()
         }
         .onChange(of: level) { _, value in
-            // Sustained speech energy, not a door slam or chair scrape: ~150ms
-            // above the speech threshold before it counts as "hello".
             guard !heard else { return }
-            if value > 0.18 {
+            if value > 0.16 {
                 speechFrames += 1
-                if speechFrames >= 7 {
+                if speechFrames >= 6 {
                     heard = true
                     advance(after: 0.9)
                 }
@@ -697,16 +912,25 @@ private struct MicScreen: View {
         }
     }
 
-    /// What to tell the user about the input, in plain terms.
     private var micStatus: (text: String, bad: Bool)? {
         guard !heard else { return nil }
+        if audioSource == .mouseMic {
+            let name = aiMouseEngine.detectedMouse?.name ?? "AI Mouse Mic"
+            if deadDevice {
+                return ("No audio frames arrived from \(name). Check Input Monitoring or switch to Mac Microphone above.", true)
+            }
+            if aiMouseEngine.audioPacketsReceived > 0 {
+                let khz = aiMouseEngine.lastAudioSampleRateHz / 1000
+                return ("Receiving \(khz) kHz Bluetooth audio from \(name) (\(aiMouseEngine.audioPacketsReceived) packets) — speak close to the mouse.", false)
+            }
+            return ("Opening built-in microphone on \(name)…", false)
+        }
+
         let name = currentInputName ?? "this input"
         if deadDevice {
             return ("No sound is reaching Jot from \(name). Pick a different input below.", true)
         }
         if maxLevel >= 0.06 {
-            // Something is definitely arriving — say so, even before it is loud
-            // enough to count as "hello".
             return ("Picking up sound from \(name) — keep going.", false)
         }
         if settled {
@@ -726,42 +950,54 @@ private struct MicScreen: View {
         maxLevel = 0
         settled = false
         deadCheck?.invalidate()
-        // Bluetooth inputs can take a second or two to negotiate before the first
-        // buffer lands, so this waits well past the built-in mic's ~270ms.
         deadCheck = Timer.scheduledTimer(withTimeInterval: 4.0, repeats: false) { _ in
             Task { @MainActor in
                 if meterTicks == 0 { deadDevice = true }
-                // Past this point "quiet" is a real observation, not just a mic
-                // that has not warmed up yet.
                 settled = true
-                Log.ui.info("mic check on \(currentInputName ?? "?", privacy: .public): \(meterTicks) callbacks, peak \(maxLevel, format: .fixed(precision: 3))")
-            }
-        }
-        let engine = AudioCaptureEngine()
-        engine.onLevel = { value in
-            Task { @MainActor in
-                level = value
-                meterTicks += 1
-                maxLevel = max(maxLevel, value)
             }
         }
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("onboarding-mic-test.caf")
-        try? engine.start(writingTo: scratch)
-        meter = engine
+        if audioSource == .mouseMic {
+            let capture = AiMouseAudioCapture(mouseEngine: aiMouseEngine)
+            capture.onLevel = { value in
+                Task { @MainActor in
+                    level = value
+                    meterTicks += 1
+                    maxLevel = max(maxLevel, value)
+                }
+            }
+            try? capture.start(writingTo: scratch, pcmSink: nil)
+            mouseMeter = capture
+        } else {
+            let engine = AudioCaptureEngine()
+            engine.onLevel = { value in
+                Task { @MainActor in
+                    level = value
+                    meterTicks += 1
+                    maxLevel = max(maxLevel, value)
+                }
+            }
+            try? engine.start(writingTo: scratch)
+            macMeter = engine
+        }
     }
 
     private func stopMeter() {
-        // Fire-and-forget: the meter's audio is a scratch file nobody reads, and
-        // the screen must never wait on teardown.
-        if let engine = meter {
+        if let engine = macMeter {
             Task.detached(priority: .utility) { _ = await engine.stop() }
         }
-        meter = nil
+        if let capture = mouseMeter {
+            Task.detached(priority: .utility) { _ = await capture.stop() }
+        }
+        macMeter = nil
+        mouseMeter = nil
         deadCheck?.invalidate()
         deadCheck = nil
         try? FileManager.default.removeItem(at: FileManager.default.temporaryDirectory.appendingPathComponent("onboarding-mic-test.caf"))
     }
 }
+
+// MARK: - 5. Accessibility
 
 private struct AccessibilityScreen: View {
     let onNext: () -> Void
@@ -770,7 +1006,7 @@ private struct AccessibilityScreen: View {
     @State private var slowGrant = false
 
     var body: some View {
-        ScreenScaffold("Let it type for you.", "macOS needs your OK before Jot can place text at your cursor.") {
+        ScreenScaffold("Let it type for you.", "macOS needs Accessibility permission before Jot can paste dictated text and press Enter (⏎) at your cursor.") {
             VStack(spacing: JotUI.Spacing.m) {
                 PermissionCard(icon: "keyboard", title: "Accessibility", granted: granted) {
                     let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
@@ -790,12 +1026,7 @@ private struct AccessibilityScreen: View {
                 Task { @MainActor in
                     let trusted = AXIsProcessTrusted()
                     if trusted, !granted {
-                        // Wake the engine NOW — otherwise the Try-It screen two
-                        // steps later is dead until relaunch (production pass 2).
                         NotificationCenter.default.post(name: .gtSettingDidChange, object: "accessibility")
-                        // They are standing in System Settings right now. Bring
-                        // the flow back so the next step is in front of them
-                        // rather than behind whatever they were just using.
                         NSApp.activate(ignoringOtherApps: true)
                     }
                     granted = trusted
@@ -811,75 +1042,40 @@ private struct AccessibilityScreen: View {
     }
 }
 
-private struct GlobeKeyScreen: View {
-    let onNext: () -> Void
-    @State private var fixed = !FnUsageAdvisor.currentGlobeKeyAction().conflictsWithFnHotkey
-    @State private var pollTimer: Timer?
+// MARK: - 6. AI Mouse Gestures Overview
 
-    var body: some View {
-        ScreenScaffold("Make the 🌐 key yours.", "macOS currently uses the Globe key for its own shortcut. One switch and it's your dictation key.") {
-            VStack(spacing: JotUI.Spacing.m) {
-                VStack(alignment: .leading, spacing: JotUI.Spacing.xs) {
-                    Text("In Keyboard settings, set:")
-                        .font(JotUI.TypeScale.labelSmall())
-                        .foregroundStyle(JotUI.Colors.onSurfaceVariant)
-                    Text("Press 🌐 key to  →  Do Nothing")
-                        .font(JotUI.TypeScale.title())
-                        .foregroundStyle(JotUI.Colors.onSurface)
-                }
-                .padding(JotUI.Spacing.m)
-                .background(RoundedRectangle(cornerRadius: JotUI.Radius.large).fill(JotUI.Colors.surface))
-
-                if fixed {
-                    Label("Done — the Globe key is yours", systemImage: "checkmark.circle.fill")
-                        .font(JotUI.TypeScale.body())
-                        .foregroundStyle(JotUI.Colors.success)
-                } else {
-                    Button("Open Keyboard Settings") {
-                        NSWorkspace.shared.open(FnUsageAdvisor.keyboardSettingsURL)
-                    }
-                    .buttonStyle(.bordered)
-                }
-
-                if FnUsageAdvisor.karabinerIsPresent() {
-                    Text("Karabiner-Elements is running — if fn doesn't respond, add Jot to its exclusions.")
-                        .font(JotUI.TypeScale.labelSmall())
-                        .foregroundStyle(JotUI.Colors.onSurfaceVariant)
-                        .multilineTextAlignment(.center)
-                }
-
-                PrimaryButton(title: fixed ? "Continue" : "Skip for now", action: onNext)
-            }
-        }
-        .onAppear {
-            pollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in
-                Task { @MainActor in
-                    fixed = !FnUsageAdvisor.currentGlobeKeyAction().conflictsWithFnHotkey
-                }
-            }
-        }
-        .onDisappear {
-            pollTimer?.invalidate()
-        }
-    }
-}
-
-/// Teach the product, not just prove it works (dogfood): the three gestures,
-/// with the user's ACTUAL configured key, before the hands-on Try It.
 private struct HowToScreen: View {
+    @ObservedObject var engine: AiMouseHIDEngine
     let onNext: () -> Void
-    private let keyName = SettingsStore().hotkeyKey.displayName
+
+    private var mouseName: String {
+        engine.detectedMouse?.name ?? "AI Mouse"
+    }
 
     var body: some View {
-        ScreenScaffold("Talk to Jot.", "Three gestures — that's the whole product.") {
+        ScreenScaffold("Your \(mouseName), supercharged.", "Click, hold, or double-click — every hardware button works out of the box.") {
             VStack(spacing: JotUI.Spacing.m) {
                 VStack(alignment: .leading, spacing: JotUI.Spacing.s) {
-                    gestureRow(keys: [keyName], title: "Hold and talk",
-                               detail: "Release, and polished text lands at your cursor.")
-                    gestureRow(keys: [keyName, "space"], title: "Go hands-free",
-                               detail: "Tap Space while holding — talk as long as you like, tap \(keyName) to finish.")
-                    gestureRow(keys: ["esc"], title: "Changed your mind",
-                               detail: "Cancels the dictation. Long recordings are kept in History.")
+                    gestureRow(
+                        badge: "Voice · Click",
+                        title: "Hands-free dictation",
+                        detail: "Click once to start talking, click again to finish — no need to keep holding."
+                    )
+                    gestureRow(
+                        badge: "Voice · Hold",
+                        title: "Push-to-talk",
+                        detail: "Hold while speaking, release and polished text lands at your cursor."
+                    )
+                    gestureRow(
+                        badge: "Voice · 2× / AI",
+                        title: "Send message (⏎)",
+                        detail: "Double-click Voice or press the AI button to press Enter right after dictating."
+                    )
+                    gestureRow(
+                        badge: "Translate / Side",
+                        title: "English mode & Paste Last",
+                        detail: "Dictate in English on demand or re-paste your last transcript. Customize all 5 buttons in Settings → AI Mouse."
+                    )
                 }
                 .padding(JotUI.Spacing.m)
                 .background(RoundedRectangle(cornerRadius: JotUI.Radius.large).fill(JotUI.Colors.surface)
@@ -889,14 +1085,20 @@ private struct HowToScreen: View {
         }
     }
 
-    private func gestureRow(keys: [String], title: String, detail: String) -> some View {
+    private func gestureRow(badge: String, title: String, detail: String) -> some View {
         HStack(alignment: .top, spacing: JotUI.Spacing.s) {
-            HStack(spacing: 4) {
-                ForEach(keys, id: \.self) { key in
-                    keycap(key)
-                }
-            }
-            .frame(width: 132, alignment: .leading)
+            Text(badge)
+                .font(JotUI.TypeScale.code)
+                .foregroundStyle(JotUI.Colors.primary)
+                .fixedSize()
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(JotUI.Colors.primary.opacity(0.10))
+                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(JotUI.Colors.primary.opacity(0.25), lineWidth: 1))
+                )
+                .frame(width: 136, alignment: .leading)
             VStack(alignment: .leading, spacing: 1) {
                 Text(title)
                     .font(JotUI.TypeScale.body())
@@ -908,23 +1110,12 @@ private struct HowToScreen: View {
             }
         }
     }
-
-    private func keycap(_ label: String) -> some View {
-        Text(label)
-            .font(JotUI.TypeScale.code)
-            .foregroundStyle(JotUI.Colors.onSurface)
-            .fixedSize()
-            .padding(.horizontal, 7)
-            .padding(.vertical, 3)
-            .background(
-                RoundedRectangle(cornerRadius: 5)
-                    .fill(JotUI.Colors.surfaceContainer)
-                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(JotUI.Colors.outlineVariant.opacity(0.6), lineWidth: 1))
-            )
-    }
 }
 
+// MARK: - 7. Try It Live with Your Mouse
+
 private struct TryItScreen: View {
+    @ObservedObject var engine: AiMouseHIDEngine
     let onNext: () -> Void
     var latestRecord: () -> DictationRecord? = { nil }
     @State private var text = ""
@@ -933,14 +1124,16 @@ private struct TryItScreen: View {
     @State private var revealClean: String?
     @State private var fetchTask: Task<Void, Never>?
 
-    private let keyName = SettingsStore().hotkeyKey.displayName
+    private var mouseName: String {
+        engine.detectedMouse?.name ?? "AI Mouse"
+    }
     private var hasWords: Bool {
         !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
-    private static let script = "Let's schedule the meeting for 1pm — actually, no, make it 2pm."
+    private static let script = "Привет! Это тест голосовой диктовки через мою AI-мышку."
 
     var body: some View {
-        ScreenScaffold("Try it.", "Click into the field, hold \(keyName), and change your mind mid-sentence:") {
+        ScreenScaffold("Try it.", "Click into the box below, click (or hold) your \(mouseName) Voice button, and speak:") {
             VStack(spacing: JotUI.Spacing.s) {
                 if revealRaw == nil {
                     Text("“\(Self.script)”")
@@ -950,7 +1143,7 @@ private struct TryItScreen: View {
                         .padding(.horizontal, JotUI.Spacing.m)
                         .padding(.vertical, JotUI.Spacing.xs)
                         .background(Capsule().fill(JotUI.Colors.surfaceContainer))
-                    Text("(or say anything you like)")
+                    Text("(in Russian, English, or any of 40+ languages)")
                         .font(JotUI.TypeScale.labelSmall())
                         .foregroundStyle(JotUI.Colors.onSurfaceVariant)
                 }
@@ -959,7 +1152,7 @@ private struct TryItScreen: View {
                         .font(JotUI.TypeScale.bodyLarge())
                         .scrollContentBackground(.hidden)
                         .padding(JotUI.Spacing.s)
-                        .frame(width: 400, height: 96)
+                        .frame(width: 420, height: 96)
                         .background(RoundedRectangle(cornerRadius: JotUI.Radius.large).fill(JotUI.Colors.surface))
                         .overlay(RoundedRectangle(cornerRadius: JotUI.Radius.large).strokeBorder(JotUI.Colors.outlineVariant.opacity(0.4), lineWidth: 1))
                     if text.isEmpty {
@@ -971,27 +1164,21 @@ private struct TryItScreen: View {
                     }
                 }
                 if let raw = revealRaw, let clean = revealClean {
-                    // The reveal: what the pipeline actually did to their words —
-                    // real record data, shown only when a real difference exists.
-                    // The two rows ARE the story — no caption needed.
                     VStack(alignment: .leading, spacing: 3) {
-                        revealRow(label: "You said", value: raw, emphasized: false)
-                        revealRow(label: "Jot wrote", value: clean, emphasized: true)
+                        revealRow(label: "Heard", value: raw, emphasized: false)
+                        revealRow(label: "Wrote", value: clean, emphasized: true)
                     }
                     .padding(JotUI.Spacing.s)
-                    .frame(width: 400, alignment: .leading)
+                    .frame(width: 420, alignment: .leading)
                     .background(RoundedRectangle(cornerRadius: JotUI.Radius.medium).fill(JotUI.Colors.surfaceContainer))
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 } else if celebrated {
                     ConfettiBurst()
-                        .frame(height: 40)
-                    Text("You just dictated \(text.split(separator: " ").count) words. That's the whole trick.")
+                        .frame(height: 36)
+                    Text("You just dictated \(text.split(separator: " ").count) words with your \(mouseName)!")
                         .font(JotUI.TypeScale.body())
                         .foregroundStyle(JotUI.Colors.onSurfaceVariant)
                 }
-                // Words in the field = the moment to move forward. Skipping is a
-                // quiet option only while it's empty (dogfood: "Skip for now"
-                // lingering after success wasn't helpful).
                 if hasWords {
                     PrimaryButton(title: "Continue", action: onNext)
                 } else {
@@ -1003,6 +1190,10 @@ private struct TryItScreen: View {
                 }
             }
             .animation(JotMotion.expressiveDefaultSpatial, value: revealRaw)
+        }
+        .onAppear {
+            // Make sure live dictation is NOT intercepted during Try It!
+            engine.interceptForTesting = false
         }
         .onChange(of: text) { _, newValue in
             if !celebrated, newValue.split(separator: " ").count >= 2 {
@@ -1023,7 +1214,7 @@ private struct TryItScreen: View {
             Text(label)
                 .font(JotUI.TypeScale.labelSmall())
                 .foregroundStyle(JotUI.Colors.onSurfaceVariant)
-                .frame(width: 62, alignment: .trailing)
+                .frame(width: 56, alignment: .trailing)
             Text(value)
                 .font(emphasized ? JotUI.TypeScale.body() : JotUI.TypeScale.labelSmall())
                 .italic(!emphasized)
@@ -1032,19 +1223,6 @@ private struct TryItScreen: View {
         }
     }
 
-    /// The record lands moments after the text does — fetch with one retry, and
-    /// only show the card when their words genuinely changed.
-    ///
-    /// The left-hand row used to be `record.rawTranscript`, which worked only
-    /// while a second model did the cleanup — with native smart transcription
-    /// raw and cleaned are the same string, the predicate is always false, and
-    /// the single best moment in onboarding silently stops happening.
-    ///
-    /// So the reference is now the script this screen already put in front of
-    /// them, used only when they actually read it. That is both honest and a
-    /// stronger demo: the left row is the messy sentence they were asked to say,
-    /// the right row is what landed. Falls back to the raw≠clean rule when they
-    /// said something of their own.
     private func fetchReveal() {
         fetchTask = Task { @MainActor in
             for delay in [0.4, 1.0] {
@@ -1052,61 +1230,40 @@ private struct TryItScreen: View {
                 guard !Task.isCancelled else { return }
                 guard let record = latestRecord(),
                       let clean = record.cleanedTranscript, !clean.isEmpty else { continue }
-
-                if let raw = record.rawTranscript, Self.normalized(raw) != Self.normalized(clean) {
+                if let raw = record.rawTranscript, raw.lowercased() != clean.lowercased() {
                     revealRaw = raw
-                    revealClean = clean
-                    return
-                }
-                // They read the script: show it against what Jot wrote, but only
-                // if the result is actually shorter — otherwise there is no
-                // change of mind to reveal and the celebration is the honest UI.
-                if Self.readTheScript(clean), clean.count < Self.script.count {
-                    revealRaw = Self.script
                     revealClean = clean
                     return
                 }
             }
         }
     }
-
-    /// Did they say roughly the scripted sentence? Compared on the tail — the
-    /// script's ending ("make it 2pm") survives cleanup, while its middle is
-    /// exactly what gets collapsed away.
-    private static func readTheScript(_ cleaned: String) -> Bool {
-        let words = normalized(cleaned).split(separator: " ")
-        guard words.count >= 3 else { return false }
-        return normalized(cleaned).contains("2pm") || normalized(cleaned).contains("2 pm")
-    }
-
-    private static func normalized(_ s: String) -> String {
-        s.lowercased()
-            .components(separatedBy: CharacterSet.alphanumerics.inverted)
-            .filter { !$0.isEmpty }
-            .joined(separator: " ")
-    }
 }
 
+// MARK: - 8. Done
+
 private struct DoneScreen: View {
+    @ObservedObject var engine: AiMouseHIDEngine
     let onFinish: () -> Void
-    // Default ON — consent by visibility; the finish handler reconciles against
-    // the real SMAppService state, so unchecking on a re-run actually disables.
     @State private var launchAtLogin = true
 
+    private var mouseName: String {
+        engine.detectedMouse?.name ?? "AI Mouse"
+    }
+
     var body: some View {
-        ScreenScaffold("You're set.", "Jot lives in your menu bar now. Hold \(SettingsStore().hotkeyKey.displayName) anywhere and start talking.") {
+        ScreenScaffold(
+            "You're all set.",
+            "Jot AI Mouse lives in your menu bar now. Click or hold your \(mouseName) Voice button anywhere and start talking."
+        ) {
             VStack(spacing: JotUI.Spacing.m) {
-                // Same voice as the scaffold's subtitle — two type sizes on the
-                // page total (display + body), never three.
-                // "strips your ums" read as jargon to a first-time user (Kat,
-                // from the wild) — name the filler words plainly instead.
-                Text("It removes filler words like \"umm\" and \"uhh\", follows your change of mind, and takes \"new paragraph\" literally. Teach it your jargon in Settings → Dictionary.")
+                Text("Powered by Deepgram Nova-3 with automatic punctuation, filler removal, and live streaming. Customize every mouse button in Settings → AI Mouse, or add custom jargon in Dictionary.")
                     .font(JotUI.TypeScale.body())
                     .foregroundStyle(JotUI.Colors.onSurfaceVariant)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: 480)
-                Toggle("Start Jot at login", isOn: $launchAtLogin)
+                Toggle("Start Jot AI Mouse at login", isOn: $launchAtLogin)
                     .toggleStyle(.checkbox)
                 PrimaryButton(title: "Start dictating") {
                     let enabled = SMAppService.mainApp.status == .enabled
@@ -1114,12 +1271,9 @@ private struct DoneScreen: View {
                         if launchAtLogin, !enabled {
                             try SMAppService.mainApp.register()
                         } else if !launchAtLogin, enabled {
-                            // Re-run onboarding + uncheck must actually disable it.
                             try SMAppService.mainApp.unregister()
                         }
                     } catch {
-                        // Dev/translocated builds throw routinely — never block
-                        // finishing onboarding on the login item.
                         Log.ui.error("onboarding launch-at-login failed: \(error)")
                     }
                     onFinish()
@@ -1166,5 +1320,3 @@ private struct ConfettiBurst: View {
         }
     }
 }
-
-import ServiceManagement

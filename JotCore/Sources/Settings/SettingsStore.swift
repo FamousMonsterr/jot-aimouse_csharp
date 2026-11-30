@@ -339,6 +339,30 @@ public struct SettingsStore: Sendable {
         Self.set(enabled, forKey: "deepgramSmartFormat")
     }
 
+    public var deepgramRemoveFillers: Bool {
+        Self.defaults.object(forKey: "deepgramRemoveFillers") as? Bool ?? true
+    }
+
+    public func setDeepgramRemoveFillers(_ enabled: Bool) {
+        Self.set(enabled, forKey: "deepgramRemoveFillers")
+    }
+
+    public var deepgramParagraphs: Bool {
+        Self.defaults.object(forKey: "deepgramParagraphs") as? Bool ?? false
+    }
+
+    public func setDeepgramParagraphs(_ enabled: Bool) {
+        Self.set(enabled, forKey: "deepgramParagraphs")
+    }
+
+    public var deepgramDictationCommands: Bool {
+        Self.defaults.object(forKey: "deepgramDictationCommands") as? Bool ?? false
+    }
+
+    public func setDeepgramDictationCommands(_ enabled: Bool) {
+        Self.set(enabled, forKey: "deepgramDictationCommands")
+    }
+
     public var deepgramLiveStreaming: Bool {
         Self.defaults.object(forKey: "deepgramLiveStreaming") as? Bool ?? true
     }
@@ -360,8 +384,50 @@ public struct SettingsStore: Sendable {
             endpoint: Self.usableEndpointURL(deepgramEndpointOverride) ?? URL(string: "https://api.deepgram.com")!,
             model: deepgramModel,
             language: deepgramLanguage,
-            smartFormat: deepgramSmartFormat
+            smartFormat: deepgramSmartFormat,
+            removeFillers: deepgramRemoveFillers,
+            paragraphs: deepgramParagraphs,
+            dictationCommands: deepgramDictationCommands
         )
+    }
+
+    /// Sync the physical LED indicator on AiMouse M108L with recording state.
+    public var aiMouseLedSyncEnabled: Bool {
+        Self.defaults.object(forKey: "aiMouseLedSyncEnabled") as? Bool ?? true
+    }
+
+    public func setAiMouseLedSyncEnabled(_ enabled: Bool) {
+        Self.set(enabled, forKey: "aiMouseLedSyncEnabled")
+    }
+
+    /// Action for Double Click on Primary Voice Button (Key 1 — code 0x40).
+    public var aiMousePrimaryDoubleClickAction: AiMouseButtonAction {
+        Self.defaults.string(forKey: "aiMousePrimaryDoubleClickAction")
+            .flatMap(AiMouseButtonAction.init(rawValue:)) ?? .pressEnter
+    }
+
+    public func setAiMousePrimaryDoubleClickAction(_ action: AiMouseButtonAction) {
+        Self.set(action.rawValue, forKey: "aiMousePrimaryDoubleClickAction")
+    }
+
+    /// Action for Double Click on Secondary Button (Key 2 — code 0x41).
+    public var aiMouseSecondaryDoubleClickAction: AiMouseButtonAction {
+        Self.defaults.string(forKey: "aiMouseSecondaryDoubleClickAction")
+            .flatMap(AiMouseButtonAction.init(rawValue:)) ?? .pasteLast
+    }
+
+    public func setAiMouseSecondaryDoubleClickAction(_ action: AiMouseButtonAction) {
+        Self.set(action.rawValue, forKey: "aiMouseSecondaryDoubleClickAction")
+    }
+
+    /// Action for Side Buttons (Key 4 / Key 5).
+    public var aiMouseSideButtonAction: AiMouseButtonAction {
+        Self.defaults.string(forKey: "aiMouseSideButtonAction")
+            .flatMap(AiMouseButtonAction.init(rawValue:)) ?? .pasteLast
+    }
+
+    public func setAiMouseSideButtonAction(_ action: AiMouseButtonAction) {
+        Self.set(action.rawValue, forKey: "aiMouseSideButtonAction")
     }
 
     // MARK: - AI Mouse (VenFish / MicLink / AiMouse M108L)
@@ -382,18 +448,37 @@ public struct SettingsStore: Sendable {
     public enum AiMouseButtonAction: String, CaseIterable, Sendable, Identifiable {
         case dictateHold
         case toggleHandsFree
+        case dictateRussian
+        case dictateEnglish
+        case pressEnter
         case pasteLast
+        case copySelection
+        case cancel
         case disabled
         public var id: String { rawValue }
 
         public var displayName: String {
             switch self {
             case .dictateHold: return "Hold to Dictate"
-            case .toggleHandsFree: return "Toggle Hands-Free"
+            case .toggleHandsFree: return "Click to Start / Stop (Hands-Free)"
+            case .dictateRussian: return "Hold to Dictate — Russian (RU)"
+            case .dictateEnglish: return "Hold to Dictate — English (EN)"
+            case .pressEnter: return "Send / Press Enter (⏎)"
             case .pasteLast: return "Paste Last Transcript"
+            case .copySelection: return "Copy Selection (⌘C)"
+            case .cancel: return "Cancel Dictation"
             case .disabled: return "Do Nothing"
             }
         }
+    }
+
+    /// Keyboard hotkey (fn / Option / etc.) is optional in this AI Mouse fork (OFF by default).
+    public var keyboardHotkeyEnabled: Bool {
+        Self.defaults.object(forKey: "keyboardHotkeyEnabled") as? Bool ?? false
+    }
+
+    public func setKeyboardHotkeyEnabled(_ enabled: Bool) {
+        Self.set(enabled, forKey: "keyboardHotkeyEnabled")
     }
 
     public var aiMouseEnabled: Bool {
@@ -413,9 +498,19 @@ public struct SettingsStore: Sendable {
         Self.set(source.rawValue, forKey: "aiMouseAudioSource")
     }
 
+    /// Primary Voice button default: Click to Start / Stop (Hands-Free) OR Hold to Dictate.
+    public var aiMousePrimaryButtonAction: AiMouseButtonAction {
+        Self.defaults.string(forKey: "aiMousePrimaryButtonAction")
+            .flatMap(AiMouseButtonAction.init(rawValue:)) ?? .toggleHandsFree
+    }
+
+    public func setAiMousePrimaryButtonAction(_ action: AiMouseButtonAction) {
+        Self.set(action.rawValue, forKey: "aiMousePrimaryButtonAction")
+    }
+
     public var aiMouseSecondaryButtonAction: AiMouseButtonAction {
         Self.defaults.string(forKey: "aiMouseSecondaryButtonAction")
-            .flatMap(AiMouseButtonAction.init(rawValue:)) ?? .toggleHandsFree
+            .flatMap(AiMouseButtonAction.init(rawValue:)) ?? .dictateEnglish
     }
 
     public func setAiMouseSecondaryButtonAction(_ action: AiMouseButtonAction) {
@@ -424,7 +519,7 @@ public struct SettingsStore: Sendable {
 
     public var aiMouseAiButtonAction: AiMouseButtonAction {
         Self.defaults.string(forKey: "aiMouseAiButtonAction")
-            .flatMap(AiMouseButtonAction.init(rawValue:)) ?? .pasteLast
+            .flatMap(AiMouseButtonAction.init(rawValue:)) ?? .pressEnter
     }
 
     public func setAiMouseAiButtonAction(_ action: AiMouseButtonAction) {

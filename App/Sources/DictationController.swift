@@ -18,16 +18,35 @@ import AVFoundation
 import Combine
 import JotCore
 
-/// App-side glue: EventTapEngine → DictationCoordinator → pill HUD + earcons +
-/// status item. All HUD timing lives here (experience spec is canonical).
+/// Thread-safe one-shot Deepgram language override triggered by dedicated Russian/English mouse buttons.
+private final class SessionLanguageBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var overrideCode: String?
+
+    func set(_ code: String?) {
+        lock.lock()
+        overrideCode = code
+        lock.unlock()
+    }
+
+    func current() -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return overrideCode
+    }
+}
+
+/// App-side glue: AiMouseHIDEngine (+ optional EventTapEngine) → DictationCoordinator → pill HUD + earcons +
+/// status item. All HUD timing lives here.
 @MainActor
 final class DictationController {
     let coordinator: DictationCoordinator
-    /// Idle-time capture-graph prewarming — the key press pays only start().
+    /// Idle-time capture-graph prewarming — the button press pays only start().
     private let warmEngines = WarmEnginePool()
     private let engine = EventTapEngine(key: .fn)
-    /// Dual-transport Bluetooth HID + CoreBluetooth GATT driver for AiMouse M108L / MicLink / VenFish mice.
+    /// Dual-transport Bluetooth HID + CoreBluetooth driver for AiMouse M108L / MicLink / VenFish mice.
     let aiMouseEngine = AiMouseHIDEngine()
+    private let languageOverride = SessionLanguageBox()
     private let hud = PillHUDController()
     private let earcons = EarconPlayer()
     private let transcriptionService: ProviderTranscriptionService
@@ -54,7 +73,7 @@ final class DictationController {
     /// needs both the Keychain and the Dictionary, and the coordinator should
     /// know about neither.
     @MainActor
-    private static func makeLiveSession() -> LiveTranscribing? {
+    private static func makeLiveSession(languageOverride: SessionLanguageBox) -> LiveTranscribing? {
         let settings = SettingsStore()
         let stats = LiveStats()
         if stats.shouldStopTrying {
@@ -69,9 +88,13 @@ final class DictationController {
             guard settings.deepgramLiveStreaming else { return nil }
             guard let key = KeychainStore.loadDeepgramAPIKey(), !key.isEmpty else { return nil }
             let dictionary = DictionaryStore()
+            var config = settings.deepgramConfig
+            if let lang = languageOverride.current(), !lang.isEmpty {
+                config.language = lang
+            }
             return DeepgramLiveTranscriber(
                 apiKey: key,
-                config: settings.deepgramConfig,
+                config: config,
                 sampleRate: 16_000,
                 keyterms: dictionary.sanitizedVocabulary(),
                 replacementRules: { DictionaryStore().replacementRules() }
@@ -98,8 +121,12 @@ final class DictationController {
 
     init() {
         KeychainStore.migrateDevKeyFileIfPresent()
+        let langBox = languageOverride
         let deepgramClient = DeepgramClient(apiKey: { KeychainStore.loadDeepgramAPIKey() })
-        let deepgramService = DeepgramTranscriptionService(client: deepgramClient)
+        let deepgramService = DeepgramTranscriptionService(
+            client: deepgramClient,
+            languageOverrideProvider: { langBox.current() }
+        )
         let geminiClient = GeminiClient(apiKey: { KeychainStore.loadAPIKey() })
         let geminiService = GeminiTranscriptionService(client: geminiClient)
         let service = ProviderTranscriptionService(deepgram: deepgramService, gemini: geminiService)
@@ -127,15 +154,17 @@ final class DictationController {
                     targetPID: app?.processIdentifier
                 )
             },
-            makeLiveSession: Self.makeLiveSession
+            makeLiveSession: { Self.makeLiveSession(languageOverride: langBox) }
         )
     }
 
     private var needsOnboarding: Bool {
+        let settings = SettingsStore()
         let hasKey = KeychainStore.hasActiveProviderKey()
-        let needsMacMic = SettingsStore().aiMouseAudioSource == .systemMic
+        let needsMacMic = settings.aiMouseAudioSource == .systemMic
             && AVCaptureDevice.authorizationStatus(for: .audio) != .authorized
-        return (!hasKey && !SettingsStore().hasCompletedOnboarding)
+        return (!settings.hasCompletedOnboarding)
+            || (!hasKey && !settings.hasCompletedOnboarding)
             || !AXIsProcessTrusted()
             || needsMacMic
     }
@@ -145,38 +174,14 @@ final class DictationController {
         // Intents flow through one AsyncStream consumed sequentially — independent
         // Task hops have no ordering guarantee under load (audit L35).
         let (intentStream, continuation) = AsyncStream.makeStream(of: HotkeyIntent.self)
-        engine.onIntent = { intent in
+        engine.onIntent = { [weak self] intent in
+            self?.languageOverride.set(nil)
             continuation.yield(intent)
         }
-        aiMouseEngine.onButtonEvent = { [weak self] role, isDown in
-            switch role {
-            case .voicePrimary:
-                continuation.yield(isDown ? .begin : .finalize)
-            case .cancel:
-                if isDown { continuation.yield(.cancel) }
-            case .voiceSecondary, .aiAuxiliary:
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    let settings = SettingsStore()
-                    let action = (role == .voiceSecondary)
-                        ? settings.aiMouseSecondaryButtonAction
-                        : settings.aiMouseAiButtonAction
-                    switch action {
-                    case .dictateHold:
-                        continuation.yield(isDown ? .begin : .finalize)
-                    case .toggleHandsFree:
-                        guard isDown else { return }
-                        if case .recording = self.coordinator.state {
-                            continuation.yield(.finalize)
-                        } else {
-                            self.startHandsFree()
-                        }
-                    case .pasteLast:
-                        if isDown { self.pasteLastTranscript() }
-                    case .disabled:
-                        break
-                    }
-                }
+        aiMouseEngine.onButtonEvent = { [weak self] button, gesture, _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.handleMouseButton(button, gesture: gesture, continuation: continuation)
             }
         }
         if SettingsStore().aiMouseEnabled {
@@ -279,29 +284,209 @@ final class DictationController {
     /// paint "Ready" over an unstarted engine's attention message.
     private var engineActive = false
 
-    private func readyStatusLine() -> String {
-        let keyName = SettingsStore().hotkeyKey.displayName
-        if case .connected(let mouseName, _) = aiMouseEngine.connectionState {
-            return "Ready — hold \(mouseName) button or \(keyName)"
+    /// Routes all 5 physical AI Mouse buttons × 4 hardware gestures (Short Click,
+    /// Double Click, Hold Start, Hold Release) to dictation, language overrides,
+    /// and keyboard helpers (`⏎`, Paste Last, `⌘C`, Cancel).
+    private func handleMouseButton(
+        _ button: AiMouseProtocol.PhysicalButton,
+        gesture: AiMouseProtocol.ButtonGesture,
+        continuation: AsyncStream<HotkeyIntent>.Continuation
+    ) {
+        let settings = SettingsStore()
+
+        switch button {
+        case .cancel:
+            if gesture == .shortClick || gesture == .longPressDown {
+                continuation.yield(.cancel)
+            }
+
+        case .voicePrimary:
+            switch gesture {
+            case .shortClick:
+                let configured = settings.aiMousePrimaryButtonAction
+                // Even if user picked Hold-to-Talk, a short click toggles hands-free cleanly
+                let effective: SettingsStore.AiMouseButtonAction = (configured == .dictateHold) ? .toggleHandsFree : configured
+                executeClickAction(effective, continuation: continuation)
+            case .doubleClick:
+                executeClickAction(settings.aiMousePrimaryDoubleClickAction, continuation: continuation)
+            case .longPressDown:
+                executeHoldAction(settings.aiMousePrimaryButtonAction, isDown: true, continuation: continuation)
+            case .longPressUp:
+                executeHoldAction(settings.aiMousePrimaryButtonAction, isDown: false, continuation: continuation)
+            }
+
+        case .voiceSecondary:
+            switch gesture {
+            case .shortClick:
+                executeClickAction(settings.aiMouseSecondaryButtonAction, continuation: continuation)
+            case .doubleClick:
+                executeClickAction(settings.aiMouseSecondaryDoubleClickAction, continuation: continuation)
+            case .longPressDown:
+                executeHoldAction(settings.aiMouseSecondaryButtonAction, isDown: true, continuation: continuation)
+            case .longPressUp:
+                executeHoldAction(settings.aiMouseSecondaryButtonAction, isDown: false, continuation: continuation)
+            }
+
+        case .aiButton:
+            switch gesture {
+            case .shortClick:
+                executeClickAction(settings.aiMouseAiButtonAction, continuation: continuation)
+            case .doubleClick:
+                executeClickAction(.pasteLast, continuation: continuation)
+            case .longPressDown:
+                let action = settings.aiMouseAiButtonAction
+                let holdAction: SettingsStore.AiMouseButtonAction = isDictationAction(action) ? action : .dictateRussian
+                executeHoldAction(holdAction, isDown: true, continuation: continuation)
+            case .longPressUp:
+                let action = settings.aiMouseAiButtonAction
+                let holdAction: SettingsStore.AiMouseButtonAction = isDictationAction(action) ? action : .dictateRussian
+                executeHoldAction(holdAction, isDown: false, continuation: continuation)
+            }
+
+        case .sideButton1, .sideButton2:
+            switch gesture {
+            case .shortClick:
+                executeClickAction(settings.aiMouseSideButtonAction, continuation: continuation)
+            case .doubleClick:
+                executeClickAction(.pressEnter, continuation: continuation)
+            case .longPressDown:
+                if isDictationAction(settings.aiMouseSideButtonAction) {
+                    executeHoldAction(settings.aiMouseSideButtonAction, isDown: true, continuation: continuation)
+                }
+            case .longPressUp:
+                if isDictationAction(settings.aiMouseSideButtonAction) {
+                    executeHoldAction(settings.aiMouseSideButtonAction, isDown: false, continuation: continuation)
+                }
+            }
         }
-        return "Ready — hold \(keyName) to dictate"
+    }
+
+    private func isDictationAction(_ action: SettingsStore.AiMouseButtonAction) -> Bool {
+        switch action {
+        case .dictateHold, .toggleHandsFree, .dictateRussian, .dictateEnglish:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Executes an instantaneous click / double-click action (1-click hands-free toggle, Enter, Paste, Copy, Cancel).
+    private func executeClickAction(
+        _ action: SettingsStore.AiMouseButtonAction,
+        continuation: AsyncStream<HotkeyIntent>.Continuation
+    ) {
+        switch action {
+        case .toggleHandsFree, .dictateHold:
+            toggleHandsFree(languageCode: nil, continuation: continuation)
+        case .dictateRussian:
+            toggleHandsFree(languageCode: "ru", continuation: continuation)
+        case .dictateEnglish:
+            toggleHandsFree(languageCode: "en", continuation: continuation)
+        case .pressEnter:
+            Task { @MainActor in _ = await PasteInserter.postReturn() }
+        case .pasteLast:
+            pasteLastTranscript()
+        case .copySelection:
+            Task { @MainActor in _ = await PasteInserter.postCmdC() }
+        case .cancel:
+            continuation.yield(.cancel)
+        case .disabled:
+            break
+        }
+    }
+
+    /// Executes a hardware Long Press Down / Long Press Up push-to-talk gesture.
+    private func executeHoldAction(
+        _ action: SettingsStore.AiMouseButtonAction,
+        isDown: Bool,
+        continuation: AsyncStream<HotkeyIntent>.Continuation
+    ) {
+        switch action {
+        case .dictateRussian:
+            if isDown {
+                languageOverride.set("ru")
+                continuation.yield(.begin)
+            } else {
+                continuation.yield(.finalize)
+            }
+        case .dictateEnglish:
+            if isDown {
+                languageOverride.set("en")
+                continuation.yield(.begin)
+            } else {
+                continuation.yield(.finalize)
+            }
+        case .dictateHold, .toggleHandsFree:
+            if isDown {
+                languageOverride.set(nil)
+                continuation.yield(.begin)
+            } else {
+                continuation.yield(.finalize)
+            }
+        case .pressEnter:
+            if isDown { Task { @MainActor in _ = await PasteInserter.postReturn() } }
+        case .pasteLast:
+            if isDown { pasteLastTranscript() }
+        case .copySelection:
+            if isDown { Task { @MainActor in _ = await PasteInserter.postCmdC() } }
+        case .cancel:
+            if isDown { continuation.yield(.cancel) }
+        case .disabled:
+            break
+        }
+    }
+
+    private func toggleHandsFree(
+        languageCode: String?,
+        continuation: AsyncStream<HotkeyIntent>.Continuation
+    ) {
+        switch coordinator.state {
+        case .warming, .recording:
+            continuation.yield(.finalize)
+        default:
+            languageOverride.set(languageCode)
+            startHandsFree()
+        }
+    }
+
+    private func readyStatusLine() -> String {
+        let settings = SettingsStore()
+        let batterySuffix = aiMouseEngine.detectedMouse?.batteryPercent.map { " (\($0)%)" } ?? ""
+        if case .connected(let mouseName, _) = aiMouseEngine.connectionState {
+            let modeHint = settings.aiMousePrimaryButtonAction == .toggleHandsFree ? "click" : "hold"
+            return "Ready — \(modeHint) \(mouseName)\(batterySuffix)"
+        }
+        if case .permissionDenied = aiMouseEngine.connectionState {
+            return "Grant Input Monitoring for AI Mouse buttons"
+        }
+        if settings.keyboardHotkeyEnabled {
+            return "Ready — waiting for AI Mouse (or \(settings.hotkeyKey.displayName))"
+        }
+        return "Ready — connect AI Mouse to dictate"
     }
 
     private func missingKeyStatusLine() -> String {
         switch SettingsStore().transcriptionProvider {
         case .deepgram:
-            return "Add your Deepgram API key in Settings → Advanced"
+            return "Add your Deepgram API key in Settings → API Keys"
         case .gemini:
-            return "Add your Gemini API key in Settings → Advanced"
+            return "Add your Gemini API key in Settings → API Keys"
         }
     }
 
     private func activateEngine() {
-        let tapRunning = engine.start()
+        let settings = SettingsStore()
+        let tapRunning = settings.keyboardHotkeyEnabled ? engine.start() : true
+        if !settings.keyboardHotkeyEnabled {
+            engine.stop()
+        }
         if tapRunning || aiMouseEngine.isConnected {
             engineActive = true
             if !KeychainStore.hasActiveProviderKey() {
                 onStatusChange?(missingKeyStatusLine())
+                onStatusItemState?(.attention)
+            } else if case .permissionDenied = aiMouseEngine.connectionState {
+                onStatusChange?("Grant Input Monitoring for AI Mouse buttons")
                 onStatusItemState?(.attention)
             } else {
                 onStatusChange?(readyStatusLine())
@@ -324,6 +509,7 @@ final class DictationController {
             return
         }
         let window = OnboardingWindowController(
+            aiMouseEngine: aiMouseEngine,
             onFinished: { [weak self] in
                 guard let self else { return }
                 SettingsStore().setHasCompletedOnboarding(true)
@@ -331,18 +517,13 @@ final class DictationController {
             },
             onClosed: { [weak self] in
                 guard let self else { return }
+                self.aiMouseEngine.interceptForTesting = false
                 self.onboardingWindow = nil
-                // Unconditional: activateEngine handles every sub-state honestly
-                // (no key → attention + Settings pointer; no AX → attention +
-                // grant message). The old guard left the app INERT with the menu
-                // stuck on "Starting up…" (production pass 2).
                 self.activateEngine()
                 if self.needsOnboarding {
                     self.reportSetupIncomplete()
                 }
             },
-            // Try-It's reveal card reads the freshest record to show what the
-            // cleanup pass did to the user's own words.
             latestRecord: { [historyStore] in historyStore?.records(limit: 1).first }
         )
         onboardingWindow = window
@@ -375,12 +556,17 @@ final class DictationController {
             if hud.model.state == .idleDot || hud.model.state == .hidden {
                 setPill(.idleDot)
             }
-        case "hotkeyKey", "doubleTapLock":
+        case "hotkeyKey", "doubleTapLock", "keyboardHotkeyEnabled":
             applyHotkeySettings()
+            if SettingsStore().keyboardHotkeyEnabled {
+                _ = engine.start()
+            } else {
+                engine.stop()
+            }
             if engineActive, KeychainStore.hasActiveProviderKey() {
                 onStatusChange?(readyStatusLine())
             }
-        case "aiMouseEnabled":
+        case "aiMouseEnabled", "aiMousePrimaryButtonAction":
             if SettingsStore().aiMouseEnabled {
                 aiMouseEngine.start()
             } else {
@@ -506,9 +692,6 @@ final class DictationController {
                             sparing: self.coordinator.activeSessionFolder
                         )
                     } else {
-                        // No DB handle (quarantined at launch) must not turn the
-                        // destructive button into a silent no-op — the folders
-                        // are the actual data; sweep them directly.
                         let folders = (try? FileManager.default.contentsOfDirectory(
                             at: FileLayout.recordingsRoot, includingPropertiesForKeys: nil
                         )) ?? []
@@ -517,8 +700,10 @@ final class DictationController {
                             try? FileManager.default.removeItem(at: folder)
                         }
                     }
-                    // Wiping history also forgets the paste-last buffer.
                     self.coordinator.clearLastResult()
+                },
+                onRunSetupWizard: { [weak self] in
+                    self?.presentOnboardingManually()
                 }
             )
         }
@@ -636,6 +821,14 @@ final class DictationController {
             }
             .store(in: &cancellables)
 
+        aiMouseEngine.$detectedMouse
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self, self.engineActive, KeychainStore.hasActiveProviderKey() else { return }
+                self.onStatusChange?(self.readyStatusLine())
+            }
+            .store(in: &cancellables)
+
         coordinator.$correctedTranscript
             .receive(on: DispatchQueue.main)
             .sink { [weak self] text in
@@ -668,6 +861,23 @@ final class DictationController {
         // and UI-started hands-free are "externally active" (audit L8/L13).
         // NOT .inserting: cancel is rejected there by design (the text exists),
         // so consuming Esc would just eat the user's keystroke for ~1s.
+        // Sync physical mouse LED with recording state (skip when mouseMic already owns OpenLed/CloseLed).
+        let settings = SettingsStore()
+        if settings.aiMouseEnabled && settings.aiMouseLedSyncEnabled && settings.aiMouseAudioSource != .mouseMic {
+            switch state {
+            case .warming:
+                aiMouseEngine.setMouseLED(true)
+            case .finalizing, .done, .cancelled, .failed:
+                if case .warming = previousState {
+                    aiMouseEngine.setMouseLED(false)
+                } else if case .recording = previousState {
+                    aiMouseEngine.setMouseLED(false)
+                }
+            default:
+                break
+            }
+        }
+
         switch state {
         case .finalizing, .transcribing, .recording:
             engine.setExternalSessionActive(true)
@@ -771,7 +981,13 @@ final class DictationController {
             showNotice("You're offline — saved to History", for: 4.0, sound: nil)
         case .silent:
             consecutiveSilentSessions += 1
-            if AVCaptureDevice.authorizationStatus(for: .audio) != .authorized {
+            if SettingsStore().aiMouseAudioSource == .mouseMic {
+                if aiMouseEngine.audioPacketsReceived == 0 {
+                    showNotice("AI Mouse mic didn't send audio — check aimouse.log or switch to Mac Microphone", for: 4.5, sound: nil)
+                } else {
+                    showNotice("Didn't catch speech from AI Mouse mic — speak closer to the mouse", for: 3.0, sound: nil)
+                }
+            } else if AVCaptureDevice.authorizationStatus(for: .audio) != .authorized {
                 showNotice("Microphone access is off — re-enable it in System Settings → Privacy & Security", for: 5.0, sound: nil)
                 onStatusItemState?(.attention)
             } else if coordinator.lastSilenceReason == .tooNoisy {

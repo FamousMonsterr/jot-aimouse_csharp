@@ -22,19 +22,23 @@ final class DeepgramAndAiMouseTests: XCTestCase {
         var decoder = ImaAdpcmDecoder()
         let pcm = decoder.decode(Data(repeating: 0x00, count: 100))
         XCTAssertEqual(pcm.count, 200)
-        // Low nibble 0 followed by high nibble 0 stays near zero with small quantization steps.
         XCTAssertTrue(pcm.allSatisfy { abs(Int($0)) < 100 })
     }
 
-    func testImaAdpcmLowNibbleFirstOrder() {
+    func testImaAdpcmLowAndHighNibbleOrders() {
         // Byte 0x87: low nibble = 0x7 (+step), high nibble = 0x8 (-diff).
-        var decoder = ImaAdpcmDecoder(predictor: 0, stepIndex: 10)
-        let samples = decoder.decode(Data([0x87]))
-        XCTAssertEqual(samples.count, 2)
-        // First sample (low nibble 0x7) must move strongly positive.
-        XCTAssertGreaterThan(samples[0], 0)
-        // Second sample (high nibble 0x8, sign bit set) must move downward from sample[0].
-        XCTAssertLessThan(samples[1], samples[0])
+        var lowFirst = ImaAdpcmDecoder(predictor: 0, stepIndex: 10)
+        let loSamples = lowFirst.decode(Data([0x87]), highNibbleFirst: false)
+        XCTAssertEqual(loSamples.count, 2)
+        XCTAssertGreaterThan(loSamples[0], 0)
+        XCTAssertLessThan(loSamples[1], loSamples[0])
+
+        // High nibble first (used by Bluetooth HID Report 0xA5): 0x8 first (-diff), then 0x7 (+step).
+        var highFirst = ImaAdpcmDecoder(predictor: 0, stepIndex: 10)
+        let hiSamples = highFirst.decode(Data([0x87]), highNibbleFirst: true)
+        XCTAssertEqual(hiSamples.count, 2)
+        XCTAssertLessThan(hiSamples[0], 0)
+        XCTAssertGreaterThan(hiSamples[1], hiSamples[0])
     }
 
     func testImaAdpcmClampsInt16Bounds() {
@@ -43,51 +47,108 @@ final class DeepgramAndAiMouseTests: XCTestCase {
         XCTAssertTrue(samples.allSatisfy { $0 == Int16.max })
     }
 
-    // MARK: - AiMouse HID & BLE Protocol
+    // MARK: - AiMouse HID & BLE Protocol (5 Buttons × 4 Gestures)
 
-    func testHIDReportA6PrimaryVoiceDownAndUp() {
-        let down = Data([0xA6, 0x4D, 0x04, 0x33, 0x4C, 0x00])
+    func testHIDReportA6VoicePrimaryFourGestures() {
         XCTAssertEqual(
-            AiMouseProtocol.parseHIDReport(reportID: 0xA6, data: down),
-            .buttonDown(role: .voicePrimary, rawCode: 0x33)
+            AiMouseProtocol.parseHIDReport(reportID: 0xA6, data: Data([0xA6, 0x03, 0x4D, 0x33, 0x4C, 0x00])),
+            .button(.voicePrimary, gesture: .shortClick, rawCode: 0x33)
         )
-
-        let up = Data([0xA6, 0x4D, 0x04, 0x40, 0x4C, 0x00])
         XCTAssertEqual(
-            AiMouseProtocol.parseHIDReport(reportID: 0xA6, data: up),
-            .buttonUp(role: .voicePrimary, rawCode: 0x40)
+            AiMouseProtocol.parseHIDReport(reportID: 0xA6, data: Data([0xA6, 0x03, 0x4D, 0x40, 0x4C, 0x00])),
+            .button(.voicePrimary, gesture: .doubleClick, rawCode: 0x40)
+        )
+        XCTAssertEqual(
+            AiMouseProtocol.parseHIDReport(reportID: 0xA6, data: Data([0xA6, 0x03, 0x4D, 0x37, 0x4C, 0x00])),
+            .button(.voicePrimary, gesture: .longPressDown, rawCode: 0x37)
+        )
+        XCTAssertEqual(
+            AiMouseProtocol.parseHIDReport(reportID: 0xA6, data: Data([0xA6, 0x03, 0x4D, 0x38, 0x4C, 0x00])),
+            .button(.voicePrimary, gesture: .longPressUp, rawCode: 0x38)
         )
     }
 
-    func testHIDReportA5StripsSevenByteHeader() {
-        var packet = Data([0xA5, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06])
-        let expectedAudio = Data([0xAA, 0xBB, 0xCC, 0xDD])
-        packet.append(expectedAudio)
+    func testHIDReportA6SecondaryAiAndSideButtons() {
         XCTAssertEqual(
-            AiMouseProtocol.parseHIDReport(reportID: 0xA5, data: packet),
-            .audioADPCM(expectedAudio)
+            AiMouseProtocol.parseHIDReport(reportID: 0xA6, data: Data([0xA6, 0x03, 0x4D, 0x35, 0x4C])),
+            .button(.voiceSecondary, gesture: .shortClick, rawCode: 0x35)
+        )
+        XCTAssertEqual(
+            AiMouseProtocol.parseHIDReport(reportID: 0xA6, data: Data([0xA6, 0x03, 0x4D, 0x31, 0x4C])),
+            .button(.voiceSecondary, gesture: .longPressDown, rawCode: 0x31)
+        )
+        XCTAssertEqual(
+            AiMouseProtocol.parseHIDReport(reportID: 0xA6, data: Data([0xA6, 0x03, 0x4D, 0x42, 0x4C])),
+            .button(.aiButton, gesture: .shortClick, rawCode: 0x42)
+        )
+        XCTAssertEqual(
+            AiMouseProtocol.parseHIDReport(reportID: 0xA6, data: Data([0xA6, 0x03, 0x4D, 0x46, 0x4C])),
+            .button(.sideButton1, gesture: .shortClick, rawCode: 0x46)
+        )
+        XCTAssertEqual(
+            AiMouseProtocol.parseHIDReport(reportID: 0xA6, data: Data([0xA6, 0x03, 0x4D, 0x50, 0x4C])),
+            .button(.sideButton2, gesture: .shortClick, rawCode: 0x50)
+        )
+    }
+
+    func testHIDReportA6OpenMicOutputFormat() {
+        let openMic = AiMouseProtocol.hidReportA6(opcode: AiMouseProtocol.opOpenMic, reportLength: 33)
+        XCTAssertEqual(openMic.count, 33)
+        XCTAssertEqual(Array(openMic.prefix(5)), [0xA6, 0x03, 0x4D, 0x62, 0x4C])
+
+        let closeMic = AiMouseProtocol.hidReportA6(opcode: AiMouseProtocol.opCloseMic, reportLength: 33)
+        XCTAssertEqual(Array(closeMic.prefix(5)), [0xA6, 0x03, 0x4D, 0x63, 0x4C])
+    }
+
+    func testHIDReportA5HeaderSampleRateAndPredictor() {
+        // bytes[3] = 0x80 → bit 7 = 1 → 16 kHz; bytes[4] = 12 (stepIndex); bytes[5..6] = 0x01, 0x20 → predictor 288
+        var pkt16k = Data([0xA5, 0x01, 0x02, 0x80, 12, 0x01, 0x20])
+        let audio = Data(repeating: 0xAB, count: 57)
+        pkt16k.append(audio)
+        XCTAssertEqual(
+            AiMouseProtocol.parseHIDReport(reportID: 0xA5, data: pkt16k),
+            .audioADPCM(AiMouseProtocol.AudioFrame(
+                payload: audio,
+                initialPredictor: 288,
+                initialStepIndex: 12,
+                highNibbleFirst: true,
+                sampleRateHz: 16_000
+            ))
+        )
+
+        // bytes[3] = 0x00 → bit 7 = 0 → 8 kHz; zero-padded 121-byte packet trims trailing 57 zero bytes
+        var pkt8kPadded = Data([0xA5, 0x00, 0x00, 0x00, 5, 0x00, 0x00])
+        pkt8kPadded.append(audio)
+        pkt8kPadded.append(Data(repeating: 0x00, count: 57))
+        XCTAssertEqual(
+            AiMouseProtocol.parseHIDReport(reportID: 0xA5, data: pkt8kPadded),
+            .audioADPCM(AiMouseProtocol.AudioFrame(
+                payload: audio,
+                initialPredictor: 0,
+                initialStepIndex: 5,
+                highNibbleFirst: true,
+                sampleRateHz: 8_000
+            ))
         )
     }
 
     func testBLEControlFramesAndRawAudio() {
-        // BLE Voice Start (0x5A) and Voice Stop (0x9D)
         let startFrame = Data([0x4D, 0x04, 0x5A, 0x4C])
         XCTAssertEqual(
             AiMouseProtocol.parseBLEFrame(startFrame, voiceStreamActive: false),
-            .buttonDown(role: .voicePrimary, rawCode: 0x5A)
+            .button(.voicePrimary, gesture: .longPressDown, rawCode: 0x5A)
         )
 
         let stopFrame = Data([0x4D, 0x04, 0x9D, 0x4C])
         XCTAssertEqual(
             AiMouseProtocol.parseBLEFrame(stopFrame, voiceStreamActive: true),
-            .buttonUp(role: .voicePrimary, rawCode: 0x9D)
+            .button(.voicePrimary, gesture: .longPressUp, rawCode: 0x9D)
         )
 
-        // Non-framed 20-byte audio notification while streaming
         let rawChunk = Data(repeating: 0x2A, count: 20)
         XCTAssertEqual(
             AiMouseProtocol.parseBLEFrame(rawChunk, voiceStreamActive: true),
-            .audioADPCM(rawChunk)
+            .audioADPCM(AiMouseProtocol.AudioFrame(payload: rawChunk, highNibbleFirst: false, sampleRateHz: 16_000))
         )
         XCTAssertNil(AiMouseProtocol.parseBLEFrame(rawChunk, voiceStreamActive: false))
     }
@@ -95,14 +156,24 @@ final class DeepgramAndAiMouseTests: XCTestCase {
     // MARK: - Deepgram Client URL & Parsing
 
     func testDeepgramConfigBuildsExpectedQueryItems() {
-        let cfg = DeepgramConfig(model: "nova-3", language: "multi", smartFormat: true)
+        let cfg = DeepgramConfig(
+            model: "nova-3",
+            language: "multi",
+            smartFormat: true,
+            removeFillers: true,
+            paragraphs: true,
+            dictationCommands: true
+        )
         let restURL = cfg.listenURL(keyterms: ["Antigravity", "DeepSeek"])
         let comps = URLComponents(url: restURL, resolvingAgainstBaseURL: false)
-        let names = comps?.queryItems?.map(\.name) ?? []
-        XCTAssertTrue(names.contains("model"))
-        XCTAssertTrue(names.contains("language"))
-        XCTAssertTrue(names.contains("smart_format"))
-        XCTAssertEqual(comps?.queryItems?.filter { $0.name == "keyterm" }.map(\.value), ["Antigravity", "DeepSeek"])
+        let items = Dictionary(grouping: comps?.queryItems ?? [], by: \.name)
+        XCTAssertEqual(items["model"]?.first?.value, "nova-3")
+        XCTAssertEqual(items["language"]?.first?.value, "multi")
+        XCTAssertEqual(items["smart_format"]?.first?.value, "true")
+        XCTAssertEqual(items["filler_words"]?.first?.value, "false")
+        XCTAssertEqual(items["paragraphs"]?.first?.value, "true")
+        XCTAssertEqual(items["dictation"]?.first?.value, "true")
+        XCTAssertEqual(items["keyterm"]?.compactMap(\.value), ["Antigravity", "DeepSeek"])
 
         let wsURL = cfg.liveWebSocketURL(sampleRate: 16_000, keyterms: ["Jot"])
         XCTAssertEqual(wsURL.scheme, "wss")

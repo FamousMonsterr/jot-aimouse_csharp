@@ -2,23 +2,39 @@
 
 **Native macOS voice dictation for Chinese Bluetooth AI mice (`AiMouse M108L`, MicLink, VenFish, Telink) — unlocked for Russian and 40+ languages via Deepgram Nova-3.**
 
-> **Fork of [Jot](https://github.com/google-gemini/jot-gemini-transcribe-macOS)** (by [Ammaar Reshi](https://x.com/ammaar), Apache License 2.0). Keeps Jot's native SwiftUI floating HUD pill, crash-safe CAF recording, personal dictionary, history, offline retry queue, and instant cursor text insertion — while replacing the vendor-locked Chinese-only `MicLink Pro` app with a direct macOS Bluetooth HID/BLE driver and **Deepgram Nova-3**.
+> **Fork of [Jot](https://github.com/google-gemini/jot-gemini-transcribe-macOS)** (by [Ammaar Reshi](https://x.com/ammaar), Apache License 2.0). Built 100% around your Bluetooth AI Mouse buttons — with native SwiftUI HUD, live button verification wizard, Deepgram Nova-3 WebSocket streaming, Bluetooth mouse microphone ADPCM decoding, personal dictionary, history, and offline retry queue.
 
 ---
 
 ## Why This Fork Exists / Зачем нужен этот форк
 
-Many affordable Chinese Bluetooth AI voice mice (such as **MicLink / VenFish `AiMouse M108L`**) have great ergonomics and dedicated physical Voice / Translate / AI buttons — **but their official macOS app (`MicLink Pro`) locks Chinese-region SKUs to Baidu/iFlytek ASR (Chinese + English only)** and forces voice searches into Baidu.
+Affordable Chinese Bluetooth AI voice mice (such as **MicLink / VenFish `AiMouse M108L`**) have great ergonomics and dedicated physical Voice / Translate / AI buttons — **but their official macOS app (`MicLink Pro`) locks Chinese-region SKUs to Baidu/iFlytek ASR (Chinese + English only)** and hijacks clicks into Baidu search.
 
-**Jot AI Mouse** frees your mouse on macOS:
+**Jot AI Mouse** unlocks every button and microphone on your mouse natively on macOS:
 
-- **Direct Bluetooth HID + BLE GATT hardware listener**: Captures your mouse's physical Voice, Translate/Search, and AI buttons directly on macOS — no `MicLink Pro`, no Baidu, no Chinese cloud servers.
-- **Russian & 40+ languages with Deepgram Nova-3**: Real-time WebSocket live streaming (`wss://api.deepgram.com/v1/listen`) with automatic `multi` language detection (Russian, English, Ukrainian, German, French, Spanish, Polish, Turkish, Japanese, Korean, and more) + instant fallback to FLAC upload if the network drops.
-- **Two microphone modes**:
-  1. **Mac Microphone (Recommended)** — Hold the mouse Voice button to record through your Mac's crisp built-in/external microphone and insert polished text right at your cursor (inside Antigravity, Cursor, VS Code, Telegram, Slack, browsers, etc.).
-  2. **AI Mouse Built-in Mic (Bluetooth ADPCM)** — Decodes the mouse's built-in IMA ADPCM microphone stream over Bluetooth HID (`0xA5`) / BLE GATT (`A8253F03` / `A1520003`) — ideal for Mac mini / desktop Macs with no microphone.
-- **Live Hardware Monitor & Custom Button Learner**: Open **Settings → AI Mouse** to watch raw HID/BLE button packets in real time or bind any non-standard firmware button code with one click.
-- **Optional Google Gemini engine**: You can still switch back to Google Gemini anytime in **Settings → Dictation**.
+- **Mouse-First Setup & Live Button Checker**: Automatically identifies your connected mouse (`AiMouse M108L`, manufacturer, `VID:PID`, firmware, live BLE battery `%`), guides Input Monitoring setup, and lets you test **Short Click**, **Double Click**, and **Hold** live during onboarding and in **Settings → AI Mouse**. Keyboard hotkeys (`fn`) are optional and OFF by default.
+- **Full 5-Button × 4-Gesture Matrix**: Supports hardware-debounced **Short Click**, **Double Click**, **Hold Start**, and **Hold Release** on all physical AI Mouse buttons — including **1-click Hands-Free Toggle** (click once to talk, click again to stop), **Hold-to-Talk**, **Send / Press Enter (`⏎`)**, **Dedicated Russian / English buttons**, **Paste Last Transcript**, **Copy (`⌘C`)**, and **LED sync**.
+- **Deepgram Nova-3 (Russian & 40+ languages)**: Real-time WebSocket live streaming (`wss://api.deepgram.com/v1/listen`) with `multi` auto-detection, smart formatting & punctuation, filler-word removal (`filler_words=false`), optional paragraph formatting (`paragraphs=true`), spoken dictation commands (`dictation=true`), and automatic FLAC upload fallback if offline.
+- **Two Microphone Modes**:
+  1. **Mac Microphone (Best quality)** — Use your mouse buttons to trigger dictation through your Mac's microphone with sub-second insertion at the cursor.
+  2. **AI Mouse Built-in Mic (Bluetooth ADPCM)** — Sends exact 33-byte HOGP `0xA6` OpenMic reports (`A6 03 4D 62 4C ...`) and decodes Report `0xA5` high-nibble-first IMA ADPCM frames with per-packet predictor/stepIndex headers and automatic 8 kHz / 16 kHz sample-rate detection — ideal for Mac mini / desktop Macs without a microphone.
+- **Optional Google Gemini engine**: Switch between Deepgram Nova-3 and Google Gemini anytime in **Settings → Dictation**.
+
+---
+
+## Verified Mouse Button & Gesture Matrix (`AiMouse M108L`)
+
+Every physical button on `AiMouse M108L` emits four hardware-debounced codes in HID Report `0xA6` (`bytes[3]`):
+
+| Physical Button | Short Click | Double Click | Hold Start → Release | Default Action in Jot AI Mouse |
+| :--- | :--- | :--- | :--- | :--- |
+| **Voice Button (Key 1)** | `0x33` / `0xB0` | `0x40` | `0x37` → `0x38` | **Click**: Hands-Free Start/Stop · **Hold**: Push-to-Talk · **2× Click**: Send (`⏎`) |
+| **Translate / Search (Key 2)** | `0x35` / `0xB8` | `0x41` | `0x31` → `0x32` | **Click/Hold**: Dictate English (`en`) · **2× Click**: Paste Last |
+| **AI Button (Key 3)** | `0x42` / `0xB4` | `0x43` | `0x44` → `0x45` | **Click**: Send / Press Enter (`⏎`) · **2× Click**: Paste Last · **Hold**: Dictate Russian (`ru`) |
+| **Side Button 1 (Key 4)** | `0x46` | `0x47` | `0x48` → `0x49` | **Click**: Paste Last · **2× Click**: Send (`⏎`) |
+| **Side Button 2 (Key 5)** | `0x50` | `0x51` | `0x52` → `0x53` | **Click**: Paste Last · **2× Click**: Send (`⏎`) |
+
+All buttons and double-click actions are customizable in **Settings → AI Mouse**.
 
 ---
 
@@ -26,13 +42,14 @@ Many affordable Chinese Bluetooth AI voice mice (such as **MicLink / VenFish `Ai
 
 | Device | Transport | VID : PID / GATT Service | Status |
 | :--- | :--- | :--- | :--- |
-| **AiMouse M108L** (MicLink / VenFish) | Bluetooth LE HID (`0xA6`/`0xA5`) + BLE GATT | `0x248A:0x71AC` / `A8253F01-...` | Verified |
-| MicLink / VenFish BT 5.2 AI Mice | Bluetooth LE HID + BLE GATT | `0x248A:*` / `A1520001-...` | Supported |
+| **AiMouse M108L** (MicLink / VenFish) | Bluetooth LE HID (`0xA6`/`0xA5`) + BLE Battery/Info (`180F`/`180A`) | `0x248A:0x71AC` | Verified live |
+| MicLink / VenFish BT 5.2 AI Mice | Bluetooth LE HID + BLE GATT | `0x248A:*` / `A8253F01`, `A1520001` | Supported |
 | MicLink / VenFish 2.4 GHz USB Dongle Mice | USB HID (`0x0C`/`0x1C`/`0x0D`) | `0x248A`, `0x3554`, `0x1D57`, `0x25A7` | Supported |
 | Other Telink / MicLink OEM AI Mice | HID / BLE + **Learn Custom Button** | Auto-detected by name or learn mode | Supported |
 
-### Why Standard HID Tools Miss `AiMouse M108L` on macOS
-On macOS, `AiMouse M108L` exposes a single compound `IOHIDDevice` with `PrimaryUsagePage = 1` (Generic Desktop) and `PrimaryUsage = 2` (Mouse), while nesting its vendor control/audio reports (`0xA6` and `0xA5`) inside a Vendor Collection (`0xFF81`). Tools that filter `IOHIDManager` for `UsagePage == 0xFF81` fail to receive reports. **Jot AI Mouse** opens the device via native `IOHIDManager` matched by VID/PID/product name AND listens concurrently on the mouse's BLE GATT notification characteristic (`A8253F03` / `A1520003`) with 80 ms event deduplication and standard low-nibble-first IMA ADPCM decoding.
+### Hardware Notes for `AiMouse M108L` on macOS
+- **Compound HID Descriptor**: `AiMouse M108L` exposes `PrimaryUsagePage = 1` / `PrimaryUsage = 2` (Mouse) while nesting its vendor reports (`0xA6` control, `0xA5` audio) inside `0xFF81`. Tools filtering `IOHIDManager` on `UsagePage == 0xFF81` miss the mouse entirely; Jot AI Mouse matches by VID/PID/product name with a 64 KB input buffer and explicit run-loop scheduling.
+- **Built-in Bluetooth Mic Protocol**: Outbound mic/LED commands use 33-byte Output Report `0xA6` (`A6 03 4D 62 4C` open mic, `A6 03 4D 63 4C` close mic, `A6 03 4D 64 4C` LED on, `A6 03 4D 65 4C` LED off) spaced by 50 ms. Inbound audio frames arrive on Report `0xA5` with a 7-byte header (`bytes[3] >> 7` = 16 kHz vs 8 kHz flag, `bytes[4]` = ADPCM `stepIndex`, `bytes[5..6]` = ADPCM `predictor`) followed by high-nibble-first IMA ADPCM payload (57 B or 114 B).
 
 ---
 
@@ -49,36 +66,31 @@ open "build/Jot AI Mouse.app"
 *(Optionally move `build/Jot AI Mouse.app` into `/Applications/`.)*
 
 ### 2. Get a Free Deepgram API Key (BYOK)
-1. Create a free account at [console.deepgram.com](https://console.deepgram.com) (Deepgram includes generous free starter credits — $200 for new accounts).
-2. Create an API key and paste it during onboarding (or in **Settings → API Keys & Advanced**).
-3. Your key is stored only in your **macOS Keychain** and sent directly to `api.deepgram.com`.
+1. Create a free account at [console.deepgram.com](https://console.deepgram.com) (Deepgram includes free starter credits — \$200 for new accounts).
+2. Paste your API key during the **AI Mouse Setup Wizard** (or in **Settings → API Keys & Advanced**).
+3. Your key stays strictly in your **macOS Keychain** and is sent only to `api.deepgram.com`.
 
-### 3. Permissions & Important First-Run Step
-1. **Quit `MicLink Pro`** (so the vendor app doesn't hijack mouse buttons or open Baidu).
-2. Grant macOS permissions when prompted (or in **System Settings → Privacy & Security**):
-   - **Accessibility** — required to paste transcribed text at your cursor and support the keyboard hotkey (`fn`).
-   - **Input Monitoring** — required for `IOHIDManager` to receive vendor button reports (`0xA6`) from your Bluetooth AI Mouse.
-   - **Bluetooth** — required for CoreBluetooth GATT button/microphone communication.
-   - **Microphone** — required when using your Mac's microphone.
-3. Open **Settings → AI Mouse** to verify that your mouse shows as **Connected** and watch button presses appear in the **Live Hardware Monitor**.
-
-### 4. Dictate!
-- **Hold the Voice button on your mouse** (or `fn` on your keyboard) → speak in Russian, English, or any of 40+ languages → **release** → clean punctuated text is typed straight at your cursor.
-- **Secondary Voice / Translate button** (default: Toggle Hands-Free) and **AI button** (default: Paste Last Transcript) are customizable in **Settings → AI Mouse**.
+### 3. Permissions & First-Run Checklist
+1. **Quit `MicLink Pro`** so the vendor app doesn't intercept buttons or open Baidu.
+2. Follow the **AI Mouse Setup Wizard** (also re-openable anytime from the menu bar → **AI Mouse Setup Wizard…**):
+   - **Input Monitoring** — lets macOS deliver `0xA6` button & `0xA5` microphone packets from your mouse.
+   - **Microphone** — test either your **Mac Microphone** or **AI Mouse Built-in Mic (Bluetooth)** live with the waveform meter.
+   - **Accessibility** — lets Jot insert text and send Enter (`⏎`) at your cursor.
+3. Click once on your mouse Voice button to start hands-free dictation, click again to finish — or hold and release for Push-to-Talk!
 
 ---
 
 ## Development & Tests
 
 ```bash
-# Run all JotCore unit tests (including IMA ADPCM, HID/BLE protocol, Deepgram client, and upstream Jot tests)
+# Run all JotCore unit tests (IMA ADPCM, 5-button × 4-gesture HID/BLE protocol, Deepgram client, and upstream Jot tests)
 swift test --package-path JotCore
 
 # Build & ad-hoc sign release .app bundle via SwiftPM
 ./scripts/build-spm.sh
 ```
 
-> **Tip for developers:** You can bootstrap a Deepgram API key without UI by placing it in `~/.config/jot/deepgram.dev`. On launch, `KeychainStore` imports it into macOS Keychain and immediately deletes the plaintext file. Never commit API keys to git.
+> **Diagnostics:** Live hardware packet logs (including TX `IOHIDDeviceSetReport` status and RX `0xA5` audio headers) are written to `~/Library/Application Support/Jot/aimouse.log` (click **Open Log…** in **Settings → AI Mouse**).
 
 ---
 

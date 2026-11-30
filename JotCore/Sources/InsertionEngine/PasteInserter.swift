@@ -105,6 +105,43 @@ public final class PasteInserter {
         _ = Sauce.shared
     }
 
+    /// Synthesizes pressing Return (⏎) — lets an AI Mouse button submit a dictated prompt hands-free.
+    @discardableResult
+    public static func postReturn() async -> Bool {
+        guard let source = CGEventSource(stateID: .privateState) else { return false }
+        let returnKeyCode: CGKeyCode = 36
+        guard let down = CGEvent(keyboardEventSource: source, virtualKey: returnKeyCode, keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: returnKeyCode, keyDown: false) else {
+            return false
+        }
+        for event in [down, up] {
+            event.setIntegerValueField(.eventSourceUserData, value: SyntheticEventTag.magic)
+        }
+        down.post(tap: .cghidEventTap)
+        try? await Task.sleep(nanoseconds: 10_000_000)
+        up.post(tap: .cghidEventTap)
+        return true
+    }
+
+    /// Synthesizes pressing ⌘C — lets an AI Mouse button copy highlighted text.
+    @discardableResult
+    public static func postCmdC() async -> Bool {
+        guard let source = CGEventSource(stateID: .privateState) else { return false }
+        let keyCode = CGKeyCode(Sauce.shared.keyCode(for: .c))
+        guard let down = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false) else {
+            return false
+        }
+        for event in [down, up] {
+            event.flags = .maskCommand
+            event.setIntegerValueField(.eventSourceUserData, value: SyntheticEventTag.magic)
+        }
+        down.post(tap: .cghidEventTap)
+        try? await Task.sleep(nanoseconds: 10_000_000)
+        up.post(tap: .cghidEventTap)
+        return true
+    }
+
     private static func postCmdV() async -> Bool {
         guard let source = CGEventSource(stateID: .privateState) else { return false }
         let keyCode = CGKeyCode(Sauce.shared.keyCode(for: .v))

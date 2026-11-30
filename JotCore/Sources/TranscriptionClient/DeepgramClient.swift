@@ -21,17 +21,26 @@ public struct DeepgramConfig: Sendable, Equatable {
     public var model: String
     public var language: String
     public var smartFormat: Bool
+    public var removeFillers: Bool
+    public var paragraphs: Bool
+    public var dictationCommands: Bool
 
     public init(
         endpoint: URL = URL(string: "https://api.deepgram.com")!,
         model: String = "nova-3",
         language: String = "multi",
-        smartFormat: Bool = true
+        smartFormat: Bool = true,
+        removeFillers: Bool = true,
+        paragraphs: Bool = false,
+        dictationCommands: Bool = false
     ) {
         self.endpoint = endpoint
         self.model = model
         self.language = language
         self.smartFormat = smartFormat
+        self.removeFillers = removeFillers
+        self.paragraphs = paragraphs
+        self.dictationCommands = dictationCommands
     }
 
     /// Builds the `/v1/listen` URL for batch REST transcription.
@@ -41,7 +50,14 @@ public struct DeepgramConfig: Sendable, Equatable {
             URLQueryItem(name: "model", value: model),
             URLQueryItem(name: "smart_format", value: smartFormat ? "true" : "false"),
             URLQueryItem(name: "punctuate", value: "true"),
+            URLQueryItem(name: "filler_words", value: removeFillers ? "false" : "true"),
         ]
+        if paragraphs {
+            items.append(URLQueryItem(name: "paragraphs", value: "true"))
+        }
+        if dictationCommands {
+            items.append(URLQueryItem(name: "dictation", value: "true"))
+        }
         if !language.isEmpty {
             items.append(URLQueryItem(name: "language", value: language))
         }
@@ -63,11 +79,15 @@ public struct DeepgramConfig: Sendable, Equatable {
             URLQueryItem(name: "model", value: model),
             URLQueryItem(name: "smart_format", value: smartFormat ? "true" : "false"),
             URLQueryItem(name: "punctuate", value: "true"),
+            URLQueryItem(name: "filler_words", value: removeFillers ? "false" : "true"),
             URLQueryItem(name: "interim_results", value: "true"),
             URLQueryItem(name: "encoding", value: "linear16"),
             URLQueryItem(name: "sample_rate", value: String(sampleRate)),
             URLQueryItem(name: "channels", value: "1"),
         ]
+        if dictationCommands {
+            items.append(URLQueryItem(name: "dictation", value: "true"))
+        }
         if !language.isEmpty {
             items.append(URLQueryItem(name: "language", value: language))
         }

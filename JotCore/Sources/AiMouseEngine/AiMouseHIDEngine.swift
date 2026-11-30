@@ -20,23 +20,45 @@ import IOKit.hid
 /// Dual-transport native macOS hardware driver for VenFish / MicLink / Telink
 /// Bluetooth & 2.4 GHz AI voice mice (including `AiMouse M108L`).
 ///
-/// Why BOTH `IOHIDManager` AND `CoreBluetooth`?
-/// - Over Bluetooth HID on macOS, `AiMouse M108L` exposes a compound `IOHIDDevice`
-///   whose `PrimaryUsagePage = 1` (Mouse) while carrying vendor reports `0xA6`
-///   (button events) and `0xA5` (ADPCM audio) inside a Vendor Collection (`0xFF81`).
-///   Opening by VID/PID (`0x248A:0x71AC`) or product name WITHOUT filtering on
-///   `UsagePage 0xFF81` receives `0xA6`/`0xA5` reports immediately via `IOHIDManager`.
-/// - Some MicLink / VenFish firmware revisions also transmit button notifications
-///   and ADPCM audio over the companion BLE GATT services (`A8253F01` / `A1520001`).
-/// - Running both listeners with automatic 80ms event deduplication guarantees
-///   rock-solid button detection across Bluetooth LE and 2.4 GHz USB modes.
+/// Architecture matched to hardware behavior:
+/// 1. `IOHIDManager` matches by VID/PID (`0x248A:0x71AC`) or product name without
+///    filtering on `UsagePage 0xFF81`, allocates a 64 KB report buffer, registers
+///    input report callback + explicitly schedules the device on the run loop.
+/// 2. `CoreBluetooth` reads live Battery % (`180F` / `2A19`) and Firmware Version
+///    (`180A` / `2A26`) for `AiMouse M108L`, AND subscribes to MicLink GATT
+///    notification characteristics (`A8253F03/04/06` and `A1520003`) for BT 5.2 models.
+/// 3. Exposes live hardware identification (`detectedMouse`), Input Monitoring
+///    permission checks (`hasInputMonitoringPermission` / `requestInputMonitoringPermission`),
+///    and interactive button-test / custom-learn hooks for Onboarding & Settings.
 public final class AiMouseHIDEngine: NSObject, ObservableObject, @unchecked Sendable {
+    public struct DetectedMouseInfo: Equatable, Sendable {
+        public var name: String
+        public var manufacturer: String
+        public var vendorID: Int
+        public var productID: Int
+        public var transport: String
+        public var batteryPercent: Int?
+        public var firmwareVersion: String?
+
+        public var vidPidLabel: String {
+            String(format: "VID 0x%04X · PID 0x%04X", vendorID, productID)
+        }
+    }
+
     public struct PacketLogEntry: Identifiable, Sendable {
         public let id = UUID()
         public let timestamp: Date
         public let transport: String
         public let hex: String
         public let decoded: String
+    }
+
+    public struct ButtonTestEvent: Equatable, Sendable {
+        public let button: AiMouseProtocol.PhysicalButton
+        public let gesture: AiMouseProtocol.ButtonGesture
+        public let rawCode: UInt8
+        public let transport: String
+        public let timestamp: Date
     }
 
     public enum ConnectionState: Equatable, Sendable {
@@ -47,50 +69,75 @@ public final class AiMouseHIDEngine: NSObject, ObservableObject, @unchecked Send
     }
 
     @Published public private(set) var connectionState: ConnectionState = .stopped
+    @Published public private(set) var detectedMouse: DetectedMouseInfo?
     @Published public private(set) var recentPackets: [PacketLogEntry] = []
     @Published public private(set) var lastButtonDescription: String = "No button pressed yet"
+    @Published public private(set) var lastButtonEvent: ButtonTestEvent?
+    @Published public private(set) var inputMonitoringGranted: Bool = AiMouseHIDEngine.hasInputMonitoringPermission
+    @Published public private(set) var lastAudioSampleRateHz: Int = 16_000
+    @Published public private(set) var audioPacketsReceived: Int = 0
 
-    /// Fired when the mouse triggers a dictation/action button. Called on an internal queue.
-    public var onButtonEvent: ((AiMouseProtocol.ButtonRole, Bool) -> Void)?
+    /// Fired when the mouse triggers a hardware button + gesture (skipped while `interceptForTesting` is true).
+    public var onButtonEvent: ((AiMouseProtocol.PhysicalButton, AiMouseProtocol.ButtonGesture, UInt8) -> Void)?
+
+    /// When true (during onboarding button test), button presses update `lastButtonEvent`
+    /// and `recentPackets` without starting live dictation sessions.
+    public var interceptForTesting: Bool {
+        get { stateLock.withLock { _interceptForTesting } }
+        set { stateLock.withLock { _interceptForTesting = newValue } }
+    }
 
     public var isConnected: Bool {
-        stateLock.lock()
-        defer { stateLock.unlock() }
-        return !hidDevices.isEmpty || activePeripheral != nil
+        stateLock.withLock { !hidDevices.isEmpty || bleHasVoiceGATT }
+    }
+
+    public static var hasInputMonitoringPermission: Bool {
+        IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeGranted
+    }
+
+    @discardableResult
+    public static func requestInputMonitoringPermission() -> Bool {
+        IOHIDRequestAccess(kIOHIDRequestTypeListenEvent)
     }
 
     // MARK: - Internal state
 
     private let stateLock = NSLock()
     private var started = false
+    private var _interceptForTesting = false
     private var voiceStreamActive = false
     private var adpcmDecoder = ImaAdpcmDecoder()
     private var bleAudioAccumulator = Data()
     private var audioConsumerID: UUID?
-    private var audioConsumer: (([Int16]) -> Void)?
+    private var audioConsumer: (([Int16], Int) -> Void)?
+    private var loggedFirstAudioPacketInSession = false
 
-    // Event deduplication (HID + BLE can both report the same press)
-    private var lastEventRole: AiMouseProtocol.ButtonRole?
-    private var lastEventDown: Bool?
+    // Serial queue pacing outbound HID commands (~50ms apart, matching Telink HOGP firmware timing)
+    private let commandQueue = DispatchQueue(label: "com.famousmonsterr.jot-aimouse.hid-cmd", qos: .userInitiated)
+
+    // Event deduplication (80ms)
+    private var lastEventButton: AiMouseProtocol.PhysicalButton?
+    private var lastEventGesture: AiMouseProtocol.ButtonGesture?
     private var lastEventTime: TimeInterval = 0
 
     // Custom learned button overrides stored in UserDefaults
     private let defaults = UserDefaults.standard
     private var learningCompletion: ((UInt8) -> Void)?
 
-    // IOHIDManager (runs on a dedicated CFRunLoop thread, matching EventTapEngine)
+    // IOHIDManager (dedicated run loop thread)
     private var hidThread: Thread?
     private var hidRunLoop: CFRunLoop?
     private var hidManager: IOHIDManager?
     private var hidDevices: [IOHIDDevice] = []
     private var hidReportBuffers: [UnsafeMutablePointer<UInt8>] = []
+    private var permissionPollTimer: DispatchSourceTimer?
 
-    // CoreBluetooth
+    // CoreBluetooth (Battery % + Device Info + optional GATT voice channel)
     private let bleQueue = DispatchQueue(label: "com.famousmonsterr.jot-aimouse.ble")
     private var central: CBCentralManager?
     private var activePeripheral: CBPeripheral?
     private var bleWriteChar: CBCharacteristic?
-    private var bleNotifyChar: CBCharacteristic?
+    private var bleHasVoiceGATT = false
 
     public override init() {
         super.init()
@@ -111,9 +158,11 @@ public final class AiMouseHIDEngine: NSObject, ObservableObject, @unchecked Send
         started = true
         stateLock.unlock()
 
+        refreshInputMonitoringStatus()
         updateConnectionState(.scanning)
         startHID()
         startBLE()
+        startPermissionWatcher()
         Log.aiMouse.info("AiMouseHIDEngine started (IOHIDManager + CoreBluetooth)")
     }
 
@@ -129,21 +178,64 @@ public final class AiMouseHIDEngine: NSObject, ObservableObject, @unchecked Send
         audioConsumerID = nil
         stateLock.unlock()
 
+        permissionPollTimer?.cancel()
+        permissionPollTimer = nil
         stopHID()
         stopBLE()
         updateConnectionState(.stopped)
         Log.aiMouse.info("AiMouseHIDEngine stopped")
     }
 
+    /// Re-initializes the HID listener (e.g. immediately after Input Monitoring permission is granted).
+    public func reconnectHID() {
+        refreshInputMonitoringStatus()
+        stopHID()
+        if stateLock.withLock({ started }) {
+            startHID()
+        }
+    }
+
+    public func refreshInputMonitoringStatus() {
+        let granted = Self.hasInputMonitoringPermission
+        Task { @MainActor [weak self] in
+            self?.inputMonitoringGranted = granted
+        }
+    }
+
+    private func startPermissionWatcher() {
+        permissionPollTimer?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+        timer.schedule(deadline: .now() + 1.5, repeating: 1.5)
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            let granted = Self.hasInputMonitoringPermission
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let wasGranted = self.inputMonitoringGranted
+                self.inputMonitoringGranted = granted
+                if granted && (!wasGranted || self.connectionState == .permissionDenied) {
+                    Log.aiMouse.info("Input Monitoring permission granted — reconnecting HID driver")
+                    self.reconnectHID()
+                }
+            }
+        }
+        timer.resume()
+        permissionPollTimer = timer
+    }
+
     // MARK: - Audio consumer & Mouse Microphone control
 
-    public func setAudioConsumer(id: UUID, consumer: @escaping ([Int16]) -> Void) {
+    public func setAudioConsumer(id: UUID, consumer: @escaping ([Int16], Int) -> Void) {
         stateLock.lock()
         audioConsumerID = id
         audioConsumer = consumer
         adpcmDecoder.reset()
         bleAudioAccumulator.removeAll(keepingCapacity: true)
+        loggedFirstAudioPacketInSession = false
         stateLock.unlock()
+        Task { @MainActor [weak self] in
+            self?.audioPacketsReceived = 0
+        }
     }
 
     public func clearAudioConsumer(id: UUID) {
@@ -160,10 +252,12 @@ public final class AiMouseHIDEngine: NSObject, ObservableObject, @unchecked Send
         voiceStreamActive = true
         adpcmDecoder.reset()
         bleAudioAccumulator.removeAll(keepingCapacity: true)
+        loggedFirstAudioPacketInSession = false
         stateLock.unlock()
 
-        sendCommand(AiMouseProtocol.cmdOpenMic)
-        sendCommand(AiMouseProtocol.cmdOpenLed)
+        sendCommand(opcode: AiMouseProtocol.opOpenMic, label: "OpenMic")
+        // MicLink spaces HID output reports by ~50ms on Telink HOGP; send OpenLed after OpenMic settles.
+        sendCommand(opcode: AiMouseProtocol.opOpenLed, label: "OpenLed")
     }
 
     public func closeMouseMicrophone() {
@@ -171,12 +265,19 @@ public final class AiMouseHIDEngine: NSObject, ObservableObject, @unchecked Send
         voiceStreamActive = false
         stateLock.unlock()
 
-        sendCommand(AiMouseProtocol.cmdCloseMic)
-        sendCommand(AiMouseProtocol.cmdCloseLed)
+        sendCommand(opcode: AiMouseProtocol.opCloseMic, label: "CloseMic")
+        sendCommand(opcode: AiMouseProtocol.opCloseLed, label: "CloseLed")
     }
 
-    /// Captures the very next non-zero control command byte from the mouse so
-    /// users with uncommon MicLink/VenFish models can bind their custom button.
+    /// Turns the AiMouse M108L status LED on/off independently (e.g. while recording with Mac mic).
+    public func setMouseLED(_ on: Bool) {
+        sendCommand(
+            opcode: on ? AiMouseProtocol.opOpenLed : AiMouseProtocol.opCloseLed,
+            label: on ? "OpenLed" : "CloseLed"
+        )
+    }
+
+    /// Captures the very next non-zero control command byte from the mouse.
     public func beginLearningPrimaryButton(completion: @escaping @Sendable (UInt8) -> Void) {
         stateLock.lock()
         learningCompletion = completion
@@ -214,25 +315,53 @@ public final class AiMouseHIDEngine: NSObject, ObservableObject, @unchecked Send
 
     // MARK: - Outbound commands
 
-    private func sendCommand(_ command: Data) {
-        // 1. Send over CoreBluetooth GATT if connected
+    private func sendCommand(opcode: UInt8, label: String) {
+        let bleFrame = Data([0x4D, 0x04, opcode, 0x4C])
+
+        // 1. Send over CoreBluetooth GATT if mouse supports MicLink GATT write
         bleQueue.async { [weak self] in
             guard let self, let peripheral = self.activePeripheral, let char = self.bleWriteChar else { return }
             let writeType: CBCharacteristicWriteType = char.properties.contains(.writeWithoutResponse)
                 ? .withoutResponse
                 : .withResponse
-            peripheral.writeValue(command, for: char, type: writeType)
+            peripheral.writeValue(bleFrame, for: char, type: writeType)
         }
 
-        // 2. Send over IOHID output report 0xA6 if HID device is open
-        let devices = stateLock.withLock { hidDevices }
-        guard !devices.isEmpty else { return }
-        let report = AiMouseProtocol.hidReportA6(command: command)
-        report.withUnsafeBytes { raw in
-            guard let ptr = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+        // 2. Send over IOHIDDeviceSetReport serialized with a 50ms inter-command gap
+        //    (matches MLHIDDevice's 50ms throttle for Telink BLE HOGP devices).
+        commandQueue.async { [weak self] in
+            guard let self else { return }
+            let devices = self.stateLock.withLock { self.hidDevices }
+            guard !devices.isEmpty else { return }
+
             for device in devices {
-                IOHIDDeviceSetReport(device, kIOHIDReportTypeOutput, CFIndex(0xA6), ptr, report.count)
+                let maxOut = (IOHIDDeviceGetProperty(device, kIOHIDMaxOutputReportSizeKey as CFString) as? NSNumber)?.intValue ?? 0
+                let transport = ((IOHIDDeviceGetProperty(device, kIOHIDTransportKey as CFString) as? String) ?? "").lowercased()
+
+                // Bluetooth HOGP (AiMouse M108L: MaxOutputReportSize = 33) uses Report 0xA6: [A6 03 4D <op> 4C 00...]
+                let isUsbDongle = transport.contains("usb") && maxOut >= 64
+                let reportID: UInt8 = isUsbDongle ? 0x0C : 0xA6
+                let reportLen = maxOut > 0 ? maxOut : (isUsbDongle ? 64 : 33)
+                let report = isUsbDongle
+                    ? AiMouseProtocol.hidReport0C(opcode: opcode, reportLength: reportLen)
+                    : AiMouseProtocol.hidReportA6(opcode: opcode, reportLength: reportLen)
+
+                var status: IOReturn = kIOReturnError
+                report.withUnsafeBytes { raw in
+                    guard let ptr = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+                    status = IOHIDDeviceSetReport(device, kIOHIDReportTypeOutput, CFIndex(reportID), ptr, report.count)
+                    if status != kIOReturnSuccess, report.count > 1 {
+                        // macOS HOGP fallback: some stacks strip the leading reportID byte when reportID != 0
+                        status = IOHIDDeviceSetReport(device, kIOHIDReportTypeOutput, CFIndex(reportID), ptr + 1, report.count - 1)
+                    }
+                }
+                let hexPreview = AiMouseProtocol.hexString(report.prefix(6))
+                self.appendRollingLog(
+                    String(format: "[TX %@] id=0x%02X len=%d bytes=[%@] ret=0x%08X", label, reportID, report.count, hexPreview, UInt32(bitPattern: status))
+                )
             }
+            // 50ms spacing prevents back-to-back BLE HOGP report collisions
+            Thread.sleep(forTimeInterval: 0.05)
         }
     }
 
@@ -271,9 +400,8 @@ public final class AiMouseHIDEngine: NSObject, ObservableObject, @unchecked Send
         let manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
         hidManager = manager
 
-        // Match ALL HID devices and filter in matchingCallback by VID/PID or product name.
-        // CRITICAL: Do NOT filter by UsagePage 0xFF81 — macOS reports AiMouse M108L as
-        // PrimaryUsagePage = 1 (Generic Desktop) / PrimaryUsage = 2 (Mouse).
+        // Match ALL HID devices and filter by VID/PID or product name in callback.
+        // AiMouse M108L exposes PrimaryUsagePage=1/Usage=2 while carrying 0xA6/0xA5 inside 0xFF81.
         IOHIDManagerSetDeviceMatching(manager, nil)
 
         let ctx = Unmanaged.passUnretained(self).toOpaque()
@@ -291,7 +419,7 @@ public final class AiMouseHIDEngine: NSObject, ObservableObject, @unchecked Send
 
         guard let rl = CFRunLoopGetCurrent() else { return }
         hidRunLoop = rl
-        IOHIDManagerScheduleWithRunLoop(manager, rl, CFRunLoopMode.defaultMode.rawValue)
+        IOHIDManagerScheduleWithRunLoop(manager, rl, CFRunLoopMode.commonModes.rawValue)
 
         let openResult = IOHIDManagerOpen(manager, IOOptionBits(kIOHIDOptionsTypeNone))
         if openResult == kIOReturnNotPermitted {
@@ -301,35 +429,56 @@ public final class AiMouseHIDEngine: NSObject, ObservableObject, @unchecked Send
             Log.aiMouse.warning("IOHIDManagerOpen status: \(openResult)")
         }
 
+        // Also inspect already-attached devices immediately so `detectedMouse` populates even before permission is granted.
+        if let existing = IOHIDManagerCopyDevices(manager) as? Set<IOHIDDevice> {
+            for dev in existing {
+                handleHIDDeviceMatched(dev)
+            }
+        }
+
         CFRunLoopRun()
     }
 
-    private func isTargetAiMouse(_ device: IOHIDDevice) -> (matched: Bool, name: String, vid: Int, pid: Int) {
+    private func isTargetAiMouse(_ device: IOHIDDevice) -> (matched: Bool, name: String, manufacturer: String, vid: Int, pid: Int, transport: String) {
         let vid = (IOHIDDeviceGetProperty(device, kIOHIDVendorIDKey as CFString) as? NSNumber)?.intValue ?? 0
         let pid = (IOHIDDeviceGetProperty(device, kIOHIDProductIDKey as CFString) as? NSNumber)?.intValue ?? 0
         let product = (IOHIDDeviceGetProperty(device, kIOHIDProductKey as CFString) as? String) ?? ""
         let manufacturer = (IOHIDDeviceGetProperty(device, kIOHIDManufacturerKey as CFString) as? String) ?? ""
+        let transport = (IOHIDDeviceGetProperty(device, kIOHIDTransportKey as CFString) as? String) ?? "Bluetooth HID"
         let combined = "\(manufacturer) \(product)".lowercased()
 
-        // Exact AiMouse M108L match
         if vid == AiMouseProtocol.telinkVendorID && pid == AiMouseProtocol.m108LProductID {
-            return (true, product.isEmpty ? "AiMouse M108L" : product, vid, pid)
+            return (true, product.isEmpty ? "AiMouse M108L" : product, manufacturer.isEmpty ? "Miclink" : manufacturer, vid, pid, transport)
         }
-        // Product name match (MicLink, VenFish, AiMouse, M108, M500, M600, etc.)
         if AiMouseProtocol.knownProductSubstrings.contains(where: { combined.contains($0) }) {
-            return (true, product.isEmpty ? "AI Mouse" : product, vid, pid)
+            return (true, product.isEmpty ? "AI Mouse" : product, manufacturer.isEmpty ? "Miclink" : manufacturer, vid, pid, transport)
         }
-        // Known Telink / MicLink VID with vendor report buffer (>= 32 bytes)
         let maxIn = (IOHIDDeviceGetProperty(device, kIOHIDMaxInputReportSizeKey as CFString) as? NSNumber)?.intValue ?? 0
         if AiMouseProtocol.knownVendorIDs.contains(vid) && maxIn >= 32 {
-            return (true, product.isEmpty ? String(format: "AI Mouse (%04X:%04X)", vid, pid) : product, vid, pid)
+            return (true, product.isEmpty ? String(format: "AI Mouse (%04X:%04X)", vid, pid) : product, manufacturer.isEmpty ? "Telink / Miclink" : manufacturer, vid, pid, transport)
         }
-        return (false, product, vid, pid)
+        return (false, product, manufacturer, vid, pid, transport)
     }
 
     private func handleHIDDeviceMatched(_ device: IOHIDDevice) {
         let info = isTargetAiMouse(device)
         guard info.matched else { return }
+
+        // Publish mouse identification IMMEDIATELY — even if Input Monitoring isn't granted yet!
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let existingBattery = self.detectedMouse?.batteryPercent
+            let existingFW = self.detectedMouse?.firmwareVersion
+            self.detectedMouse = DetectedMouseInfo(
+                name: info.name,
+                manufacturer: info.manufacturer,
+                vendorID: info.vid,
+                productID: info.pid,
+                transport: info.transport,
+                batteryPercent: existingBattery,
+                firmwareVersion: existingFW
+            )
+        }
 
         let alreadyTracked = stateLock.withLock { hidDevices.contains(where: { $0 === device }) }
         guard !alreadyTracked else { return }
@@ -341,10 +490,8 @@ public final class AiMouseHIDEngine: NSObject, ObservableObject, @unchecked Send
             return
         }
 
-        let bufSize = max(
-            256,
-            (IOHIDDeviceGetProperty(device, kIOHIDMaxInputReportSizeKey as CFString) as? NSNumber)?.intValue ?? 256
-        )
+        // Match MLHIDDevice's 64 KB buffer + explicit device run-loop scheduling.
+        let bufSize = 65_535
         let buffer = UnsafeMutablePointer<UInt8>.allocate(capacity: bufSize)
         buffer.initialize(repeating: 0, count: bufSize)
 
@@ -367,8 +514,12 @@ public final class AiMouseHIDEngine: NSObject, ObservableObject, @unchecked Send
             ctx
         )
 
+        if let rl = hidRunLoop {
+            IOHIDDeviceScheduleWithRunLoop(device, rl, CFRunLoopMode.commonModes.rawValue)
+        }
+
         Log.aiMouse.info("HID connected: \(info.name, privacy: .public) (VID=0x\(String(info.vid, radix: 16), privacy: .public) PID=0x\(String(info.pid, radix: 16), privacy: .public))")
-        updateConnectionState(.connected(name: info.name, transport: "Bluetooth HID"))
+        updateConnectionState(.connected(name: info.name, transport: info.transport))
     }
 
     private func handleHIDDeviceRemoved(_ device: IOHIDDevice) {
@@ -383,19 +534,25 @@ public final class AiMouseHIDEngine: NSObject, ObservableObject, @unchecked Send
     }
 
     private func handleHIDInputReport(reportID: UInt8, data: Data) {
-        // Ignore high-frequency standard pointer movement (Report ID 0x03) and standard keys (0x01)
-        if reportID == 0x03 || reportID == 0x01 { return }
+        // Ignore high-frequency standard pointer movement (Report ID 0x03)
+        if reportID == 0x03 { return }
+        // Ignore empty/release keyboard reports (0x01 all-zero)
+        if reportID == 0x01 { return }
 
         guard let event = AiMouseProtocol.parseHIDReport(reportID: reportID, data: data) else {
-            if reportID == 0xA6 || reportID == 0x0C || reportID == 0x1C {
-                recordPacket(transport: "HID 0x\(String(format: "%02X", reportID))", data: data, decoded: "Ignored control")
+            // Surface any non-pointer non-zero report in Live Monitor so users can see Consumer/custom buttons too
+            if reportID != 0xA5 {
+                let hasNonZeroPayload = data.dropFirst().contains(where: { $0 != 0 })
+                if hasNonZeroPayload {
+                    recordPacket(transport: "HID 0x\(String(format: "%02X", reportID))", data: data, decoded: "Raw report")
+                }
             }
             return
         }
         dispatchParsedEvent(event, transport: "HID 0x\(String(format: "%02X", reportID))", rawData: data)
     }
 
-    // MARK: - CoreBluetooth GATT transport
+    // MARK: - CoreBluetooth transport (Battery % + Device Info + optional MicLink GATT)
 
     private func startBLE() {
         bleQueue.async { [weak self] in
@@ -417,29 +574,40 @@ public final class AiMouseHIDEngine: NSObject, ObservableObject, @unchecked Send
             }
             self.activePeripheral = nil
             self.bleWriteChar = nil
-            self.bleNotifyChar = nil
+            self.stateLock.withLock { self.bleHasVoiceGATT = false }
             self.central = nil
         }
     }
 
     private func attachConnectedOrScanBLE(_ central: CBCentralManager) {
-        let serviceUUIDs = [
+        let voiceServices = [
             CBUUID(string: AiMouseProtocol.blePrimaryServiceUUID),
             CBUUID(string: AiMouseProtocol.bleAltServiceUUID),
         ]
+        // Also check standard Battery (180F) & Device Info (180A) so HOGP mice like AiMouse M108L
+        // report live Battery % and Firmware Version!
+        let infoServices = [
+            CBUUID(string: "180F"),
+            CBUUID(string: "180A"),
+        ]
 
-        // 1. Grab already-connected Bluetooth HID mice directly (no pairing popup needed!)
-        let connected = central.retrieveConnectedPeripherals(withServices: serviceUUIDs)
-        if let peripheral = connected.first {
-            Log.aiMouse.info("BLE found already-connected AI Mouse: \(peripheral.name ?? "AiMouse", privacy: .public)")
+        let voiceConnected = central.retrieveConnectedPeripherals(withServices: voiceServices)
+        let infoConnected = central.retrieveConnectedPeripherals(withServices: infoServices)
+        let allCandidates = voiceConnected + infoConnected
+
+        if let peripheral = allCandidates.first(where: { p in
+            let name = (p.name ?? "").lowercased()
+            return AiMouseProtocol.knownProductSubstrings.contains(where: { name.contains($0) })
+        }) ?? voiceConnected.first {
+            Log.aiMouse.info("BLE found connected AI Mouse: \(peripheral.name ?? "AiMouse", privacy: .public)")
             activePeripheral = peripheral
             peripheral.delegate = self
             central.connect(peripheral, options: nil)
             return
         }
 
-        // 2. Also scan briefly for advertising peripherals carrying MicLink GATT services
-        central.scanForPeripherals(withServices: serviceUUIDs, options: [
+        // Fallback scan for MicLink GATT peripherals
+        central.scanForPeripherals(withServices: voiceServices, options: [
             CBCentralManagerScanOptionAllowDuplicatesKey: false,
         ])
     }
@@ -448,30 +616,29 @@ public final class AiMouseHIDEngine: NSObject, ObservableObject, @unchecked Send
 
     private func dispatchParsedEvent(_ event: AiMouseProtocol.ParsedEvent, transport: String, rawData: Data) {
         switch event {
-        case .audioADPCM(let adpcm):
-            handleIncomingADPCM(adpcm, isBLE: transport.hasPrefix("BLE"))
+        case .audioADPCM(let frame):
+            handleIncomingADPCM(frame, isBLE: transport.hasPrefix("BLE"), rawData: rawData)
 
-        case .buttonDown(let role, let rawCode):
+        case .button(let button, let gesture, let rawCode):
             if checkLearningHook(rawCode: rawCode) { return }
-            let mappedRole = overrideRoleIfCustom(rawCode: rawCode, fallback: role, isDown: true)
-            recordPacket(transport: transport, data: rawData, decoded: "\(mappedRole.rawValue) DOWN (0x\(String(format: "%02X", rawCode)))")
-            emitDeduplicated(role: mappedRole, isDown: true, rawCode: rawCode)
-
-        case .buttonUp(let role, let rawCode):
-            let mappedRole = overrideRoleIfCustom(rawCode: rawCode, fallback: role, isDown: false)
-            recordPacket(transport: transport, data: rawData, decoded: "\(mappedRole.rawValue) UP (0x\(String(format: "%02X", rawCode)))")
-            emitDeduplicated(role: mappedRole, isDown: false, rawCode: rawCode)
+            let mappedButton = overrideButtonIfCustom(rawCode: rawCode, fallback: button)
+            recordPacket(
+                transport: transport,
+                data: rawData,
+                decoded: "\(mappedButton.displayName) · \(gesture.displayName) (0x\(String(format: "%02X", rawCode)))"
+            )
+            emitDeduplicated(button: mappedButton, gesture: gesture, rawCode: rawCode, transport: transport)
 
         case .unknownControl(let rawCode):
             if checkLearningHook(rawCode: rawCode) { return }
             if let customDown = customPrimaryDownCode, rawCode == customDown {
-                recordPacket(transport: transport, data: rawData, decoded: "Custom Voice DOWN (0x\(String(format: "%02X", rawCode)))")
-                emitDeduplicated(role: .voicePrimary, isDown: true, rawCode: rawCode)
+                recordPacket(transport: transport, data: rawData, decoded: "Custom Voice · Click (0x\(String(format: "%02X", rawCode)))")
+                emitDeduplicated(button: .voicePrimary, gesture: .shortClick, rawCode: rawCode, transport: transport)
             } else if let customUp = customPrimaryUpCode, rawCode == customUp {
-                recordPacket(transport: transport, data: rawData, decoded: "Custom Voice UP (0x\(String(format: "%02X", rawCode)))")
-                emitDeduplicated(role: .voicePrimary, isDown: false, rawCode: rawCode)
+                recordPacket(transport: transport, data: rawData, decoded: "Custom Voice · Release (0x\(String(format: "%02X", rawCode)))")
+                emitDeduplicated(button: .voicePrimary, gesture: .longPressUp, rawCode: rawCode, transport: transport)
             } else {
-                recordPacket(transport: transport, data: rawData, decoded: "Unknown code 0x\(String(format: "%02X", rawCode))")
+                recordPacket(transport: transport, data: rawData, decoded: "Control 0x\(String(format: "%02X", rawCode))")
             }
         }
     }
@@ -487,51 +654,96 @@ public final class AiMouseHIDEngine: NSObject, ObservableObject, @unchecked Send
         return true
     }
 
-    private func overrideRoleIfCustom(rawCode: UInt8, fallback: AiMouseProtocol.ButtonRole, isDown: Bool) -> AiMouseProtocol.ButtonRole {
-        if isDown, let customDown = customPrimaryDownCode, rawCode == customDown {
+    private func overrideButtonIfCustom(rawCode: UInt8, fallback: AiMouseProtocol.PhysicalButton) -> AiMouseProtocol.PhysicalButton {
+        if let customDown = customPrimaryDownCode, rawCode == customDown {
             return .voicePrimary
         }
-        if !isDown, let customUp = customPrimaryUpCode, rawCode == customUp {
+        if let customUp = customPrimaryUpCode, rawCode == customUp {
             return .voicePrimary
         }
         return fallback
     }
 
-    private func emitDeduplicated(role: AiMouseProtocol.ButtonRole, isDown: Bool, rawCode: UInt8) {
+    private func emitDeduplicated(
+        button: AiMouseProtocol.PhysicalButton,
+        gesture: AiMouseProtocol.ButtonGesture,
+        rawCode: UInt8,
+        transport: String
+    ) {
         let now = ProcessInfo.processInfo.systemUptime
-        let duplicate: Bool = stateLock.withLock {
-            if lastEventRole == role && lastEventDown == isDown && (now - lastEventTime) < 0.08 {
-                return true
+        let (duplicate, testing): (Bool, Bool) = stateLock.withLock {
+            if lastEventButton == button && lastEventGesture == gesture && (now - lastEventTime) < 0.08 {
+                return (true, _interceptForTesting)
             }
-            lastEventRole = role
-            lastEventDown = isDown
+            lastEventButton = button
+            lastEventGesture = gesture
             lastEventTime = now
-            return false
+            return (false, _interceptForTesting)
         }
         guard !duplicate else { return }
 
-        let desc = "\(role == .voicePrimary ? "Voice" : role == .voiceSecondary ? "Secondary" : "AI") \(isDown ? "Pressed" : "Released") (0x\(String(format: "%02X", rawCode)))"
+        let desc = "\(button.displayName) · \(gesture.displayName) (0x\(String(format: "%02X", rawCode)))"
+        let ev = ButtonTestEvent(button: button, gesture: gesture, rawCode: rawCode, transport: transport, timestamp: Date())
+        appendRollingLog("[\(transport)] \(desc)")
         Task { @MainActor [weak self] in
             self?.lastButtonDescription = desc
+            self?.lastButtonEvent = ev
         }
-        onButtonEvent?(role, isDown)
+        if !testing {
+            onButtonEvent?(button, gesture, rawCode)
+        }
     }
 
-    private func handleIncomingADPCM(_ adpcm: Data, isBLE: Bool) {
-        let (samples, consumer): ([Int16], (([Int16]) -> Void)?) = stateLock.withLock {
-            guard let consumer = audioConsumer else { return ([], nil) }
+    private func appendRollingLog(_ line: String) {
+        let url = FileLayout.appSupportRoot.appendingPathComponent("aimouse.log")
+        let entry = "\(ISO8601DateFormatter().string(from: Date())) \(line)\n"
+        guard let data = entry.data(using: .utf8) else { return }
+        try? FileManager.default.createDirectory(at: FileLayout.appSupportRoot, withIntermediateDirectories: true)
+        if let fh = try? FileHandle(forWritingTo: url) {
+            defer { try? fh.close() }
+            _ = try? fh.seekToEnd()
+            try? fh.write(contentsOf: data)
+        } else {
+            try? data.write(to: url)
+        }
+    }
+
+    private func handleIncomingADPCM(_ frame: AiMouseProtocol.AudioFrame, isBLE: Bool, rawData: Data) {
+        let (samples, consumer, firstPacket): ([Int16], (([Int16], Int) -> Void)?, Bool) = stateLock.withLock {
+            guard let consumer = audioConsumer else { return ([], nil, false) }
+            let isFirst = !loggedFirstAudioPacketInSession
+            if isFirst {
+                loggedFirstAudioPacketInSession = true
+            }
             if isBLE {
-                bleAudioAccumulator.append(adpcm)
-                guard bleAudioAccumulator.count >= 100 else { return ([], nil) }
+                bleAudioAccumulator.append(frame.payload)
+                guard bleAudioAccumulator.count >= 100 else { return ([], nil, isFirst) }
                 let block = bleAudioAccumulator.prefix(100)
                 bleAudioAccumulator.removeFirst(100)
-                return (adpcmDecoder.decode(Data(block)), consumer)
+                return (adpcmDecoder.decode(Data(block), highNibbleFirst: false), consumer, isFirst)
             } else {
-                return (adpcmDecoder.decode(adpcm), consumer)
+                if let pred = frame.initialPredictor, let idx = frame.initialStepIndex {
+                    adpcmDecoder.reset(predictor: pred, stepIndex: idx)
+                }
+                return (adpcmDecoder.decode(frame.payload, highNibbleFirst: frame.highNibbleFirst), consumer, isFirst)
             }
         }
+
+        if firstPacket {
+            let hdrHex = AiMouseProtocol.hexString(rawData.prefix(12))
+            let info = "Audio stream active: \(frame.sampleRateHz)Hz, payload=\(frame.payload.count)B, pred=\(frame.initialPredictor ?? 0), idx=\(frame.initialStepIndex ?? 0), hdr=[\(hdrHex)]"
+            Log.aiMouse.info("\(info, privacy: .public)")
+            appendRollingLog("[RX 0xA5] \(info)")
+            recordPacket(transport: isBLE ? "BLE Audio" : "HID 0xA5", data: rawData, decoded: "Mouse Mic \(frame.sampleRateHz / 1000) kHz (\(frame.payload.count)B ADPCM)")
+        }
+
         if !samples.isEmpty, let consumer {
-            consumer(samples)
+            consumer(samples, frame.sampleRateHz)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.audioPacketsReceived += 1
+                self.lastAudioSampleRateHz = frame.sampleRateHz
+            }
         }
     }
 
@@ -541,10 +753,14 @@ public final class AiMouseHIDEngine: NSObject, ObservableObject, @unchecked Send
         let state: ConnectionState = stateLock.withLock {
             if let dev = hidDevices.first {
                 let name = (IOHIDDeviceGetProperty(dev, kIOHIDProductKey as CFString) as? String) ?? "AiMouse M108L"
-                return .connected(name: name, transport: activePeripheral != nil ? "Bluetooth HID + BLE GATT" : "Bluetooth HID")
+                let transport = (IOHIDDeviceGetProperty(dev, kIOHIDTransportKey as CFString) as? String) ?? "Bluetooth HID"
+                return .connected(name: name, transport: bleHasVoiceGATT ? "\(transport) + BLE GATT" : transport)
             }
-            if let p = activePeripheral {
+            if bleHasVoiceGATT, let p = activePeripheral {
                 return .connected(name: p.name ?? "AiMouse", transport: "Bluetooth LE GATT")
+            }
+            if !Self.hasInputMonitoringPermission {
+                return .permissionDenied
             }
             return started ? .scanning : .stopped
         }
@@ -609,15 +825,16 @@ extension AiMouseHIDEngine: CBCentralManagerDelegate, CBPeripheralDelegate {
         peripheral.discoverServices([
             CBUUID(string: AiMouseProtocol.blePrimaryServiceUUID),
             CBUUID(string: AiMouseProtocol.bleAltServiceUUID),
+            CBUUID(string: "180F"),
+            CBUUID(string: "180A"),
         ])
-        refreshConnectionState()
     }
 
     public func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
         if activePeripheral?.identifier == peripheral.identifier {
             activePeripheral = nil
             bleWriteChar = nil
-            bleNotifyChar = nil
+            stateLock.withLock { bleHasVoiceGATT = false }
             refreshConnectionState()
             if stateLock.withLock({ started }), central.state == .poweredOn {
                 attachConnectedOrScanBLE(central)
@@ -630,15 +847,13 @@ extension AiMouseHIDEngine: CBCentralManagerDelegate, CBPeripheralDelegate {
         for service in services {
             let uuid = service.uuid.uuidString.uppercased()
             if uuid == AiMouseProtocol.blePrimaryServiceUUID {
-                peripheral.discoverCharacteristics([
-                    CBUUID(string: AiMouseProtocol.blePrimaryWriteUUID),
-                    CBUUID(string: AiMouseProtocol.blePrimaryNotifyUUID),
-                ], for: service)
+                peripheral.discoverCharacteristics(nil, for: service)
             } else if uuid == AiMouseProtocol.bleAltServiceUUID {
-                peripheral.discoverCharacteristics([
-                    CBUUID(string: AiMouseProtocol.bleAltWriteUUID),
-                    CBUUID(string: AiMouseProtocol.bleAltNotifyUUID),
-                ], for: service)
+                peripheral.discoverCharacteristics(nil, for: service)
+            } else if uuid == "180F" {
+                peripheral.discoverCharacteristics([CBUUID(string: "2A19")], for: service)
+            } else if uuid == "180A" {
+                peripheral.discoverCharacteristics([CBUUID(string: "2A26"), CBUUID(string: "2A29")], for: service)
             }
         }
     }
@@ -647,10 +862,20 @@ extension AiMouseHIDEngine: CBCentralManagerDelegate, CBPeripheralDelegate {
         guard error == nil, let chars = service.characteristics else { return }
         for char in chars {
             let uuid = char.uuid.uuidString.uppercased()
-            if uuid == AiMouseProtocol.blePrimaryWriteUUID || uuid == AiMouseProtocol.bleAltWriteUUID {
+            if uuid == "2A19" {
+                peripheral.readValue(for: char)
+                if char.properties.contains(.notify) {
+                    peripheral.setNotifyValue(true, for: char)
+                }
+            } else if uuid == "2A26" || uuid == "2A29" {
+                peripheral.readValue(for: char)
+            } else if uuid == AiMouseProtocol.blePrimaryWriteUUID || uuid == AiMouseProtocol.bleAltWriteUUID {
                 bleWriteChar = char
-            } else if uuid == AiMouseProtocol.blePrimaryNotifyUUID || uuid == AiMouseProtocol.bleAltNotifyUUID {
-                bleNotifyChar = char
+            } else if uuid == AiMouseProtocol.blePrimaryNotifyUUID
+                        || uuid == "A8253F04-0C51-4000-B84F-1500068FB5A3"
+                        || uuid == "A8253F06-0C51-4000-B84F-1500068FB5A3"
+                        || uuid == AiMouseProtocol.bleAltNotifyUUID {
+                stateLock.withLock { bleHasVoiceGATT = true }
                 peripheral.setNotifyValue(true, for: char)
                 Log.aiMouse.info("BLE subscribed to AI Mouse notifications (\(uuid, privacy: .public))")
             }
@@ -660,9 +885,44 @@ extension AiMouseHIDEngine: CBCentralManagerDelegate, CBPeripheralDelegate {
 
     public func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
         guard error == nil, let data = characteristic.value, !data.isEmpty else { return }
+        let uuid = characteristic.uuid.uuidString.uppercased()
+        if uuid == "2A19" {
+            let pct = Int(data[0])
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if var info = self.detectedMouse {
+                    info.batteryPercent = pct
+                    self.detectedMouse = info
+                } else {
+                    self.detectedMouse = DetectedMouseInfo(
+                        name: peripheral.name ?? "AiMouse M108L",
+                        manufacturer: "Miclink",
+                        vendorID: AiMouseProtocol.telinkVendorID,
+                        productID: AiMouseProtocol.m108LProductID,
+                        transport: "Bluetooth Low Energy",
+                        batteryPercent: pct,
+                        firmwareVersion: nil
+                    )
+                }
+            }
+            return
+        }
+        if uuid == "2A26", let fw = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .controlCharacters) {
+            Task { @MainActor [weak self] in
+                self?.detectedMouse?.firmwareVersion = fw
+            }
+            return
+        }
+        if uuid == "2A29", let mfg = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .controlCharacters) {
+            Task { @MainActor [weak self] in
+                if !mfg.isEmpty { self?.detectedMouse?.manufacturer = mfg }
+            }
+            return
+        }
+
         let streaming = stateLock.withLock { voiceStreamActive }
         guard let event = AiMouseProtocol.parseBLEFrame(data, voiceStreamActive: streaming) else {
-            recordPacket(transport: "BLE", data: data, decoded: "Ignored BLE frame")
+            recordPacket(transport: "BLE", data: data, decoded: "BLE control")
             return
         }
         dispatchParsedEvent(event, transport: "BLE", rawData: data)

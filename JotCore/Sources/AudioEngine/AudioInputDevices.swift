@@ -51,6 +51,8 @@ public enum AudioInputDevices {
         }
         return ids.compactMap { id in
             guard hasInputStreams(id), let name = name(of: id) else { return nil }
+            // Hide macOS internal CoreAudio aggregate pseudo-devices (e.g. CADefaultDeviceAggregate-*)
+            if name.hasPrefix("CADefaultDeviceAggregate") { return nil }
             return Device(id: id, name: name)
         }
     }

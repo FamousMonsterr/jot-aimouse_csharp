@@ -84,20 +84,32 @@ public struct ImaAdpcmDecoder: Sendable {
         return Int16(predictor)
     }
 
-    /// Decodes `adpcm` bytes (low nibble first, then high nibble) into `[Int16]` PCM samples.
-    public mutating func decode(_ adpcm: Data) -> [Int16] {
+    /// Decodes `adpcm` bytes into `[Int16]` PCM samples.
+    ///
+    /// - Parameters:
+    ///   - adpcm: Raw 4-bit IMA ADPCM bytes (2 samples per byte).
+    ///   - highNibbleFirst: `true` for Bluetooth HID Report `0xA5` packets (AiMouse M108L /
+    ///     Telink HOGP), `false` for 2.4 GHz / BLE GATT streams (low nibble first).
+    public mutating func decode(_ adpcm: Data, highNibbleFirst: Bool = false) -> [Int16] {
         var samples = [Int16]()
         samples.reserveCapacity(adpcm.count * 2)
-        for byte in adpcm {
-            samples.append(decodeNibble(byte & 0x0F))
-            samples.append(decodeNibble((byte >> 4) & 0x0F))
+        if highNibbleFirst {
+            for byte in adpcm {
+                samples.append(decodeNibble((byte >> 4) & 0x0F))
+                samples.append(decodeNibble(byte & 0x0F))
+            }
+        } else {
+            for byte in adpcm {
+                samples.append(decodeNibble(byte & 0x0F))
+                samples.append(decodeNibble((byte >> 4) & 0x0F))
+            }
         }
         return samples
     }
 
     /// Decodes `adpcm` bytes into little-endian Int16 PCM `Data`.
-    public mutating func decodeToLittleEndianData(_ adpcm: Data) -> Data {
-        let samples = decode(adpcm)
+    public mutating func decodeToLittleEndianData(_ adpcm: Data, highNibbleFirst: Bool = false) -> Data {
+        let samples = decode(adpcm, highNibbleFirst: highNibbleFirst)
         var data = Data(capacity: samples.count * 2)
         for sample in samples {
             var le = sample.littleEndian

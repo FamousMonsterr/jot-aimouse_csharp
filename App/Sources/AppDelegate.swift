@@ -43,6 +43,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Remove any stale SwiftUI Settings window frame from earlier builds.
+        UserDefaults.standard.removeObject(forKey: "NSWindow Frame com_apple_SwiftUI_Settings_window")
         NSApp.setActivationPolicy(.accessory)
         // An accessory app does not reliably adopt CFBundleIconFile for the
         // standard About panel — it showed the generic placeholder. Load it
@@ -59,7 +61,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItemController = StatusItemController(
             onOpenHistory: { [weak controller] in controller?.openHistory() },
             onPasteLast: { [weak controller] in controller?.pasteLastTranscript() },
-            onOpenSettings: { [weak controller] in controller?.openSettings() },
+            onOpenAiMouse: { [weak controller] in controller?.openSettings(section: "aiMouse") },
+            onOpenSettings: { [weak controller] in controller?.openSettings(section: "aiMouse") },
+            onRunSetup: { [weak controller] in controller?.presentOnboardingManually() },
             onStartHandsFree: { [weak controller] in controller?.startHandsFree() },
             onOpenAbout: { [weak controller] in controller?.openSettings(section: "about") }
         )

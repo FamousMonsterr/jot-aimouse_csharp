@@ -1,4 +1,5 @@
 // Copyright 2026 Google LLC
+// Modifications Copyright 2026 Jot-AiMouse contributors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -12,16 +13,20 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import SwiftUI
+import AppKit
 
+/// Pure AppKit entry point — avoids SwiftUI's `Settings { EmptyView() }` scene,
+/// which opened a blank grey "Jot AI Mouse Settings" window on macOS launch / ⌘,.
 @main
-struct JotApp: App {
-    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+enum JotAiMouseMain {
+    private static var delegate: AppDelegate?
 
-    var body: some Scene {
-        // All real surfaces (HUD panel, History, Settings, Onboarding) are
-        // AppKit-managed windows owned by AppDelegate; SwiftUI scenes would
-        // steal focus and fight the accessory activation policy.
-        Settings { EmptyView() }
+    @MainActor
+    static func main() {
+        let app = NSApplication.shared
+        let appDelegate = AppDelegate()
+        delegate = appDelegate
+        app.delegate = appDelegate
+        app.run()
     }
 }

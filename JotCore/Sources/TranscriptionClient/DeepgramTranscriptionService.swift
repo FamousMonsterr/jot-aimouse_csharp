@@ -25,14 +25,23 @@ import Foundation
 public struct DeepgramTranscriptionService: TranscriptionServicing {
     private let client: DeepgramClient
     private let settings: SettingsStore
+    private let languageOverrideProvider: @Sendable () -> String?
 
-    public init(client: DeepgramClient, settings: SettingsStore = SettingsStore()) {
+    public init(
+        client: DeepgramClient,
+        settings: SettingsStore = SettingsStore(),
+        languageOverrideProvider: @escaping @Sendable () -> String? = { nil }
+    ) {
         self.client = client
         self.settings = settings
+        self.languageOverrideProvider = languageOverrideProvider
     }
 
     public func transcribe(audioURL: URL, durationSeconds: Double, context: DictationContext) async throws -> TranscriptionResult {
-        let config = settings.deepgramConfig
+        var config = settings.deepgramConfig
+        if let override = languageOverrideProvider(), !override.isEmpty {
+            config.language = override
+        }
         let flacURL = audioURL.deletingLastPathComponent().appendingPathComponent("audio.flac")
 
         let encoded = try FLACEncoder.encode(cafURL: audioURL, flacURL: flacURL)

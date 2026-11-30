@@ -30,7 +30,9 @@ final class StatusItemController: NSObject {
     private let statusItem: NSStatusItem
     private let onOpenHistory: () -> Void
     private let onPasteLast: () -> Void
+    private let onOpenAiMouse: () -> Void
     private let onOpenSettings: () -> Void
+    private let onRunSetup: () -> Void
     private let onStartHandsFree: () -> Void
     private let onOpenAbout: () -> Void
     private var animationTimer: Timer?
@@ -40,14 +42,18 @@ final class StatusItemController: NSObject {
     init(
         onOpenHistory: @escaping () -> Void,
         onPasteLast: @escaping () -> Void,
+        onOpenAiMouse: @escaping () -> Void,
         onOpenSettings: @escaping () -> Void,
+        onRunSetup: @escaping () -> Void,
         onStartHandsFree: @escaping () -> Void,
         onOpenAbout: @escaping () -> Void
     ) {
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         self.onOpenHistory = onOpenHistory
         self.onPasteLast = onPasteLast
+        self.onOpenAiMouse = onOpenAiMouse
         self.onOpenSettings = onOpenSettings
+        self.onRunSetup = onRunSetup
         self.onStartHandsFree = onStartHandsFree
         self.onOpenAbout = onOpenAbout
         super.init()
@@ -170,7 +176,15 @@ final class StatusItemController: NSObject {
         micItem.submenu = micMenu
         menu.addItem(micItem)
 
-        let settings = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
+        let aiMouse = NSMenuItem(title: "AI Mouse & Buttons…", action: #selector(openAiMouse), keyEquivalent: ",")
+        aiMouse.target = self
+        menu.addItem(aiMouse)
+
+        let setup = NSMenuItem(title: "AI Mouse Setup Wizard…", action: #selector(runSetup), keyEquivalent: "")
+        setup.target = self
+        menu.addItem(setup)
+
+        let settings = NSMenuItem(title: "All Settings…", action: #selector(openSettings), keyEquivalent: "")
         settings.target = self
         menu.addItem(settings)
 
@@ -190,8 +204,16 @@ final class StatusItemController: NSObject {
         onOpenHistory()
     }
 
+    @objc private func openAiMouse() {
+        onOpenAiMouse()
+    }
+
     @objc private func openSettings() {
         onOpenSettings()
+    }
+
+    @objc private func runSetup() {
+        onRunSetup()
     }
 
     @objc private func startHandsFree() {
