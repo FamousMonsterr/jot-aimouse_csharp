@@ -30,17 +30,14 @@ targets:
     platform: macOS
     settings:
       base:
-        PRODUCT_NAME: Jot
-        PRODUCT_BUNDLE_IDENTIFIER: com.ammaar.jot
-        # Ammaar's PERSONAL Apple team. A personal open-source project must not
-        # be signed under Google LLC's team, in development or in distribution.
-        DEVELOPMENT_TEAM: 7S264298H8
+        PRODUCT_NAME: Jot AI Mouse
+        PRODUCT_BUNDLE_IDENTIFIER: com.famousmonsterr.jot-aimouse
         CODE_SIGN_STYLE: Automatic
         CODE_SIGN_ENTITLEMENTS: App/Jot.entitlements
-        ENABLE_HARDENED_RUNTIME: NO # enabled for notarized release builds (M8)
+        ENABLE_HARDENED_RUNTIME: NO
         SWIFT_VERSION: "5.10"
-        MARKETING_VERSION: "0.4.0"
-        CURRENT_PROJECT_VERSION: "9"
+        MARKETING_VERSION: "1.1.0"
+        CURRENT_PROJECT_VERSION: "1"
         MACOSX_DEPLOYMENT_TARGET: "14.0"
       configs:
         # A clean clone must build with no Apple account at all — ./scripts/build.sh
@@ -70,20 +67,20 @@ targets:
     info:
       path: App/Info.plist
       properties:
-        CFBundleDisplayName: Jot
+        CFBundleDisplayName: Jot AI Mouse
         CFBundleIconFile: Jot
-        # Without these the generated plist keeps xcodegen's default 1.0, so the
-        # About panel and the DMG filename disagree about the version.
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSApplicationCategoryType: public.app-category.productivity
-        LSUIElement: true # menu bar app: no Dock icon
-        NSMicrophoneUsageDescription: Jot records audio while you hold the dictation key, so it can transcribe what you say.
-        NSHumanReadableCopyright: "Copyright 2026 Google LLC. Apache License 2.0. This is not an officially supported Google product."
+        LSUIElement: true
+        NSBluetoothAlwaysUsageDescription: Jot AI Mouse connects to your Bluetooth AI Mouse (AiMouse M108L / MicLink / VenFish) to listen for its physical dictation buttons and optional built-in microphone.
+        NSBluetoothPeripheralUsageDescription: Jot AI Mouse communicates with your Bluetooth AI Mouse for dictation button presses and optional mouse-mic audio.
+        NSMicrophoneUsageDescription: Jot AI Mouse records audio while you hold the mouse voice button or dictation key so it can transcribe what you say.
+        NSHumanReadableCopyright: "Copyright 2026 Google LLC & Jot-AiMouse contributors. Apache License 2.0."
         LSMinimumSystemVersion: "14.0"
         CFBundleURLTypes:
-          - CFBundleURLName: com.ammaar.jot.url
-            CFBundleURLSchemes: [jot]
+          - CFBundleURLName: com.famousmonsterr.jot-aimouse.url
+            CFBundleURLSchemes: [jot-aimouse, jot]
     scheme:
       testTargets: []
       gatherCoverageData: false

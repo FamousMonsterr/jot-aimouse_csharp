@@ -26,4 +26,5 @@ public enum Log {
     public static let history = Logger(subsystem: subsystem, category: "history")
     public static let permissions = Logger(subsystem: subsystem, category: "permissions")
     public static let ui = Logger(subsystem: subsystem, category: "ui")
+    public static let aiMouse = Logger(subsystem: subsystem, category: "aimouse")
 }

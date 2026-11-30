@@ -26,9 +26,11 @@ final class DictationController {
     /// Idle-time capture-graph prewarming — the key press pays only start().
     private let warmEngines = WarmEnginePool()
     private let engine = EventTapEngine(key: .fn)
+    /// Dual-transport Bluetooth HID + CoreBluetooth GATT driver for AiMouse M108L / MicLink / VenFish mice.
+    let aiMouseEngine = AiMouseHIDEngine()
     private let hud = PillHUDController()
     private let earcons = EarconPlayer()
-    private let transcriptionService: GeminiTranscriptionService
+    private let transcriptionService: ProviderTranscriptionService
     private let historyStore: HistoryStore?
     private var recoveryScanner: RecoveryScanner?
     private var retryQueue: RetryQueue?
@@ -54,12 +56,6 @@ final class DictationController {
     @MainActor
     private static func makeLiveSession() -> LiveTranscribing? {
         let settings = SettingsStore()
-        guard settings.liveTranscriptionActive else { return nil }
-        // A live path that is reliably broken is worse than one that is off: every
-        // attempt costs a handshake and then the full upload anyway, so the user
-        // pays latency on every dictation for a feature that never delivers. Stop
-        // trying after a run of failures; a single success clears the streak, so a
-        // bad hotel wifi heals itself without anyone touching a setting.
         let stats = LiveStats()
         if stats.shouldStopTrying {
             Log.transcription.info(
@@ -67,39 +63,61 @@ final class DictationController {
             )
             return nil
         }
-        guard let key = KeychainStore.loadAPIKey(), !key.isEmpty else { return nil }
-        let dictionary = DictionaryStore()
-        let session = LiveTranscriptionSession(
-            transport: WebSocketTransport(apiKey: { key }),
-            setup: LiveSetup(
-                smart: settings.smartTranscriptionEnabled,
-                // The same terms the batch path biases with, so switching modes
-                // does not quietly change how someone's name gets spelled.
-                customVocabulary: dictionary.vocabulary()
+
+        switch settings.transcriptionProvider {
+        case .deepgram:
+            guard settings.deepgramLiveStreaming else { return nil }
+            guard let key = KeychainStore.loadDeepgramAPIKey(), !key.isEmpty else { return nil }
+            let dictionary = DictionaryStore()
+            return DeepgramLiveTranscriber(
+                apiKey: key,
+                config: settings.deepgramConfig,
+                sampleRate: 16_000,
+                keyterms: dictionary.sanitizedVocabulary(),
+                replacementRules: { DictionaryStore().replacementRules() }
             )
-        )
-        return LiveTranscriber(
-            session: session,
-            modelID: "gemini-3.5-transcribe-live",
-            replacementRules: { DictionaryStore().replacementRules() }
-        )
+
+        case .gemini:
+            guard settings.liveTranscriptionActive else { return nil }
+            guard let key = KeychainStore.loadAPIKey(), !key.isEmpty else { return nil }
+            let dictionary = DictionaryStore()
+            let session = LiveTranscriptionSession(
+                transport: WebSocketTransport(apiKey: { key }),
+                setup: LiveSetup(
+                    smart: settings.smartTranscriptionEnabled,
+                    customVocabulary: dictionary.vocabulary()
+                )
+            )
+            return LiveTranscriber(
+                session: session,
+                modelID: "gemini-3.5-transcribe-live",
+                replacementRules: { DictionaryStore().replacementRules() }
+            )
+        }
     }
 
     init() {
         KeychainStore.migrateDevKeyFileIfPresent()
-        let client = GeminiClient(apiKey: { KeychainStore.loadAPIKey() })
-        let service = GeminiTranscriptionService(client: client)
+        let deepgramClient = DeepgramClient(apiKey: { KeychainStore.loadDeepgramAPIKey() })
+        let deepgramService = DeepgramTranscriptionService(client: deepgramClient)
+        let geminiClient = GeminiClient(apiKey: { KeychainStore.loadAPIKey() })
+        let geminiService = GeminiTranscriptionService(client: geminiClient)
+        let service = ProviderTranscriptionService(deepgram: deepgramService, gemini: geminiService)
         transcriptionService = service
         historyStore = try? HistoryStore.standard()
+        let mouseRef = aiMouseEngine
         coordinator = DictationCoordinator(
-            audioFactory: { [warmEngines] in warmEngines.take() },
+            audioFactory: { [warmEngines, mouseRef] () -> AudioCapturing in
+                let settings = SettingsStore()
+                if settings.aiMouseEnabled && settings.aiMouseAudioSource == .mouseMic && mouseRef.isConnected {
+                    return AiMouseAudioCapture(mouseEngine: mouseRef)
+                }
+                return warmEngines.take()
+            },
             transcription: service,
             insertion: InsertionCoordinator(),
             contextProvider: {
                 let app = NSWorkspace.shared.frontmostApplication
-                // Wake Electron/Chromium a11y NOW, while the user is still
-                // speaking — doing it after the transcript exists put a
-                // cross-process stall between their words and seeing them.
                 AccessibilityWaker.wakeIfNeeded(
                     bundleID: app?.bundleIdentifier, pid: app?.processIdentifier
                 )
@@ -114,11 +132,12 @@ final class DictationController {
     }
 
     private var needsOnboarding: Bool {
-        // A deliberate "I'll add it later" is remembered — the wizard must not
-        // re-trap that user every launch; the menu bar carries the key nudge.
-        (KeychainStore.loadAPIKey() == nil && !SettingsStore().hasCompletedOnboarding)
+        let hasKey = KeychainStore.hasActiveProviderKey()
+        let needsMacMic = SettingsStore().aiMouseAudioSource == .systemMic
+            && AVCaptureDevice.authorizationStatus(for: .audio) != .authorized
+        return (!hasKey && !SettingsStore().hasCompletedOnboarding)
             || !AXIsProcessTrusted()
-            || AVCaptureDevice.authorizationStatus(for: .audio) != .authorized
+            || needsMacMic
     }
 
     func start() {
@@ -128,6 +147,40 @@ final class DictationController {
         let (intentStream, continuation) = AsyncStream.makeStream(of: HotkeyIntent.self)
         engine.onIntent = { intent in
             continuation.yield(intent)
+        }
+        aiMouseEngine.onButtonEvent = { [weak self] role, isDown in
+            switch role {
+            case .voicePrimary:
+                continuation.yield(isDown ? .begin : .finalize)
+            case .cancel:
+                if isDown { continuation.yield(.cancel) }
+            case .voiceSecondary, .aiAuxiliary:
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    let settings = SettingsStore()
+                    let action = (role == .voiceSecondary)
+                        ? settings.aiMouseSecondaryButtonAction
+                        : settings.aiMouseAiButtonAction
+                    switch action {
+                    case .dictateHold:
+                        continuation.yield(isDown ? .begin : .finalize)
+                    case .toggleHandsFree:
+                        guard isDown else { return }
+                        if case .recording = self.coordinator.state {
+                            continuation.yield(.finalize)
+                        } else {
+                            self.startHandsFree()
+                        }
+                    case .pasteLast:
+                        if isDown { self.pasteLastTranscript() }
+                    case .disabled:
+                        break
+                    }
+                }
+            }
+        }
+        if SettingsStore().aiMouseEnabled {
+            aiMouseEngine.start()
         }
         Task { @MainActor [weak self] in
             for await intent in intentStream {
@@ -226,30 +279,40 @@ final class DictationController {
     /// paint "Ready" over an unstarted engine's attention message.
     private var engineActive = false
 
+    private func readyStatusLine() -> String {
+        let keyName = SettingsStore().hotkeyKey.displayName
+        if case .connected(let mouseName, _) = aiMouseEngine.connectionState {
+            return "Ready — hold \(mouseName) button or \(keyName)"
+        }
+        return "Ready — hold \(keyName) to dictate"
+    }
+
+    private func missingKeyStatusLine() -> String {
+        switch SettingsStore().transcriptionProvider {
+        case .deepgram:
+            return "Add your Deepgram API key in Settings → Advanced"
+        case .gemini:
+            return "Add your Gemini API key in Settings → Advanced"
+        }
+    }
+
     private func activateEngine() {
-        if engine.start() {
+        let tapRunning = engine.start()
+        if tapRunning || aiMouseEngine.isConnected {
             engineActive = true
-            if KeychainStore.loadAPIKey() == nil {
-                // New-user path: dictation can't work yet — say exactly where to go.
-                onStatusChange?("Add your Gemini API key in Settings → Advanced")
+            if !KeychainStore.hasActiveProviderKey() {
+                onStatusChange?(missingKeyStatusLine())
                 onStatusItemState?(.attention)
             } else {
-                onStatusChange?("Ready — hold \(SettingsStore().hotkeyKey.displayName) to dictate")
-                // Clear a lingering attention icon (auth failure, missing key).
+                onStatusChange?(readyStatusLine())
                 onStatusItemState?(.idle)
                 warmEngines.prewarmNext()
             }
             hud.show()
-            // Only now does a pill exist to paint into. Called here rather than in
-            // start() because the onboarding path never reaches activateEngine()
-            // until permissions are granted — and the migrating cohort is exactly
-            // the cohort that gets re-prompted.
             announceSmartRestoredIfNeeded()
-            // Idle time, not insert time: Sauce's one-time keyboard-layout
-            // lookup otherwise lands between transcript-ready and ⌘V.
             Task { @MainActor in PasteInserter.warmKeyboardLayout() }
         } else {
-            onStatusChange?("Grant Accessibility to enable the dictation key")
+            onStatusChange?("Grant Accessibility to enable dictation & paste")
             onStatusItemState?(.attention)
         }
     }
@@ -291,11 +354,11 @@ final class DictationController {
     /// placeholder ("Starting up…") in the menu bar.
     private func reportSetupIncomplete() {
         if !AXIsProcessTrusted() {
-            onStatusChange?("Grant Accessibility to enable the dictation key")
-        } else if AVCaptureDevice.authorizationStatus(for: .audio) != .authorized {
+            onStatusChange?("Grant Accessibility to enable dictation & paste")
+        } else if SettingsStore().aiMouseAudioSource == .systemMic && AVCaptureDevice.authorizationStatus(for: .audio) != .authorized {
             onStatusChange?("Allow microphone access in System Settings to dictate")
         } else {
-            onStatusChange?("Add your Gemini API key in Settings → Advanced")
+            onStatusChange?(missingKeyStatusLine())
         }
         onStatusItemState?(.attention)
     }
@@ -309,32 +372,32 @@ final class DictationController {
     private func applySettingChange(key: String?) {
         switch key {
         case "showIdleIndicator":
-            // Re-apply only when resting — setPill maps idleDot ⇄ hidden by the
-            // setting; never touch an active session's pill.
             if hud.model.state == .idleDot || hud.model.state == .hidden {
                 setPill(.idleDot)
             }
         case "hotkeyKey", "doubleTapLock":
             applyHotkeySettings()
-            // The menu-bar status line names the key — keep it truthful, but
-            // never overwrite an attention message ("Grant Accessibility…").
-            if engineActive, KeychainStore.loadAPIKey() != nil {
-                onStatusChange?("Ready — hold \(SettingsStore().hotkeyKey.displayName) to dictate")
+            if engineActive, KeychainStore.hasActiveProviderKey() {
+                onStatusChange?(readyStatusLine())
+            }
+        case "aiMouseEnabled":
+            if SettingsStore().aiMouseEnabled {
+                aiMouseEngine.start()
+            } else {
+                aiMouseEngine.stop()
+            }
+            if engineActive, KeychainStore.hasActiveProviderKey() {
+                onStatusChange?(readyStatusLine())
             }
         case "accessibility":
-            // Granted mid-onboarding: wake the engine so the Try-It screen works.
             if !engineActive {
                 activateEngine()
             }
-        case "apiKey":
-            if KeychainStore.loadAPIKey() != nil {
-                // Covers the "I'll add it later" onboarding path, where the
-                // engine was never started: a key arriving in Settings must
-                // bring the whole app to life, not just flip a badge.
-                // engine.start() is reentrant; hud.show() is idempotent.
+        case "apiKey", "deepgramApiKey", "transcriptionProvider":
+            if KeychainStore.hasActiveProviderKey() {
                 activateEngine()
             } else {
-                onStatusChange?("Add your Gemini API key in Settings → Advanced")
+                onStatusChange?(missingKeyStatusLine())
                 onStatusItemState?(.attention)
             }
         default:
@@ -419,6 +482,7 @@ final class DictationController {
         if mainWindow == nil {
             mainWindow = MainWindowController(
                 store: historyStore,
+                aiMouseEngine: aiMouseEngine,
                 onRetry: { [weak self] record in
                     Task { @MainActor [weak self] in
                         guard let self, let queue = self.retryQueue else { return }
@@ -488,6 +552,7 @@ final class DictationController {
             Log.session.info("terminating — finalizing active dictation")
             coordinator.handle(.finalize)
         }
+        aiMouseEngine.stop()
     }
 
     func pasteLastTranscript() {
@@ -560,6 +625,14 @@ final class DictationController {
                 // display layer makes it: ignore the clear until the sweep is done.
                 if text.isEmpty, Date() < self.correctionHoldUntil { return }
                 self.hud.model.partial = text
+            }
+            .store(in: &cancellables)
+
+        aiMouseEngine.$connectionState
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self, self.engineActive, KeychainStore.hasActiveProviderKey() else { return }
+                self.onStatusChange?(self.readyStatusLine())
             }
             .store(in: &cancellables)
 
@@ -855,20 +928,19 @@ final class DictationController {
     // MARK: - Copy
 
     private static func copy(for failure: DictationFailure) -> String {
+        let providerName = SettingsStore().transcriptionProvider == .deepgram ? "Deepgram" : "Gemini"
         switch failure {
-        case .network: return "Couldn't reach Gemini — saved to History"
+        case .network: return "Couldn't reach \(providerName) — saved to History"
         case .auth:
-            return KeychainStore.loadAPIKey() == nil
-                ? "Add your Gemini API key in Settings — recording saved to History"
-                : "API key isn't working — saved to History"
+            return !KeychainStore.hasActiveProviderKey()
+                ? "Add your \(providerName) API key in Settings — recording saved to History"
+                : "\(providerName) API key isn't working — saved to History"
         case .modelAccess:
-            return SettingsStore().transcribeModelOverride != nil
-                ? "That model isn't available to your key — check Settings → Advanced. Saved to History"
-                : "Your key can't use the transcription model yet — recording saved to History"
-        case .badRequest: return "Gemini rejected the request — saved to History"
+            return "That \(providerName) model isn't available to your key — check Settings → Advanced. Saved to History"
+        case .badRequest: return "\(providerName) rejected the request — saved to History"
         case .rateLimited: return "Rate limited — History will retry it shortly"
-        case .noMicrophone: return "No microphone found — connect one to dictate"
-        case .quotaExhausted: return "Daily quota reached for your key — check Google AI Studio. Saved to History"
+        case .noMicrophone: return "No microphone found — connect one or switch audio source in Settings → AI Mouse"
+        case .quotaExhausted: return "Quota/credit limit reached for your \(providerName) key — saved to History"
         case .timeout: return "Timed out — saved to History"
         case .validation: return "Couldn't transcribe — saved to History"
         case .safetyBlocked: return "The API declined this one — saved to History"

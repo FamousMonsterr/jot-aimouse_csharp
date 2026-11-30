@@ -1,179 +1,97 @@
-<div align="center">
+# Jot AI Mouse — Deepgram Nova-3 Edition for macOS
 
-<img src="docs/images/icon.png" width="128" alt="Jot">
+**Native macOS voice dictation for Chinese Bluetooth AI mice (`AiMouse M108L`, MicLink, VenFish, Telink) — unlocked for Russian and 40+ languages via Deepgram Nova-3.**
 
-# Jot
-
-**[Gemini 3.5 Transcribe](https://ai.google.dev/gemini-api/docs/models/gemini-3.5-transcribe) Demo. Hold a key. Speak. It types.**
-
-Smart dictation for macOS that puts polished text wherever your cursor is.
-
-<sub>Created by [Ammaar Reshi](https://x.com/ammaar) · Apache 2.0 licensed</sub>
-
-</div>
-
-This is not an officially supported Google product.
+> **Fork of [Jot](https://github.com/google-gemini/jot-gemini-transcribe-macOS)** (by [Ammaar Reshi](https://x.com/ammaar), Apache License 2.0). Keeps Jot's native SwiftUI floating HUD pill, crash-safe CAF recording, personal dictionary, history, offline retry queue, and instant cursor text insertion — while replacing the vendor-locked Chinese-only `MicLink Pro` app with a direct macOS Bluetooth HID/BLE driver and **Deepgram Nova-3**.
 
 ---
 
-## What it is
+## Why This Fork Exists / Зачем нужен этот форк
 
-Hold `fn`, say the thing, let go. A moment later your words are in the app you
-were already using — punctuated, filler words removed, cleaned up. No window to switch
-to, no transcript to copy, no account to make.
+Many affordable Chinese Bluetooth AI voice mice (such as **MicLink / VenFish `AiMouse M108L`**) have great ergonomics and dedicated physical Voice / Translate / AI buttons — **but their official macOS app (`MicLink Pro`) locks Chinese-region SKUs to Baidu/iFlytek ASR (Chinese + English only)** and forces voice searches into Baidu.
 
-<img width="640" height="294" alt="Jot preview" src="https://github.com/user-attachments/assets/669efea9-dbfe-4174-a8fe-748aab818f14" />
+**Jot AI Mouse** frees your mouse on macOS:
 
+- **Direct Bluetooth HID + BLE GATT hardware listener**: Captures your mouse's physical Voice, Translate/Search, and AI buttons directly on macOS — no `MicLink Pro`, no Baidu, no Chinese cloud servers.
+- **Russian & 40+ languages with Deepgram Nova-3**: Real-time WebSocket live streaming (`wss://api.deepgram.com/v1/listen`) with automatic `multi` language detection (Russian, English, Ukrainian, German, French, Spanish, Polish, Turkish, Japanese, Korean, and more) + instant fallback to FLAC upload if the network drops.
+- **Two microphone modes**:
+  1. **Mac Microphone (Recommended)** — Hold the mouse Voice button to record through your Mac's crisp built-in/external microphone and insert polished text right at your cursor (inside Antigravity, Cursor, VS Code, Telegram, Slack, browsers, etc.).
+  2. **AI Mouse Built-in Mic (Bluetooth ADPCM)** — Decodes the mouse's built-in IMA ADPCM microphone stream over Bluetooth HID (`0xA5`) / BLE GATT (`A8253F03` / `A1520003`) — ideal for Mac mini / desktop Macs with no microphone.
+- **Live Hardware Monitor & Custom Button Learner**: Open **Settings → AI Mouse** to watch raw HID/BLE button packets in real time or bind any non-standard firmware button code with one click.
+- **Optional Google Gemini engine**: You can still switch back to Google Gemini anytime in **Settings → Dictation**.
 
-It is deliberately small: a menu bar icon, a pill at the bottom of your screen
-while you talk, and a History window that proves nothing was ever lost.
+---
 
-## The three gestures
+## Supported Hardware / Поддерживаемые мыши
 
-| Gesture | What happens |
-| --- | --- |
-| **Hold `fn`** | Records while held. Release and the text lands at your cursor. |
-| **`fn` + tap `Space`** | Hands-free: keeps recording after you let go. Tap `fn` to finish. |
-| **`Esc`** | Cancels. Anything over 10 seconds is still kept in History. |
+| Device | Transport | VID : PID / GATT Service | Status |
+| :--- | :--- | :--- | :--- |
+| **AiMouse M108L** (MicLink / VenFish) | Bluetooth LE HID (`0xA6`/`0xA5`) + BLE GATT | `0x248A:0x71AC` / `A8253F01-...` | Verified |
+| MicLink / VenFish BT 5.2 AI Mice | Bluetooth LE HID + BLE GATT | `0x248A:*` / `A1520001-...` | Supported |
+| MicLink / VenFish 2.4 GHz USB Dongle Mice | USB HID (`0x0C`/`0x1C`/`0x0D`) | `0x248A`, `0x3554`, `0x1D57`, `0x25A7` | Supported |
+| Other Telink / MicLink OEM AI Mice | HID / BLE + **Learn Custom Button** | Auto-detected by name or learn mode | Supported |
 
-The key is rebindable in Settings → General if `fn` is spoken for.
+### Why Standard HID Tools Miss `AiMouse M108L` on macOS
+On macOS, `AiMouse M108L` exposes a single compound `IOHIDDevice` with `PrimaryUsagePage = 1` (Generic Desktop) and `PrimaryUsage = 2` (Mouse), while nesting its vendor control/audio reports (`0xA6` and `0xA5`) inside a Vendor Collection (`0xFF81`). Tools that filter `IOHIDManager` for `UsagePage == 0xFF81` fail to receive reports. **Jot AI Mouse** opens the device via native `IOHIDManager` matched by VID/PID/product name AND listens concurrently on the mouse's BLE GATT notification characteristic (`A8253F03` / `A1520003`) with 80 ms event deduplication and standard low-nibble-first IMA ADPCM decoding.
 
-## What makes it different
+---
 
-**It follows a change of mind.** Say *"let's meet at 1pm — actually, no, make it
-2pm"* and Jot writes **"Let's meet at 2pm."** That is the whole pitch, and
-onboarding makes you do it once so you believe it.
+## Quick Start (macOS 14+) / Быстрый старт
 
-**It never loses your words.** Audio goes to disk from the first millisecond, so
-a crash, a `kill -9`, or a flat battery costs you nothing — the recording is
-recovered on next launch. Offline, dictations queue and land when you reconnect.
-Every failure is retryable from History. Release the key mid-word and it keeps
-listening until you actually stop.
-
-**It is private by architecture.** Your voice goes from your Mac straight to the
-Gemini API with *your* key. No middleman server, no account, no analytics, no
-screenshots, no keystroke logging — one network host, and you can read every
-line of the code that talks to it. See [PRIVACY.md](docs/PRIVACY.md).
-
-**Your jargon, spelled right.** Names and product terms go in the Dictionary and
-ride along with the audio, so the model hears "Kubernetes" instead of guessing
-"cooper netties" — corrected at the source, not patched afterwards. Tone matching for
-email vs. chat vs. code is available too, in Settings → Dictation.
-
-## Install
-
-1. Download the latest `Jot-x.y.z.dmg` from [Releases](../../releases/latest).
-2. Drag Jot into **Applications** and launch it from there — apps run from a
-   mounted disk image are sandboxed by macOS and the permissions you grant will
-   not stick.
-
-<div align="center">
-<img src="docs/images/installer.png" width="480" alt="Drag Jot to Applications">
-</div>
-
-Setup takes about two minutes and the app walks you through it:
-
-1. **Paste a Gemini API key** — get one at
-   [Google AI Studio](https://aistudio.google.com/apikey). It is stored in your
-   macOS Keychain and only ever sent to Google.
-2. **Allow the microphone** — say hello and it advances by itself.
-3. **Allow Accessibility** — macOS requires this for any app that types into
-   another app.
-4. **Hold `fn` and talk.**
-
-**Cost:** you pay Google for what you dictate at
-[Gemini API pricing](https://ai.google.dev/pricing); a free tier exists and a
-typical dictation is a few seconds of audio. Jot itself is free and has no
-account.
-
-**Model:** Jot runs on Gemini's specialist transcription model,
-`gemini-3.5-transcribe`. Your key needs access to it; setup tells you up front if
-it does not, instead of failing on your first dictation.
-
-## How it works
-
-```
-fn down ─▶ capture (CAF on disk from t=0) ─▶ fn up ─▶ FLAC ─▶ Gemini transcribe
-                                                                    │
-   cursor ◀─ insert (AX → paste → clipboard) ◀─ [validate ◀─ tone pass] ─┘
-                                              (optional, off by default)
-                                                    │
-                                              History (SQLite)
+### 1. Build without Xcode (Command Line Tools only)
+```bash
+git clone https://github.com/FamousMonsterr/jot-aimouse-deepgram.git
+cd jot-aimouse-deepgram
+./scripts/build-spm.sh
+open "build/Jot AI Mouse.app"
 ```
 
-A few decisions worth knowing about, because they are what make it feel solid:
+*(Optionally move `build/Jot AI Mouse.app` into `/Applications/`.)*
 
-- **The capture graph is pre-warmed while idle**, so a key press only pays
-  `engine.start()` — 20-40ms instead of 75-150ms. Preparing is not recording: no
-  audio flows and no mic indicator appears until you actually hold the key.
-- **The mic drains one buffer past the stop**, because the audio tap only
-  delivers whole ~100ms chunks and tearing down immediately threw away the tail
-  of your last word.
-- **Insertion is a ladder**: Accessibility API first (no clipboard involved), then
-  a guarded paste that restores your clipboard, then a "copied — press ⌘V" chip.
-  It never blind-pastes into an app that stole focus mid-flight.
-- **A validation gate** guards the optional tone pass, catching the classic failure where the model *answers*
-  your audio instead of transcribing it, and falls back to the raw transcript.
-- **The paths that can lose words are tested.** `JotCore` is a headless Swift
-  package holding the state machine, hotkey grammar, audio, transcription,
-  formatting, insertion and history — so the failure modes above are exercised
-  without launching the app.
+### 2. Get a Free Deepgram API Key (BYOK)
+1. Create a free account at [console.deepgram.com](https://console.deepgram.com) (Deepgram includes generous free starter credits — $200 for new accounts).
+2. Create an API key and paste it during onboarding (or in **Settings → API Keys & Advanced**).
+3. Your key is stored only in your **macOS Keychain** and sent directly to `api.deepgram.com`.
 
-The full design specs — including the failure matrix the reliability work is
-built from — are in [docs/design/](docs/design/).
+### 3. Permissions & Important First-Run Step
+1. **Quit `MicLink Pro`** (so the vendor app doesn't hijack mouse buttons or open Baidu).
+2. Grant macOS permissions when prompted (or in **System Settings → Privacy & Security**):
+   - **Accessibility** — required to paste transcribed text at your cursor and support the keyboard hotkey (`fn`).
+   - **Input Monitoring** — required for `IOHIDManager` to receive vendor button reports (`0xA6`) from your Bluetooth AI Mouse.
+   - **Bluetooth** — required for CoreBluetooth GATT button/microphone communication.
+   - **Microphone** — required when using your Mac's microphone.
+3. Open **Settings → AI Mouse** to verify that your mouse shows as **Connected** and watch button presses appear in the **Live Hardware Monitor**.
 
-## Development
+### 4. Dictate!
+- **Hold the Voice button on your mouse** (or `fn` on your keyboard) → speak in Russian, English, or any of 40+ languages → **release** → clean punctuated text is typed straight at your cursor.
+- **Secondary Voice / Translate button** (default: Toggle Hands-Free) and **AI button** (default: Paste Last Transcript) are customizable in **Settings → AI Mouse**.
 
-Requires macOS 14+, Xcode 16+, and [xcodegen](https://github.com/yonaskolb/XcodeGen).
-The `.xcodeproj` is generated, not checked in.
+---
+
+## Development & Tests
 
 ```bash
-brew install xcodegen
-./scripts/build.sh          # xcodegen generate + xcodebuild
-./scripts/test.sh           # swift test on JotCore
-open Jot.xcodeproj          # or work in Xcode
+# Run all JotCore unit tests (including IMA ADPCM, HID/BLE protocol, Deepgram client, and upstream Jot tests)
+swift test --package-path JotCore
+
+# Build & ad-hoc sign release .app bundle via SwiftPM
+./scripts/build-spm.sh
 ```
 
-Debug builds sign ad-hoc, so a clean clone needs no Apple account, certificate,
-or team membership — `./scripts/build.sh` works as-is. To build under your own
-team instead: `./scripts/build.sh DEVELOPMENT_TEAM=XXXXXXXXXX`. Only release
-builds (`scripts/release.sh`) need a real Developer ID.
+> **Tip for developers:** You can bootstrap a Deepgram API key without UI by placing it in `~/.config/jot/deepgram.dev`. On launch, `KeychainStore` imports it into macOS Keychain and immediately deletes the plaintext file. Never commit API keys to git.
 
-```
-App/            menu bar item, HUD pill, windows, design tokens, icon + sounds
-JotCore/        all engine logic, headless and testable
-  HotkeyEngine/     CGEventTap + the pure hold/lock/cancel grammar
-  AudioEngine/      crash-safe CAF capture, device changes, prewarming
-  TranscriptionClient/  Gemini calls, timeouts, retries, FLAC
-  FormattingPipeline/   cleanup prompt, validation gate, dictionary rules
-  InsertionEngine/      the AX → paste → clipboard ladder
-  HistoryStore/         GRDB index, recovery, retry queue, retention
-scripts/        build, test, icon, DMG, release
-docs/           privacy, releasing, design specs, research
-```
+---
 
-Useful while hacking:
+## Privacy
 
-```bash
-# every surface is reachable headlessly
-open "jot://settings/about"      # or /general /dictation /privacy /advanced
-open "jot://history"  "jot://dictionary"  "jot://onboarding/5"
+- **Zero vendor/middleman servers**: Audio goes directly from your Mac to **Deepgram** (or **Google Gemini** if selected) using your own API key.
+- **No Chinese cloud endpoints**: `MicLink Pro`, Baidu, and iFlytek servers are never contacted.
+- **Local-only storage**: Recordings, history SQLite database, and personal dictionary stay strictly on your Mac.
 
-# watch it work
-log show --last 5m --info --predicate 'subsystem == "com.ammaar.jot"'
-```
+---
 
-Transcript text is logged as `private` and never appears in those logs.
+## Credits & License
 
-### Releasing
-
-`./scripts/release.sh` archives, signs with Developer ID, notarizes, staples,
-and builds the installer DMG. It refuses to produce a shareable DMG that is not
-notarized. See [docs/RELEASING.md](docs/RELEASING.md) for the certificate setup.
-
-## License
-
-Apache License 2.0 — see [LICENSE](LICENSE). Bundled fonts (Google Sans Flex,
-Google Sans Code) are SIL OFL 1.1. The earcons are original works covered by the
-same Apache 2.0 license. Details in
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- Upstream project: **[Jot](https://github.com/google-gemini/jot-gemini-transcribe-macOS)** by [Ammaar Reshi](https://x.com/ammaar) (Copyright 2026 Google LLC).
+- Licensed under the **Apache License 2.0** — see [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- This fork is an independent community project and is not affiliated with Google, Deepgram, MicLink, or VenFish.

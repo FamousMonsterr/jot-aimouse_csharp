@@ -263,4 +263,171 @@ public struct SettingsStore: Sendable {
         Self.defaults.set(trips, forKey: "gateTrips")
         return trips.count
     }
+
+    // MARK: - Transcription provider & Deepgram Nova-3
+
+    public enum TranscriptionProvider: String, CaseIterable, Sendable, Identifiable {
+        case deepgram
+        case gemini
+        public var id: String { rawValue }
+
+        public var displayName: String {
+            switch self {
+            case .deepgram: return "Deepgram Nova-3 (40+ languages)"
+            case .gemini: return "Google Gemini"
+            }
+        }
+    }
+
+    public struct DeepgramLanguagePreset: Identifiable, Hashable, Sendable {
+        public let code: String
+        public let label: String
+        public var id: String { code }
+
+        public static let all: [DeepgramLanguagePreset] = [
+            .init(code: "multi", label: "Auto-detect (Russian / English / 40+ langs)"),
+            .init(code: "ru", label: "Russian (Русский)"),
+            .init(code: "en", label: "English"),
+            .init(code: "uk", label: "Ukrainian (Українська)"),
+            .init(code: "de", label: "German (Deutsch)"),
+            .init(code: "fr", label: "French (Français)"),
+            .init(code: "es", label: "Spanish (Español)"),
+            .init(code: "it", label: "Italian (Italiano)"),
+            .init(code: "pt", label: "Portuguese (Português)"),
+            .init(code: "pl", label: "Polish (Polski)"),
+            .init(code: "tr", label: "Turkish (Türkçe)"),
+            .init(code: "ja", label: "Japanese (日本語)"),
+            .init(code: "ko", label: "Korean (한국어)"),
+            .init(code: "zh", label: "Chinese (中文)"),
+            .init(code: "ar", label: "Arabic (العربية)"),
+            .init(code: "hi", label: "Hindi (हिन्दी)"),
+        ]
+    }
+
+    public var transcriptionProvider: TranscriptionProvider {
+        Self.defaults.string(forKey: "transcriptionProvider")
+            .flatMap(TranscriptionProvider.init(rawValue:)) ?? .deepgram
+    }
+
+    public func setTranscriptionProvider(_ provider: TranscriptionProvider) {
+        Self.set(provider.rawValue, forKey: "transcriptionProvider")
+    }
+
+    public var deepgramModel: String {
+        let val = Self.defaults.string(forKey: "deepgramModel")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return val.isEmpty ? "nova-3" : val
+    }
+
+    public func setDeepgramModel(_ model: String) {
+        Self.set(model.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "deepgramModel")
+    }
+
+    public var deepgramLanguage: String {
+        let val = Self.defaults.string(forKey: "deepgramLanguage")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return val.isEmpty ? "multi" : val
+    }
+
+    public func setDeepgramLanguage(_ code: String) {
+        Self.set(code.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "deepgramLanguage")
+    }
+
+    public var deepgramSmartFormat: Bool {
+        Self.defaults.object(forKey: "deepgramSmartFormat") as? Bool ?? true
+    }
+
+    public func setDeepgramSmartFormat(_ enabled: Bool) {
+        Self.set(enabled, forKey: "deepgramSmartFormat")
+    }
+
+    public var deepgramLiveStreaming: Bool {
+        Self.defaults.object(forKey: "deepgramLiveStreaming") as? Bool ?? true
+    }
+
+    public func setDeepgramLiveStreaming(_ enabled: Bool) {
+        Self.set(enabled, forKey: "deepgramLiveStreaming")
+    }
+
+    public var deepgramEndpointOverride: String? {
+        Self.defaults.string(forKey: "deepgramEndpointOverride")
+    }
+
+    public func setDeepgramEndpointOverride(_ raw: String?) {
+        Self.set(raw, forKey: "deepgramEndpointOverride")
+    }
+
+    public var deepgramConfig: DeepgramConfig {
+        DeepgramConfig(
+            endpoint: Self.usableEndpointURL(deepgramEndpointOverride) ?? URL(string: "https://api.deepgram.com")!,
+            model: deepgramModel,
+            language: deepgramLanguage,
+            smartFormat: deepgramSmartFormat
+        )
+    }
+
+    // MARK: - AI Mouse (VenFish / MicLink / AiMouse M108L)
+
+    public enum AiMouseAudioSource: String, CaseIterable, Sendable, Identifiable {
+        case systemMic
+        case mouseMic
+        public var id: String { rawValue }
+
+        public var displayName: String {
+            switch self {
+            case .systemMic: return "Mac Microphone (Best quality)"
+            case .mouseMic: return "AI Mouse Built-in Mic (Bluetooth ADPCM)"
+            }
+        }
+    }
+
+    public enum AiMouseButtonAction: String, CaseIterable, Sendable, Identifiable {
+        case dictateHold
+        case toggleHandsFree
+        case pasteLast
+        case disabled
+        public var id: String { rawValue }
+
+        public var displayName: String {
+            switch self {
+            case .dictateHold: return "Hold to Dictate"
+            case .toggleHandsFree: return "Toggle Hands-Free"
+            case .pasteLast: return "Paste Last Transcript"
+            case .disabled: return "Do Nothing"
+            }
+        }
+    }
+
+    public var aiMouseEnabled: Bool {
+        Self.defaults.object(forKey: "aiMouseEnabled") as? Bool ?? true
+    }
+
+    public func setAiMouseEnabled(_ enabled: Bool) {
+        Self.set(enabled, forKey: "aiMouseEnabled")
+    }
+
+    public var aiMouseAudioSource: AiMouseAudioSource {
+        Self.defaults.string(forKey: "aiMouseAudioSource")
+            .flatMap(AiMouseAudioSource.init(rawValue:)) ?? .systemMic
+    }
+
+    public func setAiMouseAudioSource(_ source: AiMouseAudioSource) {
+        Self.set(source.rawValue, forKey: "aiMouseAudioSource")
+    }
+
+    public var aiMouseSecondaryButtonAction: AiMouseButtonAction {
+        Self.defaults.string(forKey: "aiMouseSecondaryButtonAction")
+            .flatMap(AiMouseButtonAction.init(rawValue:)) ?? .toggleHandsFree
+    }
+
+    public func setAiMouseSecondaryButtonAction(_ action: AiMouseButtonAction) {
+        Self.set(action.rawValue, forKey: "aiMouseSecondaryButtonAction")
+    }
+
+    public var aiMouseAiButtonAction: AiMouseButtonAction {
+        Self.defaults.string(forKey: "aiMouseAiButtonAction")
+            .flatMap(AiMouseButtonAction.init(rawValue:)) ?? .pasteLast
+    }
+
+    public func setAiMouseAiButtonAction(_ action: AiMouseButtonAction) {
+        Self.set(action.rawValue, forKey: "aiMouseAiButtonAction")
+    }
 }

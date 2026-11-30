@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>Jot</string>
+	<string>Jot AI Mouse</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIconFile</key>
@@ -24,9 +24,10 @@
 	<array>
 		<dict>
 			<key>CFBundleURLName</key>
-			<string>com.ammaar.jot.url</string>
+			<string>com.famousmonsterr.jot-aimouse.url</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
+				<string>jot-aimouse</string>
 				<string>jot</string>
 			</array>
 		</dict>
@@ -39,9 +40,13 @@
 	<string>14.0</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Jot AI Mouse connects to your Bluetooth AI Mouse (AiMouse M108L / MicLink / VenFish) to listen for its physical dictation buttons and optional built-in microphone.</string>
+	<key>NSBluetoothPeripheralUsageDescription</key>
+	<string>Jot AI Mouse communicates with your Bluetooth AI Mouse for dictation button presses and optional mouse-mic audio.</string>
 	<key>NSHumanReadableCopyright</key>
-	<string>Copyright 2026 Google LLC. Apache License 2.0. This is not an officially supported Google product.</string>
+	<string>Copyright 2026 Google LLC &amp; Jot-AiMouse contributors. Apache License 2.0.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Jot records audio while you hold the dictation key, so it can transcribe what you say.</string>
+	<string>Jot AI Mouse records audio while you hold the mouse voice button or dictation key so it can transcribe what you say.</string>
 </dict>
 </plist>

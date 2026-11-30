@@ -1,4 +1,5 @@
 // Copyright 2026 Google LLC
+// Modifications Copyright 2026 Jot-AiMouse contributors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -18,7 +19,9 @@ import Foundation
 /// the docs can never drift apart.
 enum JotLinks {
     static let author = URL(string: "https://x.com/ammaar")!
-    static let repository = URL(string: "https://github.com/google-gemini/jot-gemini-transcribe-macOS")!
-    static let issues = URL(string: "https://github.com/google-gemini/jot-gemini-transcribe-macOS/issues")!
-    static let privacy = URL(string: "https://github.com/google-gemini/jot-gemini-transcribe-macOS/blob/main/docs/PRIVACY.md")!
+    static let upstream = URL(string: "https://github.com/google-gemini/jot-gemini-transcribe-macOS")!
+    static let repository = URL(string: "https://github.com/FamousMonsterr/jot-aimouse-deepgram")!
+    static let issues = URL(string: "https://github.com/FamousMonsterr/jot-aimouse-deepgram/issues")!
+    static let privacy = URL(string: "https://github.com/FamousMonsterr/jot-aimouse-deepgram/blob/main/docs/PRIVACY.md")!
+    static let deepgramConsole = URL(string: "https://console.deepgram.com")!
 }
