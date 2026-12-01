@@ -98,12 +98,9 @@ public static class HidEnumerator
 /// HID handles, so everything goes through ReadFile/WriteFile with an event.</summary>
 public sealed class HidFile : IDisposable
 {
-    private readonly object _readGate = new();
-    private readonly object _writeGate = new();
     private readonly nint _handle;
-    private readonly nint _readEvent;
-    private readonly nint _writeEvent;
-    private volatile bool _disposed;
+    private readonly OverlappedIo _io;
+    private bool _disposed;
 
     public bool CanWrite { get; }
     public ushort InputLength { get; }
@@ -125,81 +122,37 @@ public sealed class HidFile : IDisposable
         if (_handle == INVALID_HANDLE)
             throw new Win32Exception(Marshal.GetLastWin32Error(), "Не удалось открыть мышь: " + info.Path);
         CanWrite = (access & GENERIC_WRITE) != 0;
-        _readEvent = CreateEventW(0, true, false, null);
-        _writeEvent = CanWrite ? CreateEventW(0, true, false, null) : 0;
-        foreach (var n in new uint[] { 512, 400, 200, 128, 64 })
+        try
         {
-            if (HidD_SetNumInputBuffers(_handle, n))
+            foreach (var n in new uint[] { 512, 400, 200, 128, 64 })
             {
-                InputBuffers = (int)n;
-                break;
+                if (HidD_SetNumInputBuffers(_handle, n))
+                {
+                    InputBuffers = (int)n;
+                    break;
+                }
             }
+            _io = new OverlappedIo(_handle, InputLength, CanWrite ? Math.Max((int)OutputLength, 64) : 0);
+        }
+        catch
+        {
+            CloseHandle(_handle);
+            throw;
         }
     }
 
     /// <summary>One input report, or null when nothing arrived within the timeout.</summary>
-    public byte[]? Read(int timeoutMs)
-    {
-        lock (_readGate)
-        {
-            ObjectDisposedException.ThrowIf(_disposed, this);
-            var buf = new byte[InputLength];
-            var ov = new OVERLAPPED { hEvent = _readEvent };
-            ResetEvent(_readEvent);
-            if (!ReadFile(_handle, buf, (uint)buf.Length, out _, ref ov))
-            {
-                var err = Marshal.GetLastWin32Error();
-                if (err != ERROR_IO_PENDING)
-                    throw new Win32Exception(err, "ReadFile");
-                var wait = WaitForSingleObject(_readEvent, (uint)Math.Clamp(timeoutMs, 1, 60_000));
-                if (wait == WAIT_TIMEOUT)
-                {
-                    CancelIoEx(_handle, ref ov);
-                    WaitForSingleObject(_readEvent, 2000);
-                    return null;
-                }
-                if (wait != WAIT_OBJECT_0)
-                    throw new Win32Exception(Marshal.GetLastWin32Error(), "WaitForSingleObject(read)");
-            }
-            if (!GetOverlappedResult(_handle, ref ov, out var done, false))
-                throw new Win32Exception(Marshal.GetLastWin32Error(), "GetOverlappedResult(read)");
-            return done == buf.Length ? buf : buf[..(int)done];
-        }
-    }
+    public byte[]? Read(int timeoutMs) => _io.Read(timeoutMs);
 
-    public bool Write(byte[] report)
-    {
-        if (!CanWrite || report.Length != OutputLength && OutputLength != 0)
-            return false;
-        lock (_writeGate)
-        {
-            if (_disposed)
-                return false;
-            var ov = new OVERLAPPED { hEvent = _writeEvent };
-            ResetEvent(_writeEvent);
-            if (!WriteFile(_handle, report, (uint)report.Length, out _, ref ov))
-            {
-                var err = Marshal.GetLastWin32Error();
-                if (err != ERROR_IO_PENDING)
-                    return false;
-                if (WaitForSingleObject(_writeEvent, 2000) != WAIT_OBJECT_0)
-                {
-                    CancelIoEx(_handle, ref ov);
-                    return false;
-                }
-            }
-            return GetOverlappedResult(_handle, ref ov, out _, false);
-        }
-    }
+    public bool Write(byte[] report) =>
+        CanWrite && (report.Length == OutputLength || OutputLength == 0) && _io.Write(report);
 
     public void Dispose()
     {
         if (_disposed)
             return;
         _disposed = true;
-        CancelIo(_handle);
+        _io.Dispose();
         CloseHandle(_handle);
-        if (_readEvent != 0) CloseHandle(_readEvent);
-        if (_writeEvent != 0) CloseHandle(_writeEvent);
     }
 }

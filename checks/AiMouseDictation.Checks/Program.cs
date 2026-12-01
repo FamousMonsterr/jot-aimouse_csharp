@@ -1,5 +1,7 @@
+using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Diagnostics;
+using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
@@ -9,6 +11,7 @@ using AiMouseDictation.Core.Dictionary;
 using AiMouseDictation.Core.Engines;
 using AiMouseDictation.Core.Engines.MicLink;
 using AiMouseDictation.Core.Formatting;
+using AiMouseDictation.Core.Hid;
 using AiMouseDictation.Core.History;
 using AiMouseDictation.Core.Input;
 using AiMouseDictation.Core.Mouse;
@@ -35,6 +38,11 @@ public static class Program
                 return await HandsFreeAsync(args.Length > 1 ? int.Parse(args[1]) : 4);
             case "dongle":
                 return Dongle();
+            case "hidpin":
+                return await HidPinAsync();
+            case "iopin":
+                IoPin(demo: true);
+                return IoPin(demo: false) ? 0 : 1;
             case "mic":
                 return await MicrophoneAsync(args.Length > 1 ? int.Parse(args[1]) : 2);
             case "update-check":
@@ -49,6 +57,7 @@ public static class Program
                 return await InsertAsync(args.Length > 1 ? args[1] : "Проверка посимвольного ввода 42");
             default:
                 await UnitAsync();
+                Check(IoPin(demo: false), "overlapped read: the report arrives in the buffer after the GC moved memory");
                 Console.WriteLine($"unit checks: {_passed} passed, {_failed} failed");
                 return _failed == 0 ? 0 : 1;
         }
@@ -747,6 +756,246 @@ public static class Program
         Console.WriteLine($"mouse: VID {info.VendorId:X4} PID {info.ProductId:X4} UP 0x{info.UsagePage:X4} in {info.InputReportLength} out {info.OutputReportLength} FW {info.Version}");
         Console.WriteLine(info.Path);
         return 0;
+    }
+
+    private const uint GENERIC_READ = 0x80000000, FILE_FLAG_OVERLAPPED = 0x40000000, OPEN_EXISTING = 3;
+    private const nint INVALID_HANDLE = -1;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct OVERLAPPED
+    {
+        public nint Internal, InternalHigh;
+        public uint Offset, OffsetHigh;
+        public nint hEvent;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern nint CreateFileW(string name, uint access, uint share, nint security, uint creation, uint flags, nint templateFile);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern nint CreateEventW(nint security, bool manualReset, bool initialState, string? name);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool ResetEvent(nint handle);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(nint handle);
+
+
+
+    /// <summary>The kernel keeps writing into a read's buffer after ReadFile returns, so the buffer must not move
+    /// until the request is over. On a pipe, which takes the same kernel path as the mouse's HID reads and needs
+    /// no mouse: a read is left pending, the GC is forced to move memory, the freed space is refilled, then the
+    /// other end answers. The answer must come back inside the read buffer. With <paramref name="demo"/> the
+    /// first round reads the way the mouse used to be read (a plain managed buffer) to show where the answer goes.</summary>
+    private static bool IoPin(bool demo)
+    {
+        var name = "aimouse-io-pin-" + Guid.NewGuid().ToString("N");
+        using var server = new NamedPipeServerStream(name, PipeDirection.Out, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+        var connection = server.WaitForConnectionAsync();      // the pipe instance itself is created here
+        var handle = CreateFileW(@"\\.\pipe\" + name, GENERIC_READ, 3, 0, 3, FILE_FLAG_OVERLAPPED, 0);
+        if (handle == INVALID_HANDLE)
+        {
+            Console.WriteLine($"FAIL pipe open: {Marshal.GetLastWin32Error()}");
+            return false;
+        }
+        try
+        {
+            connection.GetAwaiter().GetResult();
+            var payload = new byte[64];
+            payload[0] = 0xA6; payload[1] = 0x03; payload[2] = 0x4D; payload[3] = 0x62; payload[4] = 0x4C;   // an "open microphone" echo
+            for (var i = 5; i < payload.Length; i++) payload[i] = 0x5C;
+            if (demo) DemoUnpinnedRead(handle, server, payload);
+            using var io = new OverlappedIo(handle, 64, 0);
+            var read = Task.Run(() => io.Read(8000));
+            Thread.Sleep(150);
+            if (read.IsCompleted)
+            {
+                Console.WriteLine("FAIL nothing was sent yet but the read completed");
+                return false;
+            }
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, true, true);
+            GC.WaitForPendingFinalizers();
+            var ballast = new List<byte[]>(2_000);
+            for (var i = 0; i < 2_000; i++) { var c = new byte[80_000]; Array.Fill(c, (byte)0xAA); ballast.Add(c); }
+            server.Write(payload);
+            server.Flush();
+            byte[]? report = read.Wait(5000) ? read.Result : null;
+            var inside = report is not null && report.AsSpan().SequenceEqual(payload);
+            if (!inside)
+                Console.WriteLine($"pinned read returned {(report is null ? "nothing" : $"{report.Length} bytes: {Convert.ToHexString(report.AsSpan(0, Math.Min(8, report.Length)))}")}");
+            GC.KeepAlive(ballast);
+            return inside;
+        }
+        finally
+        {
+            CloseHandle(handle);
+        }
+    }
+
+    private static byte[]? _demoGot;
+
+    /// <summary>ReadFile into a managed array that is pinned only for the call — the shape of HidFile.Read before
+    /// the fix. Prints where the answer ended up.</summary>
+    private static unsafe void DemoUnpinnedRead(nint handle, NamedPipeServerStream server, byte[] payload)
+    {
+        _demoGot = null;
+        var pending = new ManualResetEventSlim();
+        long before = 0, after = 0;
+        var thread = new Thread(() =>
+        {
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, true, true);
+            var buf = new byte[64];                          // as small and as young as the mouse's buffer was
+            var ov = new OVERLAPPED { hEvent = CreateEventW(0, true, false, null) };
+            fixed (byte* p = buf) before = (long)p;
+            ResetEvent(ov.hEvent);
+            if (!ReadFileOldStyle(handle, buf, 64, out _, ref ov) && Marshal.GetLastWin32Error() != 997)
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "ReadFile");
+            pending.Set();
+            WaitForSingleObjectDemo(ov.hEvent, 8000);
+            GetOverlappedResultOldStyle(handle, ref ov, out var done, false);
+            fixed (byte* p = buf) after = (long)p;
+            _demoGot = buf.AsSpan(0, (int)done).ToArray();
+            CloseHandle(ov.hEvent);
+        }) { IsBackground = true };
+        thread.Start();
+        pending.Wait(5000);
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, true, true);
+        GC.WaitForPendingFinalizers();
+        // The freed young generation is refilled with tagged blocks; one of them may now sit where the buffer was.
+        // No collection may run meanwhile, or the blocks would be moved away again.
+        var noGc = GC.TryStartNoGCRegion(24_000_000);
+        var blocks = new List<byte[]>(200);
+        byte[]? occupant = null;
+        var offset = -1;
+        for (var i = 0; i < 200 && occupant is null; i++)
+        {
+            var c = new byte[80_000];
+            Array.Fill(c, (byte)0xAA);
+            fixed (byte* p = c)
+            {
+                if ((long)p <= before && before + 64 <= (long)p + c.Length)
+                {
+                    occupant = c;
+                    offset = (int)(before - (long)p);
+                }
+            }
+            blocks.Add(c);
+        }
+        server.Write(payload);
+        server.Flush();
+        thread.Join(5000);
+        var moved = after != 0 && before != 0 && after != before;
+        var gotIt = _demoGot is not null && _demoGot.AsSpan(0, 5).SequenceEqual(payload.AsSpan(0, 5));
+        var elsewhere = occupant is not null && occupant.AsSpan(offset, 5).SequenceEqual(payload.AsSpan(0, 5));
+        if (noGc) GC.EndNoGCRegion();
+        var got = _demoGot is null ? "nothing" : $"{_demoGot.Length} bytes {Convert.ToHexString(_demoGot.AsSpan(0, Math.Min(8, _demoGot.Length)))}";
+        Console.WriteLine(moved && !gotIt
+            ? $"old-style read (before the fix): the buffer moved {before:X} -> {after:X} when the GC ran; the kernel then wrote the answer to the OLD address" +
+              (elsewhere ? $" (found inside another object at offset {offset})" : " (into whatever lives there now)") +
+              $"; the reader itself received {got}"
+            : $"old-style read (before the fix): moved={moved}, reader received {got}, stray copy={(elsewhere ? "found" : "not located")}");
+        GC.KeepAlive(blocks);
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true, EntryPoint = "ReadFile")]
+    private static extern bool ReadFileOldStyle(nint handle, byte[] buffer, uint toRead, out uint read, ref OVERLAPPED overlapped);
+
+    [DllImport("kernel32.dll", SetLastError = true, EntryPoint = "GetOverlappedResult")]
+    private static extern bool GetOverlappedResultOldStyle(nint handle, ref OVERLAPPED overlapped, out uint transferred, bool wait);
+
+    [DllImport("kernel32.dll", SetLastError = true, EntryPoint = "WaitForSingleObject")]
+    private static extern uint WaitForSingleObjectDemo(nint handle, uint milliseconds);
+
+    /// <summary>A read is left pending, the GC is forced to move memory, the freed space is filled with tagged
+    /// arrays and the mouse is asked for an echo (LED on). The echo must come back inside the read buffer; if it
+    /// turns up inside a tagged array instead, the driver wrote through a stale address (heap corruption).</summary>
+    private static async Task<int> HidPinAsync()
+    {
+        var info = MouseHub.FindMouse();
+        if (info is null)
+        {
+            Console.WriteLine("FAIL mouse not found");
+            return 1;
+        }
+        using var file = new HidFile(info);
+        while (file.Read(120) is not null) { }                 // nothing queued
+        // An idle mouse sleeps and answers nothing: the "open microphone" command wakes it (and is echoed).
+        var awake = false;
+        for (var attempt = 0; attempt < 4 && !awake; attempt++)
+        {
+            var written = file.Write(MouseProtocol.BuildCommand(0x62, info.OutputReportLength));
+            var first = file.Read(1500);
+            Console.WriteLine($"wake {attempt + 1}: write={written}, report={(first is null ? "none" : Convert.ToHexString(first.AsSpan(0, Math.Min(8, first.Length))) + $" ({first.Length} B)")}");
+            awake = first is not null && Contains(first, [0xA6, 0x03, 0x4D]);
+        }
+        try { _ = file.Write(MouseProtocol.BuildCommand(0x63, info.OutputReportLength)); } catch { }
+        if (!awake)
+        {
+            Console.WriteLine("FAIL mouse asleep: no answer to the wake command (touch the mouse)");
+            return 2;
+        }
+        Thread.Sleep(300);
+        while (file.Read(120) is not null) { }
+        var read = Task.Run(() => file.Read(6000));
+        await Task.Delay(150);
+        if (read.IsCompleted)
+        {
+            Console.WriteLine("FAIL a report arrived before the probe started");
+            return 1;
+        }
+        GC.Collect(2, GCCollectionMode.Forced, true, true);    // moves the pending read's buffer
+        GC.WaitForPendingFinalizers();
+        var canaries = new List<byte[]>(80_000);
+        for (var i = 0; i < 80_000; i++)
+        {
+            var c = new byte[64];
+            Array.Fill(c, (byte)0xAA);
+            canaries.Add(c);
+        }
+        var arrivedEarly = read.IsCompleted;
+        byte[] report;
+        if (!arrivedEarly)
+        {
+            var written = file.Write(MouseProtocol.BuildCommand(0x62, info.OutputReportLength));   // open mic, echoed back
+            var completed = await Task.WhenAny(read, Task.Delay(4000)) == read;
+            if (!completed)
+            {
+                Console.WriteLine($"FAIL the echo never arrived (write={written})");
+                return 1;
+            }
+            report = await read;
+        }
+        else report = await read;
+        try { _ = file.Write(MouseProtocol.BuildCommand(0x63, info.OutputReportLength)); } catch { }   // mic off
+        try { _ = file.Write(MouseProtocol.BuildCommand(0x65, info.OutputReportLength)); } catch { }   // LED off
+        static bool EchoAt(byte[] c, int o) => o + 5 <= c.Length && c[o] == 0xA6 && c[o + 1] == 0x03 && c[o + 2] == 0x4D && (c[o + 3] == 0x64 || c[o + 3] == 0x65);
+        var hits = 0;
+        for (var i = 0; i < canaries.Count && hits < 5; i++)
+            for (var o = 0; o < canaries[i].Length; o++)
+                if (EchoAt(canaries[i], o))
+                {
+                    hits++;
+                    Console.WriteLine($"  report bytes inside tagged array {i} at offset {o}");
+                    break;
+                }
+        Console.WriteLine($"read returned {report.Length} bytes: {Convert.ToHexString(report.AsSpan(0, Math.Min(12, report.Length)))}{(arrivedEarly ? " (an earlier report completed the read)" : "")}");
+        var inside = Contains(report, [0xA6, 0x03, 0x4D]) || Contains(report, [0xA6, 0x08, 0x4D]);
+        if (hits > 0) Console.WriteLine("FAIL stale write: a report landed outside the read buffer");
+        else if (!inside) Console.WriteLine("FAIL stale write: the read came back without the report the driver delivered");
+        else Console.WriteLine("ok   the report arrived inside the read buffer after the GC moved memory");
+        return hits > 0 || !inside ? 1 : 0;
+    }
+
+    private static bool Contains(byte[] haystack, byte[] needle)
+    {
+        for (var i = 0; i + needle.Length <= haystack.Length; i++)
+        {
+            var ok = true;
+            for (var j = 0; j < needle.Length && ok; j++) ok = haystack[i + j] == needle[j];
+            if (ok) return true;
+        }
+        return false;
     }
 
     /// <summary>Types text into a window of this process (never into anyone else's window) and reads it back.

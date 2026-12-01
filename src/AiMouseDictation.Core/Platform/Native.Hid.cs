@@ -88,8 +88,12 @@ internal static partial class Native
     [DllImport(Kernel32, SetLastError = true)]
     internal static extern uint WaitForSingleObject(nint handle, uint milliseconds);
 
+    internal const uint ERROR_OPERATION_ABORTED = 995;
+
+    // The OVERLAPPED goes in as a pointer: it must stay put, and stay valid, until the kernel is done with
+    // the request, which is long after these calls return. OverlappedIo keeps them in unmanaged memory.
     [DllImport(Kernel32, SetLastError = true, EntryPoint = "CancelIoEx")]
-    internal static extern bool CancelIoEx(nint handle, ref OVERLAPPED overlapped);
+    internal static extern bool CancelIoEx(nint handle, nint overlapped);
 
     [DllImport(Kernel32, SetLastError = true, EntryPoint = "CancelIoEx")]
     internal static extern bool CancelIoExAll(nint handle, nint overlapped);
@@ -98,13 +102,13 @@ internal static partial class Native
     internal static extern bool CancelIo(nint handle);
 
     [DllImport(Kernel32, SetLastError = true)]
-    internal static extern bool GetOverlappedResult(nint handle, ref OVERLAPPED overlapped, out uint transferred, bool wait);
+    internal static extern bool GetOverlappedResult(nint handle, nint overlapped, out uint transferred, bool wait);
 
     [DllImport(Kernel32, SetLastError = true)]
-    internal static extern bool ReadFile(nint handle, [Out] byte[] buffer, uint toRead, out uint read, ref OVERLAPPED overlapped);
+    internal static extern bool ReadFile(nint handle, byte[] buffer, uint toRead, out uint read, nint overlapped);
 
     [DllImport(Kernel32, SetLastError = true)]
-    internal static extern bool WriteFile(nint handle, byte[] buffer, uint toWrite, out uint written, ref OVERLAPPED overlapped);
+    internal static extern bool WriteFile(nint handle, byte[] buffer, uint toWrite, out uint written, nint overlapped);
 
     [DllImport(Kernel32)]
     internal static extern uint GetTickCount64();

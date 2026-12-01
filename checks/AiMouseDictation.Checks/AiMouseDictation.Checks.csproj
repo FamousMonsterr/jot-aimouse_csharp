@@ -5,6 +5,7 @@
     <RootNamespace>AiMouseDictation.Checks</RootNamespace>
     <AssemblyName>AiMouseDictation.Checks</AssemblyName>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\AiMouseDictation.Core\AiMouseDictation.Core.csproj" />
