@@ -39,6 +39,8 @@ public static class Program
                 return await MicrophoneAsync(args.Length > 1 ? int.Parse(args[1]) : 2);
             case "ping":
                 return await PingAsync();
+            case "lat":
+                return await LatencyAsync(args.Length > 1 ? int.Parse(args[1]) : 60, args);
             case "insert":
                 return await InsertAsync(args.Length > 1 ? args[1] : "Проверка посимвольного ввода 42");
             default:
@@ -344,6 +346,41 @@ public static class Program
         Check(reloadedDict.Vocabulary().Contains("MicLink"), "dictionary: persisted and trimmed");
         try { Directory.Delete(dictDir, true); } catch { }
 
+    }
+
+    /// <summary>Streams silence to the MicLink cloud through the real live session for N seconds and reports the
+    /// latency of every send (per 10-second window), to tell a slow network from a slow app.</summary>
+    private static async Task<int> LatencyAsync(int seconds, string[] args)
+    {
+        var url = args.Length > 2 ? args[2] : new MicLinkOptions().Url;
+        Console.WriteLine("endpoint: " + url);
+        var session = new MicLinkService(new MicLinkOptions(Url: url)).CreateLive(SessionLanguage.Default, [])!;
+        var sw = Stopwatch.StartNew();
+        var latencies = new List<(double At, double Ms)>();
+        await session.BeginAsync(CancellationToken.None);
+        Console.WriteLine($"connected in {sw.Elapsed.TotalMilliseconds:0} ms");
+        var silence = new byte[5600];
+        while (sw.Elapsed.TotalSeconds < seconds)
+        {
+            var started = sw.Elapsed.TotalMilliseconds;
+            await session.FeedAsync(silence, CancellationToken.None);
+            latencies.Add((started / 1000.0, sw.Elapsed.TotalMilliseconds - started));
+            var wait = 175 - (sw.Elapsed.TotalMilliseconds - started);
+            if (wait > 0)
+                await Task.Delay((int)wait);
+        }
+        var result = await session.FinishAsync(TimeSpan.FromSeconds(3), 0, CancellationToken.None);
+        await session.DisposeAsync();
+        for (var window = 0; window < seconds; window += 10)
+        {
+            var bucket = latencies.Where(l => l.At >= window && l.At < window + 10).Select(l => l.Ms).OrderBy(x => x).ToList();
+            if (bucket.Count == 0)
+                continue;
+            Console.WriteLine($"{window,3}-{window + 10,3} s: sends {bucket.Count,3} | median {bucket[bucket.Count / 2],6:0} ms | p90 {bucket[(int)(bucket.Count * 0.9)],6:0} ms | max {bucket[^1],6:0} ms");
+        }
+        var slow = latencies.Where(l => l.Ms > 500).ToList();
+        Console.WriteLine($"sends slower than 500 ms: {slow.Count} of {latencies.Count}; final: '{(result?.Text ?? "null")}'");
+        return 0;
     }
 
     /// <summary>Does the MicLink cloud answer WebSocket pings? Connects with a 4 s keep-alive, streams silence and

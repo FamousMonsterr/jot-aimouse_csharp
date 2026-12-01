@@ -8,12 +8,23 @@ using AiMouseDictation.Core.Audio;
 namespace AiMouseDictation.Core.Engines.MicLink;
 
 public sealed record MicLinkOptions(
-    string Url = "ws://live.miclink.net/ws?region=in",
+    string? Url = null,
     string ApiKey = "6f45d1d22d5440f39960686465252062",
     string Serial = "MICLINK37AB3151202106101100001",
     string DefaultLanguage = "RU_RU")
 {
     public const string ModelName = "model-61";
+
+    /// <summary>The cloud's two nodes, best route first. Hong Kong took a real-time stream without a single slow
+    /// send from this user's network (connect 0.2 s); Shenzhen starts throttling after ~10 s (connect 0.7 s, RTT 340 ms).</summary>
+    public static readonly string[] Endpoints =
+    [
+        "ws://att.miclink.net/ws?region=out",      // Hong Kong
+        "ws://live.miclink.net/ws?region=in",      // Shenzhen
+    ];
+
+    /// <summary>The endpoints to try, in order: the override if the caller pinned one, else the known nodes.</summary>
+    public IReadOnlyList<string> Urls => Url is null ? Endpoints : [Url];
     /// <summary>Languages verified to work with this model's key.</summary>
     public static readonly IReadOnlyList<string> Languages = ["RU_RU", "EN_US"];
 }
@@ -71,8 +82,14 @@ internal sealed record MicLinkFrame(
 
 internal sealed class MicLinkLiveSession(MicLinkOptions options, string language) : ILiveTranscriber
 {
+    private readonly System.Threading.Channels.Channel<byte[]> _outbox = System.Threading.Channels.Channel.CreateUnbounded<byte[]>();
+    private Task? _sender;
+    private long _queuedBytes;
+    private long _drainedMark;          // bytes handed to the sender when Finish started
+    public string Endpoint { get; private set; } = "";
+
     private const int ChunkSamples16k = 2800;                 // 1400 samples at 8 kHz, as the vendor app sends
-    private readonly ClientWebSocket _ws = new();
+    private ClientWebSocket _ws = new();
     private readonly string _clientId = Guid.NewGuid().ToString().ToUpperInvariant();
     private readonly CancellationTokenSource _cts = new();
     private readonly List<string> _fin = [];
@@ -109,19 +126,63 @@ internal sealed class MicLinkLiveSession(MicLinkOptions options, string language
 
     public async Task BeginAsync(CancellationToken ct)
     {
-        _ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(15);   // the cloud answers pings (checked): a dead link is aborted after ~15 s
+        Exception? last = null;
+        ClientWebSocket? connectedSocket = null;
+        foreach (var url in options.Urls)
+        {
+            var socket = new ClientWebSocket();
+            socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(15);   // the cloud answers pings (checked): a dead link is aborted after ~15 s
+            try
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeout.CancelAfter(TimeoutPolicy.Connect);
+                await socket.ConnectAsync(new Uri(url), timeout.Token);
+                connectedSocket = socket;
+                Endpoint = url;
+                break;
+            }
+            catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                last = e;
+                socket.Dispose();
+                AppLog.Warn($"MicLink endpoint {url} failed ({e.Message}); trying the next one");
+            }
+        }
+        if (connectedSocket is null)
+        {
+            _connected.TrySetException(last ?? new TranscribeException(TranscribeErrorKind.Network, "нет связи с облаком"));
+            throw last ?? new TranscribeException(TranscribeErrorKind.Network, "нет связи с облаком");
+        }
+        _ws = connectedSocket;
         try
         {
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(TimeoutPolicy.Connect);
-            await _ws.ConnectAsync(new Uri(options.Url), timeout.Token);
             _reader = Task.Run(() => ReadLoopAsync(_cts.Token));
+            _sender = Task.Run(() => SendLoopAsync(_cts.Token));
             _connected.TrySetResult();
+            AppLog.Info($"MicLink connected via {Endpoint}");
         }
         catch (Exception e)
         {
             _connected.TrySetException(e);
             throw;
+        }
+    }
+
+    /// <summary>Audio leaves on this task, never on the dictation loop: a slow network only delays the text.</summary>
+    private async Task SendLoopAsync(CancellationToken ct)
+    {
+        try
+        {
+            await foreach (var chunk in _outbox.Reader.ReadAllAsync(ct))
+                await SendChunkAsync(chunk, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+        }
+        catch (Exception e)
+        {
+            _error ??= $"не удалось отправить звук ({e.Message})";
+            _done = true;
         }
     }
 
@@ -236,8 +297,11 @@ internal sealed class MicLinkLiveSession(MicLinkOptions options, string language
             var chunk = new byte[chunkBytes];
             _pending.CopyTo(0, chunk, 0, chunkBytes);
             _pending.RemoveRange(0, chunkBytes);
-            await SendChunkAsync(chunk, ct);
+            Interlocked.Add(ref _queuedBytes, chunkBytes);
+            _outbox.Writer.TryWrite(chunk);          // returns at once; the sender task does the waiting
         }
+        if (_error is not null)
+            throw new TranscribeException(TranscribeErrorKind.Network, _error);
     }
 
     private async Task SendChunkAsync(byte[] chunk, CancellationToken ct)
@@ -260,8 +324,22 @@ internal sealed class MicLinkLiveSession(MicLinkOptions options, string language
         }
     }
 
+    /// <summary>Bytes still waiting to be handed to the cloud.</summary>
+    public long BacklogBytes => Math.Max(0, Interlocked.Read(ref _queuedBytes) - Interlocked.Read(ref _acceptedBytes));
+
     public async Task<TranscriptionResult?> FinishAsync(TimeSpan deadline, long framesWritten, CancellationToken ct)
     {
+        // Let the sender catch up, but not forever: the live result is only usable when the cloud got everything.
+        var drain = TimeSpan.FromTicks(Math.Min(deadline.Ticks / 2, TimeSpan.FromSeconds(2.5).Ticks));
+        var drainStart = DateTime.UtcNow;
+        while (BacklogBytes > 0 && _error is null && DateTime.UtcNow - drainStart < drain)
+            await Task.Delay(50, ct);
+        if (BacklogBytes > 0)
+        {
+            AppLog.Warn($"MicLink: {BacklogBytes / 32000.0:0.0} s of audio still unsent after {drain.TotalSeconds:0.0} s; the live result is unusable");
+            _error ??= "облако принимает звук слишком медленно";
+            _done = true;
+        }
         if (!_done && _error is null && _ws.State == WebSocketState.Open)
         {
             try

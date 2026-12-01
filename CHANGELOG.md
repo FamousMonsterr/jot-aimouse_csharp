@@ -1,5 +1,10 @@
 # Changelog
 
+## win-v0.1.2 — 2026-12-01
+
+* **Fixed: long dictations came back late or not at all on a slow route to the cloud.** The MicLink cloud has two nodes; from this network the Shenzhen one accepted audio slower than real time (a 25-second backlog after half a minute), while the Hong Kong one took the same stream without a single slow send. The app now connects to Hong Kong first and falls back to Shenzhen.
+* Audio is now sent to the cloud from its own task, so a slow network can never delay button handling; if the cloud has not taken all the audio by the time the user stops, the recording is kept for the retry queue instead of inserting a truncated text.
+
 ## win-v0.1.1 — 2026-12-01
 
 * **Fixed:** a finished dictation was not saved into History (the record stayed «recorded» without text, so History stayed empty and the next launch re-transcribed old recordings).
