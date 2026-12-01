@@ -202,6 +202,15 @@ public partial class App : Application
             return;
         }
 
+        // Installations from before the menu had «nothing» on the Search button: give them the menu once.
+        settings.Update(s =>
+        {
+            if (s.QuickPasteMenuDefaultApplied)
+                return;
+            s.QuickPasteMenuDefaultApplied = true;
+            if (s.Buttons.SecondaryHold == MouseAction.Disabled)
+                s.Buttons.SecondaryHold = MouseAction.QuickPaste;
+        }, save: true, nameof(AppSettings.QuickPasteMenuDefaultApplied));
         pill.Start();
         RefreshStatus();
         _ = StartupRecoveryAsync(retry);
@@ -293,15 +302,6 @@ public partial class App : Application
 
     private void StartMouseDemo(int seconds, string outPath)
     {
-        // Installations from before the menu had «nothing» on the Search button: give them the menu once.
-        _ctx.Settings.Update(s =>
-        {
-            if (s.QuickPasteMenuDefaultApplied)
-                return;
-            s.QuickPasteMenuDefaultApplied = true;
-            if (s.Buttons.SecondaryHold == MouseAction.Disabled)
-                s.Buttons.SecondaryHold = MouseAction.QuickPaste;
-        }, save: true, nameof(AppSettings.QuickPasteMenuDefaultApplied));
         _ctx.Settings.Update(s => { s.AudioSource = AudioSource.MouseMic; s.HasCompletedOnboarding = true; }, save: false);
         var text = new System.Text.StringBuilder();
         _ctx.Coordinator.TextSink = t =>
