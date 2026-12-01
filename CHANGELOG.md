@@ -1,5 +1,9 @@
 # Changelog
 
+## win-v0.1.8 — 2026-12-01
+
+* **Fixed: dragging the pill sent it to the left edge of the screen and it stayed there.** While the left button was held, the pointer position was read through a wrongly declared structure (floating point instead of two integers), so the coordinates were garbage and the pill was pushed against the edge. Dragging now moves the pill exactly as far as the pointer travels, in every direction (verified with real mouse input both ways).
+
 ## win-v0.1.7 — 2026-12-01
 
 * **Fixed: after the main window had been closed once, nothing could open it again.** The tray items («История…», «Настройки…», «Мышь и кнопки…», «О программе», «Обновить…»), the update balloon and starting the program a second time all did nothing, because the window disposed the application's «open a page» handler when it closed (the setup wizard takes another route and kept working). Verified through the real tray menu: open, close, open again.

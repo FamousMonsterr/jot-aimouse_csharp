@@ -55,7 +55,7 @@ public sealed class PillView : FrameworkElement
     private readonly DispatcherTimer _dragWatch = new() { Interval = TimeSpan.FromMilliseconds(40) };
 
     [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
-    private struct NativePoint { public double X, Y; }
+    private struct NativePoint { public int X, Y; }      // POINT: two 32-bit integers, not doubles
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern short GetAsyncKeyState(int key);
     [System.Runtime.InteropServices.DllImport("user32.dll")]
