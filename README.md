@@ -6,6 +6,9 @@
 > ported from the macOS fork [FamousMonsterr/jot-aimouse-deepgram](https://github.com/FamousMonsterr/jot-aimouse-deepgram) and rewritten in **C# / .NET 10 (WPF)**.
 > The commit history of this repository starts in the original Jot and continues through that fork.
 
+[![Build](https://github.com/FamousMonsterr/jot-aimouse_csharp/actions/workflows/build.yml/badge.svg)](https://github.com/FamousMonsterr/jot-aimouse_csharp/actions/workflows/build.yml)
+[![Release](https://img.shields.io/github/v/release/FamousMonsterr/jot-aimouse_csharp?label=download)](https://github.com/FamousMonsterr/jot-aimouse_csharp/releases/latest)
+
 **Jot для Windows, адаптированный под ИИ-мыши AiMouse.** Переписан с Swift на C# / .NET 10 (WPF):
 зажмите кнопку мыши, говорите — текст печатается там, где курсор. Русский и английский работают сразу, без ключей.
 [Скачать и запустить](#скачать-и-запустить) · [Какие мыши поддерживаются](#какие-мыши-поддерживаются) · [Быстрый старт](#быстрый-старт)
