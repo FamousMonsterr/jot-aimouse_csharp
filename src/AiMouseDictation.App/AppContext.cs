@@ -7,6 +7,7 @@ using AiMouseDictation.Core.History;
 using AiMouseDictation.Core.Mouse;
 using AiMouseDictation.Core.Sessions;
 using AiMouseDictation.Core.Storage;
+using AiMouseDictation.Core;
 using System.Windows;
 
 namespace AiMouseDictation.App;
@@ -49,7 +50,11 @@ public sealed class AppContext(
     public Action? OnboardingRequested { get; set; }
 
     /// <summary>Opens the main window on a page: history, dictionary, mouse, dictation, general, privacy, keys, about.</summary>
-    public void OpenPage(string page) => OpenPageRequested?.Invoke(page);
+    public void OpenPage(string page)
+    {
+        AppLog.Info($"open page {page}{(OpenPageRequested is null ? " (no handler!)" : "")}");
+        OpenPageRequested?.Invoke(page);
+    }
 
     public void ShowOnboarding() => OnboardingRequested?.Invoke();
 

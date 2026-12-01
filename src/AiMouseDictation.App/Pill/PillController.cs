@@ -57,6 +57,21 @@ public sealed class PillController(DictationCoordinator coordinator, SettingsSto
         window.View.DotClick += () => coordinator.ToggleHandsFree();
         window.View.StopClick += () => coordinator.Handle(HotkeyIntent.Finalize);
         window.IdleAtTop = settings.Read(s => s.IdleIndicatorAtTop);
+        window.RestingOffset = ReadOffset(resting: true);
+        window.WorkingOffset = ReadOffset(resting: false);
+        window.OffsetChanged += (resting, offset) => settings.Update(s =>
+        {
+            if (resting)
+            {
+                s.PillRestingOffsetX = offset.X;
+                s.PillRestingOffsetY = offset.Y;
+            }
+            else
+            {
+                s.PillWorkingOffsetX = offset.X;
+                s.PillWorkingOffsetY = offset.Y;
+            }
+        }, save: true, resting ? nameof(AppSettings.PillRestingOffsetX) : nameof(AppSettings.PillWorkingOffsetX));
         _elapsedTimer.Tick += (_, _) =>
         {
             _model.Elapsed = (DateTimeOffset.Now - _sessionStartedAt).TotalSeconds;
@@ -279,9 +294,22 @@ public sealed class PillController(DictationCoordinator coordinator, SettingsSto
         TrayChanged?.Invoke(visual);
     }
 
+    private Point ReadOffset(bool resting) => resting
+        ? new Point(settings.Read(s => s.PillRestingOffsetX), settings.Read(s => s.PillRestingOffsetY))
+        : new Point(settings.Read(s => s.PillWorkingOffsetX), settings.Read(s => s.PillWorkingOffsetY));
+
     /// <summary>Re-reads the settings that affect the resting state.</summary>
     public void SettingsChanged(string name)
     {
+        if (name is nameof(AppSettings.PillRestingOffsetX) or nameof(AppSettings.PillWorkingOffsetX))
+        {
+            if (Window is null)
+                return;
+            Window.RestingOffset = ReadOffset(resting: true);
+            Window.WorkingOffset = ReadOffset(resting: false);
+            Window.Reposition();
+            return;
+        }
         if (name is nameof(AppSettings.ShowIdleIndicator) or nameof(AppSettings.IdleIndicatorAtTop) or "IdleIndicator")
         {
             if (Window is not null)

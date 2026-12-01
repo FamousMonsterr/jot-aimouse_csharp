@@ -445,6 +445,12 @@ public static class Pages
                     s.ShowIdleIndicator = v != "Скрыть";
                     s.IdleIndicatorAtTop = v == "Вверху по центру";
                 }, "IdleIndicator"))),
+            Ui.Row(Ui.Text("Положение плашки"), Ui.Button("Вернуть на место", () => Set(ctx, s =>
+            {
+                s.PillRestingOffsetX = 0; s.PillRestingOffsetY = 0;
+                s.PillWorkingOffsetX = 0; s.PillWorkingOffsetY = 0;
+            }, nameof(AppSettings.PillRestingOffsetX)))),
+            Ui.Subtitle("Индикатор покоя и плашку записи можно перетащить: зажмите левую кнопку мыши на индикаторе или на плашке режима «без рук» и переместите. Новое место запоминается."),
             Ui.Row(Ui.Text("Вставка текста"), Ui.Combo(new[] { "Через буфер обмена (Ctrl+V)", "Посимвольный набор (без буфера)" }, S(ctx, s => s.Insertion) == InsertionMode.Type ? "Посимвольный набор (без буфера)" : "Через буфер обмена (Ctrl+V)",
                 v => Set(ctx, s => s.Insertion = v.StartsWith("Посимвольно") ? InsertionMode.Type : InsertionMode.Paste, nameof(AppSettings.Insertion)))),
             Ui.Row(Ui.Text("Запускать вместе с Windows"), Ui.Toggle("", S(ctx, s => s.LaunchAtStartup), v => { Autostart.Set(v); Set(ctx, s => s.LaunchAtStartup = v, nameof(AppSettings.LaunchAtStartup)); })),

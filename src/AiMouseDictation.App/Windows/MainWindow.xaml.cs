@@ -34,7 +34,9 @@ public partial class MainWindow : Window
             if (Nav.SelectedItem is ListBoxItem { Tag: string page })
                 Show(page);
         };
-        Closed += (_, _) => _ctx.OpenPageRequested = null;
+        // The app owns OpenPageRequested for the whole lifetime of the process: it creates this window when
+        // there is none and shows it when there is. Setting it to null on close made every later request
+        // from the tray menu, the update balloon or a second launch disappear without a trace.
     }
 
     public void Show(string page)
@@ -48,14 +50,5 @@ public partial class MainWindow : Window
             return;
         }
         PageHost.Content = Pages.Pages.Build(page, _ctx);
-        _ctx.OpenPageRequested = p =>
-        {
-            Dispatcher.BeginInvoke(() =>
-            {
-                Show(p);
-                Show();
-                Activate();
-            });
-        };
     }
 }

@@ -2,7 +2,9 @@ using System.Globalization;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Threading;
 using AiMouseDictation.App.Design;
+using AiMouseDictation.Core;
 
 namespace AiMouseDictation.App.Pill;
 
@@ -31,6 +33,7 @@ public sealed class PillView : FrameworkElement
     public PillView(PillModel model)
     {
         _model = model;
+        _dragWatch.Tick += WatchPress;
         IsHitTestVisible = true;
         Focusable = false;
         SnapsToDevicePixels = false;
@@ -41,6 +44,22 @@ public sealed class PillView : FrameworkElement
     /// <summary>Raised by <see cref="Retarget"/> when frames are needed: the hover bloom starts and ends without
     /// the pill changing state, and the window only ticks while asked to.</summary>
     public event Action? AnimationWanted;
+    /// <summary>The left button is held on the dot or the Stop button and the pointer moves: the pill is dragged.
+    /// Distances are in screen pixels from the press; <see cref="DragFinished"/> says whether to remember the place.</summary>
+    public event Action? DragStarted;
+    public event Action<double, double>? DragDelta;
+    public event Action? DragFinished;
+    public bool IsDragging => _dragging;
+    private bool _pressed, _dragging, _onDot, _onStop;
+    private Point _pressScreen;
+    private readonly DispatcherTimer _dragWatch = new() { Interval = TimeSpan.FromMilliseconds(40) };
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct NativePoint { public double X, Y; }
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern short GetAsyncKeyState(int key);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool GetCursorPos(out NativePoint point);
 
     /// <summary>True while frames keep changing (the window ticks the view only then).</summary>
     public bool Animating { get; private set; }
@@ -457,11 +476,18 @@ public sealed class PillView : FrameworkElement
     {
         base.OnMouseMove(e);
         UpdateHover(e.GetPosition(this));
+        if (_pressed)
+        {
+            var s = PointToScreen(e.GetPosition(this));
+            StepDrag(s.X, s.Y);
+        }
     }
 
     protected override void OnMouseLeave(MouseEventArgs e)
     {
         base.OnMouseLeave(e);
+        if (_pressed)
+            return;                 // the pointer may trail the window for a frame while it is dragged
         if (_model.Hover)
         {
             _model.Hover = false;
@@ -473,15 +499,94 @@ public sealed class PillView : FrameworkElement
     {
         base.OnMouseLeftButtonDown(e);
         var p = e.GetPosition(this);
-        if (_model.State.Kind == PillKind.IdleDot && _hitRect.Contains(p))
+        // The dot and the hands-free pill are the states in which the window takes clicks; anywhere on them
+        // starts a drag, and a press on the dot or the Stop button without movement is a click.
+        var onPill = _model.State.Kind == PillKind.IdleDot ? _hitRect.Contains(p) : PillRect.Contains(p);
+        _onDot = _model.State.Kind == PillKind.IdleDot && onPill;
+        _onStop = _model.State.Kind == PillKind.Listening && _model.State.Locked && _stopRect.Contains(p);
+        _pressed = onPill;
+        _dragging = false;
+        if (_pressed)
         {
+            _pressScreen = PointToScreen(p);
+            var captured = CaptureMouse();       // the window never activates, so this only holds inside it
+            _dragWatch.Start();                  // ...and the watcher follows the pointer everywhere else
+            AppLog.Info($"pill press on {(_onDot ? "dot" : "stop")} at {p.X:0},{p.Y:0}: capture={captured}");
+        }
+        e.Handled = true;
+    }
+
+    protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
+    {
+        base.OnMouseLeftButtonUp(e);
+        EndPress();
+        e.Handled = true;
+    }
+
+    protected override void OnLostMouseCapture(MouseEventArgs e)
+    {
+        base.OnLostMouseCapture(e);
+        AppLog.Info($"pill capture lost (pressed={_pressed}, dragging={_dragging})");
+        if (!_dragging)
+            EndPress();
+    }
+
+    private void WatchPress(object? sender, EventArgs e)
+    {
+        if ((GetAsyncKeyState(0x01) & 0x8000) == 0)
+        {
+            AppLog.Info($"pill press ended by the watcher (pressed={_pressed}, dragging={_dragging})");
+            EndPress();                          // released where this window could not see it
+            return;
+        }
+        if (_pressed && GetCursorPos(out var cursor))
+            StepDrag(cursor.X, cursor.Y);        // the pointer outran the window for a moment
+    }
+
+    private void StepDrag(double sx, double sy)
+    {
+        var dx = sx - _pressScreen.X;
+        var dy = sy - _pressScreen.Y;
+        if (!_dragging)
+        {
+            if (Math.Abs(dx) < SystemParameters.MinimumHorizontalDragDistance && Math.Abs(dy) < SystemParameters.MinimumVerticalDragDistance)
+                return;
+            _dragging = true;
+            Cursor = Cursors.SizeAll;
+            DragStarted?.Invoke();
+        }
+        DragDelta?.Invoke(dx, dy);
+    }
+
+    private void EndPress()
+    {
+        if (!_pressed)
+            return;
+        _pressed = false;
+        _dragWatch.Stop();
+        if (_dragging)
+        {
+            _dragging = false;
+            Cursor = Cursors.Arrow;
+            if (GetCursorPos(out var last))
+                DragDelta?.Invoke(last.X - _pressScreen.X, last.Y - _pressScreen.Y);   // the pointer's final place
+            if (IsMouseCaptured)
+                ReleaseMouseCapture();
+            DragFinished?.Invoke();
+            return;
+        }
+        if (IsMouseCaptured)
+            ReleaseMouseCapture();
+        // a press without movement is a click
+        if (_onDot && _model.State.Kind == PillKind.IdleDot)
+        {
+            AppLog.Info("pill click on the dot");
             _model.Hover = false;
             DotClick?.Invoke();
         }
-        else if (_model.State.Kind == PillKind.Listening && _model.State.Locked && _stopRect.Contains(p))
+        else if (_onStop && _model.State.Kind == PillKind.Listening && _model.State.Locked)
         {
             StopClick?.Invoke();
         }
-        e.Handled = true;
     }
 }

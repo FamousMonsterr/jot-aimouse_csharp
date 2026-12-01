@@ -118,6 +118,12 @@ public sealed class AppSettings
     /// <summary>Resting indicator at the top centre instead of the bottom centre. Bottom is Jot's place, but chat
     /// apps keep their input box there and the expanded «Диктовать» button would cover it.</summary>
     public bool IdleIndicatorAtTop { get; set; } = true;
+    /// <summary>Where the user dragged the resting indicator and the working pill with the left mouse button,
+    /// in DIPs from their default place (0/0 = default).</summary>
+    public double PillRestingOffsetX { get; set; } = 0;
+    public double PillRestingOffsetY { get; set; } = 0;
+    public double PillWorkingOffsetX { get; set; } = 0;
+    public double PillWorkingOffsetY { get; set; } = 0;
     public InsertionMode Insertion { get; set; } = InsertionMode.Paste;
     /// <summary>Keep audio recordings: -1 never, 0 forever, otherwise days.</summary>
     public int AudioRetentionDays { get; set; } = 7;

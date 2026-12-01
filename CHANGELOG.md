@@ -1,5 +1,12 @@
 # Changelog
 
+## win-v0.1.7 — 2026-12-01
+
+* **Fixed: after the main window had been closed once, nothing could open it again.** The tray items («История…», «Настройки…», «Мышь и кнопки…», «О программе», «Обновить…»), the update balloon and starting the program a second time all did nothing, because the window disposed the application's «open a page» handler when it closed (the setup wizard takes another route and kept working). Verified through the real tray menu: open, close, open again.
+* **New: the pill can be dragged with the left mouse button.** Hold the left button on the resting indicator or on the hands-free pill and move it; the new place is remembered separately for the indicator and for the recording pill. «Общие» → «Вернуть на место» puts both back. A press without movement is still a click (start hands-free, Stop). The recording pill takes clicks only where it has controls, so dragging works on the indicator and in hands-free mode.
+* Test copies keep their «тестовая копия» label in the tray (the status refresh used to overwrite it, leaving two identical icons side by side).
+* Every «open page» request is written to the log.
+
 ## win-v0.1.6 — 2026-12-01
 
 * **Fixed: the single-instance guard was inverted.** Since the first build, starting the program while it was already running let the second copy start as well: a second tray icon, both copies reacting to the mouse buttons (texts inserted twice). The check now really refuses a second copy — it opens the window of the running one instead (0.1.5 behaviour) — and takes over when a crashed copy left the lock behind. Covered by a unit check.

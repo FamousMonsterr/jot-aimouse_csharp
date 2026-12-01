@@ -660,7 +660,10 @@ public partial class App : Application
         _ruItem.IsChecked = language == "RU_RU";
         _enItem.IsChecked = language == "EN_US";
         _autostartItem.IsChecked = Autostart.IsEnabled;
-        _ctx.Tray.ToolTip = $"Диктовка AiMouse {UpdateService.RunningVersion} — " + (language == "RU_RU" ? "русский" : language == "EN_US" ? "English" : language);
+        // A test copy keeps its label: with the normal text two identical icons sat in the tray (the user's and mine).
+        _ctx.Tray.ToolTip = _ctx.Tray.TestMode
+            ? $"Диктовка AiMouse {UpdateService.RunningVersion} — тестовая копия"
+            : $"Диктовка AiMouse {UpdateService.RunningVersion} — " + (language == "RU_RU" ? "русский" : language == "EN_US" ? "English" : "");
     }
 
     private async void ExitApp()

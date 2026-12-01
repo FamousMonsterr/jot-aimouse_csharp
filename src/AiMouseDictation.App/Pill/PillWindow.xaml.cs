@@ -25,6 +25,35 @@ public partial class PillWindow : Window
         Root.Children.Add(_view);
         _view.SizeChanged += (_, _) => UpdatePosition();
         _view.AnimationWanted += () => { if (IsVisible && !_timer.IsEnabled) _timer.Start(); };   // e.g. the hover bloom
+        // Dragging with the left button: the window follows the pointer and the new place is remembered at the end.
+        _view.DragStarted += () =>
+        {
+            _draggingResting = _view.Model.State.Kind == PillKind.IdleDot;
+            if (WindowInterop.GetRect(_hwnd) is { } r)
+                _dragBase = (r.Left, r.Top);
+        };
+        _view.DragDelta += (dx, dy) =>
+        {
+            if (_hwnd == 0 || WindowInterop.GetRect(_hwnd) is not { } r)
+                return;
+            var a = Screens.ForWindow(TargetWindow?.Invoke() ?? 0);
+            WindowInterop.Move(_hwnd, (int)Math.Clamp(_dragBase.X + dx, a.Left, Math.Max(a.Left, a.Right - r.Width)),
+                                      (int)Math.Clamp(_dragBase.Y + dy, a.Top, Math.Max(a.Top, a.Bottom - r.Height)));
+        };
+        _view.DragFinished += () =>
+        {
+            if (_hwnd == 0 || WindowInterop.GetRect(_hwnd) is not { } r)
+                return;
+            var a = Screens.ForWindow(TargetWindow?.Invoke() ?? 0);
+            var (dx, dy) = DefaultPlace(a, r.Width, r.Height);
+            var offset = new Point(Math.Round((r.Left - dx) / a.Scale), Math.Round((r.Top - dy) / a.Scale));
+            if (_draggingResting)
+                RestingOffset = offset;
+            else
+                WorkingOffset = offset;
+            AiMouseDictation.Core.AppLog.Info($"pill dragged: {(_draggingResting ? "resting" : "working")} offset {offset.X:0}, {offset.Y:0} DIPs (window {r.Left},{r.Top})");
+            OffsetChanged?.Invoke(_draggingResting, offset);
+        };
         _timer.Tick += (_, _) => Tick();
         SourceInitialized += OnSourceInitialized;
         Theme.Changed += () => _view.InvalidateVisual();
@@ -35,6 +64,14 @@ public partial class PillWindow : Window
 
     /// <summary>Top centre (Windows default) or bottom centre (Jot) for the resting indicator.</summary>
     public bool IdleAtTop { get; set; } = true;
+
+    /// <summary>Where the user dragged the resting indicator / the working pill, in DIPs from the default place.</summary>
+    public Point RestingOffset { get; set; }
+    public Point WorkingOffset { get; set; }
+    /// <summary>A drag ended: the offset to remember (first argument: it was the resting indicator).</summary>
+    public event Action<bool, Point>? OffsetChanged;
+    private (double X, double Y) _dragBase;
+    private bool _draggingResting;
 
     private void OnSourceInitialized(object? sender, EventArgs e)
     {
@@ -108,17 +145,33 @@ public partial class PillWindow : Window
         UpdatePosition(area);
     }
 
+    /// <summary>Places the pill again after the offsets changed (e.g. «Вернуть на место»).</summary>
+    public void Reposition() => UpdatePosition();
+
     private void UpdatePosition(ScreenArea? area = null)
     {
         if (_hwnd == 0 || !IsVisible)
             return;
         area ??= Screens.ForWindow(TargetWindow?.Invoke() ?? 0);
         var a = area.Value;
-        if (WindowInterop.GetRect(_hwnd) is not { } rect)
-            return;
-        var x = a.Left + (a.Width - rect.Width) / 2;
+        if (_view.IsDragging || WindowInterop.GetRect(_hwnd) is not { } rect)
+            return;                                  // under the pointer, not at a computed place
+        var (x, y) = Place(a, rect.Width, rect.Height, _view.Model.State.Kind == PillKind.IdleDot ? RestingOffset : WorkingOffset);
+        WindowInterop.Move(_hwnd, (int)x, (int)y);
+    }
+
+    /// <summary>Bottom centre, 24 px above the work area; the resting indicator at the top instead (24 px below).</summary>
+    private (double X, double Y) DefaultPlace(ScreenArea a, double width, double height)
+    {
         var resting = _view.Model.State.Kind == PillKind.IdleDot && IdleAtTop;
-        var y = resting ? a.Top + (int)(24 * a.Scale) : a.Bottom - (int)(24 * a.Scale) - rect.Height;
-        WindowInterop.Move(_hwnd, x, y);
+        return (a.Left + (a.Width - width) / 2, resting ? a.Top + 24 * a.Scale : a.Bottom - 24 * a.Scale - height);
+    }
+
+    /// <summary>The default place plus the user's offset, kept inside the work area.</summary>
+    private (double X, double Y) Place(ScreenArea a, double width, double height, Point offset)
+    {
+        var (dx, dy) = DefaultPlace(a, width, height);
+        return (Math.Clamp(dx + offset.X * a.Scale, a.Left, Math.Max(a.Left, a.Right - width)),
+                Math.Clamp(dy + offset.Y * a.Scale, a.Top, Math.Max(a.Top, a.Bottom - height)));
     }
 }
