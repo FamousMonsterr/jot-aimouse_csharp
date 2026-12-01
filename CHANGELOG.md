@@ -1,5 +1,9 @@
 # Changelog
 
+## win-v0.1.6 — 2026-12-01
+
+* **Fixed: the single-instance guard was inverted.** Since the first build, starting the program while it was already running let the second copy start as well: a second tray icon, both copies reacting to the mouse buttons (texts inserted twice). The check now really refuses a second copy — it opens the window of the running one instead (0.1.5 behaviour) — and takes over when a crashed copy left the lock behind. Covered by a unit check.
+
 ## win-v0.1.5 — 2026-12-01
 
 * **Fixed: the app crashed (heap corruption, `0xc0000374`) when a dictation was inserted or a phrase was chosen from the quick menu.** Reports from the mouse were read with an overlapped `ReadFile` into a buffer that was pinned only for the duration of the call: while a report was awaited, the garbage collector could move the buffer, and the driver then wrote the report into whatever object occupied the old address. That moment is exactly the end of a dictation (acknowledgements arrive while the text is being inserted and memory is being allocated). The buffers are now pinned for the lifetime of the connection and the `OVERLAPPED` structures live outside the managed heap; a cancelled read is waited for before its buffer is reused. A check reproduces the old behaviour on a pipe and guards the new one in every build.

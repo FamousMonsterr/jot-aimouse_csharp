@@ -15,6 +15,7 @@ using AiMouseDictation.Core.Hid;
 using AiMouseDictation.Core.History;
 using AiMouseDictation.Core.Input;
 using AiMouseDictation.Core.Mouse;
+using AiMouseDictation.Core.Platform;
 using AiMouseDictation.Core.Sessions;
 using AiMouseDictation.Core.Storage;
 
@@ -58,6 +59,7 @@ public static class Program
             default:
                 await UnitAsync();
                 Check(IoPin(demo: false), "overlapped read: the report arrives in the buffer after the GC moved memory");
+                Check(SingleInstanceCheck(), "single instance: a second copy is refused while the first holds the mutex");
                 Console.WriteLine($"unit checks: {_passed} passed, {_failed} failed");
                 return _failed == 0 ? 0 : 1;
         }
@@ -788,6 +790,32 @@ public static class Program
     /// no mouse: a read is left pending, the GC is forced to move memory, the freed space is refilled, then the
     /// other end answers. The answer must come back inside the read buffer. With <paramref name="demo"/> the
     /// first round reads the way the mouse used to be read (a plain managed buffer) to show where the answer goes.</summary>
+    /// <summary>Owns the mutex on this thread, asks from another thread (as a second process would), then lets go.</summary>
+    private static bool SingleInstanceCheck()
+    {
+        var name = @"Local\AiMouseDictation.Checks." + Guid.NewGuid().ToString("N");
+        if (!SingleInstance.TryAcquire(name))
+            return false;
+        bool second;
+        var t = new Thread(() => second = SingleInstance.TryAcquire(name));
+        second = true;
+        t.Start();
+        t.Join(3000);
+        var refused = second == false;
+        SingleInstance.Release();
+        var taken = false;
+        var t2 = new Thread(() =>
+        {
+            taken = SingleInstance.TryAcquire(name);
+            if (taken)
+                SingleInstance.Release();           // the mutex belongs to the thread that took it
+        });
+        t2.Start();
+        t2.Join(3000);
+        Console.WriteLine($"     second copy while running: {(refused ? "refused" : "ACCEPTED")}; after the first exits: {(taken ? "starts" : "refused")}");
+        return refused && taken;
+    }
+
     private static bool IoPin(bool demo)
     {
         var name = "aimouse-io-pin-" + Guid.NewGuid().ToString("N");
