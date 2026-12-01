@@ -1,0 +1,167 @@
+using AiMouseDictation.Core.Mouse;
+using System.Text.Json;
+
+namespace AiMouseDictation.Core.Storage;
+
+public enum TranscriptionProvider { MicLink, Deepgram, Gemini }
+public enum AudioSource { MouseMic, SystemMic }
+public enum InsertionMode { Paste, Type }
+public enum HotkeyKey { RightCtrl, RightAlt, CapsLock, ScrollLock, F8, F9, Pause }
+
+/// <summary>What a mouse button gesture does (ported from Jot's action enum).</summary>
+public enum MouseAction
+{
+    [System.ComponentModel.Description("Ничего")] Disabled,
+    [System.ComponentModel.Description("Диктовка (удерживать)")] DictateHold,
+    [System.ComponentModel.Description("Диктовка без рук (пуск/стоп)")] ToggleHandsFree,
+    [System.ComponentModel.Description("Диктовка — русский")] DictateRussian,
+    [System.ComponentModel.Description("Диктовка — английский")] DictateEnglish,
+    [System.ComponentModel.Description("Нажать Enter")] PressEnter,
+    [System.ComponentModel.Description("Вставить последнюю фразу")] PasteLast,
+    [System.ComponentModel.Description("Копировать выделение (Ctrl+C)")] CopySelection,
+    [System.ComponentModel.Description("Отменить диктовку")] Cancel,
+}
+
+public static class MouseActionExtensions
+{
+    public static bool IsDictation(this MouseAction a) =>
+        a is MouseAction.DictateHold or MouseAction.ToggleHandsFree or MouseAction.DictateRussian or MouseAction.DictateEnglish;
+
+    public static string Description(this MouseAction a) =>
+        System.ComponentModel.TypeDescriptor.GetConverter(typeof(MouseAction)).ConvertToString(a) ?? a.ToString();
+}
+
+/// <summary>Button → action matrix. The M108L has two special buttons; the rest are kept for mice that have them.</summary>
+public sealed class ButtonBindings
+{
+    public MouseAction PrimaryClick { get; set; } = MouseAction.ToggleHandsFree;
+    public MouseAction PrimaryDoubleClick { get; set; } = MouseAction.PressEnter;
+    public MouseAction PrimaryHold { get; set; } = MouseAction.DictateHold;
+    public MouseAction SecondaryClick { get; set; } = MouseAction.Disabled;
+    public MouseAction SecondaryDoubleClick { get; set; } = MouseAction.Disabled;
+    public MouseAction SecondaryHold { get; set; } = MouseAction.Disabled;
+    public MouseAction Ai { get; set; } = MouseAction.PressEnter;
+    public MouseAction Side1 { get; set; } = MouseAction.PasteLast;
+    public MouseAction Side2 { get; set; } = MouseAction.PasteLast;
+
+    public MouseAction Resolve(MouseKey key, MouseGesture gesture) => (key, gesture) switch
+    {
+        (MouseKey.Cancel, _) => MouseAction.Cancel,
+        (MouseKey.Primary, MouseGesture.Click) => PrimaryClick,
+        (MouseKey.Primary, MouseGesture.DoubleClick) => PrimaryDoubleClick,
+        (MouseKey.Primary, _) => PrimaryHold,
+        (MouseKey.Secondary, MouseGesture.Click) => SecondaryClick,
+        (MouseKey.Secondary, MouseGesture.DoubleClick) => SecondaryDoubleClick,
+        (MouseKey.Secondary, _) => SecondaryHold,
+        // As in Jot: double clicks on the AI / side buttons are hard-wired.
+        (MouseKey.Ai, MouseGesture.DoubleClick) => MouseAction.PasteLast,
+        (MouseKey.Ai, MouseGesture.Click) => Ai,
+        (MouseKey.Ai, MouseGesture.HoldDown) => Ai.IsDictation() ? Ai : MouseAction.DictateRussian,
+        (MouseKey.Ai, MouseGesture.HoldUp) => MouseAction.DictateRussian,
+        (MouseKey.Side1 or MouseKey.Side2, MouseGesture.DoubleClick) => MouseAction.PressEnter,
+        (MouseKey.Side1, MouseGesture.Click) => Side1,
+        (MouseKey.Side2, MouseGesture.Click) => Side2,
+        (MouseKey.Side1 or MouseKey.Side2, MouseGesture.HoldDown) => (key == MouseKey.Side1 ? Side1 : Side2).IsDictation() ? (key == MouseKey.Side1 ? Side1 : Side2) : MouseAction.Disabled,
+        (MouseKey.Side1 or MouseKey.Side2, MouseGesture.HoldUp) => (key == MouseKey.Side1 ? Side1 : Side2).IsDictation() ? (key == MouseKey.Side1 ? Side1 : Side2) : MouseAction.Disabled,
+        _ => MouseAction.Disabled,
+    };
+}
+
+public sealed class AppSettings
+{
+    public TranscriptionProvider Provider { get; set; } = TranscriptionProvider.MicLink;
+    /// <summary>MicLink cloud language for model 61 (RU_RU or EN_US). The cloud cannot detect it.</summary>
+    public string MicLinkLanguage { get; set; } = "RU_RU";
+
+    // Deepgram
+    public string DeepgramEndpoint { get; set; } = "";
+    public string DeepgramModel { get; set; } = "nova-3";
+    public string DeepgramLanguage { get; set; } = "multi";
+    public bool DeepgramSmartFormat { get; set; } = true;
+    public bool DeepgramRemoveFillers { get; set; } = true;
+    public bool DeepgramParagraphs { get; set; } = false;
+    public bool DeepgramDictationCommands { get; set; } = false;
+    public bool DeepgramLiveStreaming { get; set; } = true;
+
+    // Gemini
+    public string GeminiEndpoint { get; set; } = "";
+    public string GeminiTranscribeModel { get; set; } = "";
+    public string GeminiCleanupModel { get; set; } = "";
+    public bool SmartTranscription { get; set; } = true;
+    public bool SmartCleanupPass { get; set; } = false;
+    public bool ExperimentalNoiseHandling { get; set; } = false;
+    public bool LiveTranscription { get; set; } = false;
+    public bool LegacyTranscribeEndpoint { get; set; } = false;
+
+    // Mouse
+    public bool AiMouseEnabled { get; set; } = true;
+    public bool AiMouseLedSync { get; set; } = true;
+    public AudioSource AudioSource { get; set; } = AudioSource.MouseMic;
+    public string? SystemMicrophoneId { get; set; }
+    public ButtonBindings Buttons { get; set; } = new();
+    /// <summary>Window in which a second click of the same button counts as a double click.</summary>
+    public int DoubleClickMs { get; set; } = 500;
+    /// <summary>Test mode for the Button Checker: buttons are reported but do nothing.</summary>
+    public bool ButtonTestMode { get; set; }
+
+    // Keyboard hotkey
+    public bool KeyboardHotkeyEnabled { get; set; } = false;
+    public HotkeyKey HotkeyKey { get; set; } = HotkeyKey.RightCtrl;
+    public bool DoubleTapLock { get; set; } = false;
+
+    // General
+    public bool SoundsEnabled { get; set; } = true;
+    public bool ShowIdleIndicator { get; set; } = true;
+    public InsertionMode Insertion { get; set; } = InsertionMode.Paste;
+    /// <summary>Keep audio recordings: -1 never, 0 forever, otherwise days.</summary>
+    public int AudioRetentionDays { get; set; } = 7;
+    public bool HistoryEnabled { get; set; } = true;
+    public bool LaunchAtStartup { get; set; }
+    public bool HasCompletedOnboarding { get; set; }
+
+    // Live streaming health (as in Jot's LiveStats)
+    public int LiveConsecutiveFailures { get; set; }
+    public int CleanupGateTrips { get; set; }
+    /// <summary>Unix seconds of recent rejected cleanups (24 h window).</summary>
+    public List<long>? CleanupGateTripTimes { get; set; }
+}
+
+public sealed class SettingsStore
+{
+    private readonly object _gate = new();
+    private readonly string _path;
+
+    public SettingsStore(string path)
+    {
+        _path = path;
+        Value = JsonFile.Load<AppSettings>(path) ?? new AppSettings();
+        Value.Buttons ??= new ButtonBindings();
+    }
+
+    public AppSettings Value { get; private set; }
+    public event Action<string>? Changed;
+
+    /// <summary>Applies a change under the lock, saves and notifies. <paramref name="name"/> names the property for listeners.</summary>
+    public void Update(Action<AppSettings> change, bool save = true, string name = "")
+    {
+        lock (_gate)
+        {
+            change(Value);
+            if (save)
+                JsonFile.Save(_path, Value);
+        }
+        Changed?.Invoke(name);
+    }
+
+    public void Save()
+    {
+        lock (_gate)
+            JsonFile.Save(_path, Value);
+    }
+
+    public T Read<T>(Func<AppSettings, T> getter)
+    {
+        lock (_gate)
+            return getter(Value);
+    }
+}

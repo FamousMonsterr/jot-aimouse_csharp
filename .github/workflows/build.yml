@@ -1,31 +1,51 @@
-name: Build macOS App
+# Build the single-file Windows exe on every push and attach it to tagged releases.
+name: build
 
 on:
   push:
     branches: [main]
+    tags: ["win-v*"]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
-  build-and-test:
-    runs-on: macos-15
+  build:
+    runs-on: windows-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Run JotCore tests
-        run: swift test --package-path JotCore
+      - name: Install .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
 
-      - name: Build Jot AI Mouse.app
-        run: ./scripts/build-spm.sh
+      - name: Unit checks
+        run: dotnet run --project checks/AiMouseDictation.Checks -c Release -- unit
 
-      - name: Archive artifact
-        run: |
-          cd build
-          zip -r "Jot-AI-Mouse-macOS.zip" "Jot AI Mouse.app"
+      - name: Publish single-file exe
+        shell: pwsh
+        run: ./tools/build.ps1 -Configuration Release
 
-      - name: Upload macOS app bundle
+      - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Jot-AI-Mouse-macOS
-          path: build/Jot-AI-Mouse-macOS.zip
+          name: AiMouseDictation-windows-x64
+          path: AiMouseDictation.exe
+          if-no-files-found: error
+
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/win-v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        shell: pwsh
+        run: |
+          $exe = Get-Item AiMouseDictation.exe
+          $notes = "Один файл, Windows 10/11 x64, установка не нужна ($([math]::Round($exe.Length / 1MB)) МБ).`n`n" +
+                   "1. Скачайте AiMouseDictation.exe и запустите.`n2. Воткните USB-приёмник мыши AiMouse.`n3. Пройдите мастер настройки.`n`n" +
+                   "Зажмите голосовую кнопку и говорите — текст вставится в активное окно. Щёлкните кнопку — режим «без рук»."
+          if (gh release view $TAG 2>$null) { gh release upload $TAG AiMouseDictation.exe --clobber } else { gh release create $TAG AiMouseDictation.exe --title $TAG --notes $notes }

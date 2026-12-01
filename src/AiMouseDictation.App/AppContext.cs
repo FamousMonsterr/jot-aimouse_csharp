@@ -1,0 +1,70 @@
+using AiMouseDictation.App.Pill;
+using AiMouseDictation.App.Sound;
+using AiMouseDictation.App.Tray;
+using AiMouseDictation.Core.Engines;
+using AiMouseDictation.Core.Input;
+using AiMouseDictation.Core.History;
+using AiMouseDictation.Core.Mouse;
+using AiMouseDictation.Core.Sessions;
+using AiMouseDictation.Core.Storage;
+using System.Windows;
+
+namespace AiMouseDictation.App;
+
+/// <summary>Everything the windows need, in one place.</summary>
+public sealed class AppContext(
+    AiMouseDictation.Core.Storage.AppPaths paths,
+    AiMouseDictation.Core.Storage.SettingsStore settings,
+    AiMouseDictation.Core.History.HistoryStore history,
+    AiMouseDictation.Core.Mouse.MouseHub mouse,
+    AiMouseDictation.Core.Mouse.MouseActionRouter router,
+    AiMouseDictation.Core.Sessions.DictationCoordinator coordinator,
+    AiMouseDictation.Core.Input.IInsertionCoordinator insertion,
+    AiMouseDictation.Core.Input.IForegroundTracker foreground,
+    AiMouseDictation.App.Pill.PillController pill,
+    AiMouseDictation.App.Tray.TrayIconService tray,
+    AiMouseDictation.App.Sound.EarconPlayer sounds,
+    AiMouseDictation.Core.Engines.EngineFactory engines,
+    AiMouseDictation.Core.Dictionary.DictionaryStore dictionary,
+    AiMouseDictation.Core.History.RetryQueue retry)
+{
+    public AppPaths Paths { get; } = paths;
+    public SettingsStore Settings { get; } = settings;
+    public HistoryStore History { get; } = history;
+    public MouseHub Mouse { get; } = mouse;
+    public MouseActionRouter Router { get; } = router;
+    public DictationCoordinator Coordinator { get; } = coordinator;
+    public IInsertionCoordinator Insertion { get; } = insertion;
+    public IForegroundTracker Foreground { get; } = foreground;
+    public PillController Pill { get; } = pill;
+    public TrayIconService Tray { get; } = tray;
+    public EarconPlayer Sounds { get; } = sounds;
+    public EngineFactory Engines { get; } = engines;
+    public AiMouseDictation.Core.Dictionary.DictionaryStore Dictionary { get; } = dictionary;
+    public AiMouseDictation.Core.History.RetryQueue Retry { get; } = retry;
+
+    public Action<string>? OpenPageRequested { get; set; }
+    public Action? OnboardingRequested { get; set; }
+
+    /// <summary>Opens the main window on a page: history, dictionary, mouse, dictation, general, privacy, keys, about.</summary>
+    public void OpenPage(string page) => OpenPageRequested?.Invoke(page);
+
+    public void ShowOnboarding() => OnboardingRequested?.Invoke();
+
+    public string StatusLine
+    {
+        get
+        {
+            var coordinator = Coordinator;
+            var mouse = Mouse;
+            if (coordinator.State.Kind == DictationStateKind.Recording && coordinator.State.Locked)
+                return "Идёт диктовка без рук — щёлкните кнопку ещё раз, чтобы вставить текст";
+            if (!mouse.IsConnected)
+                return "Готово — подключите мышь (USB-приёмник), чтобы диктовать";
+            var click = settings.Read(s => s.Buttons.PrimaryClick);
+            var hold = click == MouseAction.ToggleHandsFree ? "щёлкните" : "удерживайте";
+            var battery = mouse.BatteryGuess is { } b && b is > 0 and <= 100 ? $" ({b}%)" : "";
+            return $"Готово — {hold} голосовую кнопку{battery}";
+        }
+    }
+}

@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/checks/">
+    <Project Path="checks/AiMouseDictation.Checks/AiMouseDictation.Checks.csproj" />
+  </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/AiMouseDictation.App/AiMouseDictation.App.csproj" />
+    <Project Path="src/AiMouseDictation.Core/AiMouseDictation.Core.csproj" />
+  </Folder>
+</Solution>

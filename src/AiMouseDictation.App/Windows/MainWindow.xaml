@@ -1,0 +1,17 @@
+<Window x:Class="AiMouseDictation.App.Windows.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Диктовка AiMouse" Width="940" Height="660" MinWidth="780" MinHeight="540"
+        WindowStartupLocation="CenterScreen" ShowInTaskbar="True"
+        Background="{DynamicResource Brush.WindowBackground}">
+    <Grid>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="220" />
+            <ColumnDefinition />
+        </Grid.ColumnDefinitions>
+        <ListBox x:Name="Nav" Grid.Column="0" BorderThickness="0,0,1,0" Padding="8,12,8,12"
+                 Background="{DynamicResource Brush.SurfaceContainer}" FontSize="14"
+                 SelectedValuePath="Tag" />
+        <ContentControl x:Name="PageHost" Grid.Column="1" Focusable="False" />
+    </Grid>
+</Window>

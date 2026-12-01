@@ -1,0 +1,727 @@
+using System.Runtime.InteropServices;
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
+using System.Text;
+using AiMouseDictation.Core;
+using AiMouseDictation.Core.Audio;
+using AiMouseDictation.Core.Dictionary;
+using AiMouseDictation.Core.Engines;
+using AiMouseDictation.Core.Engines.MicLink;
+using AiMouseDictation.Core.Formatting;
+using AiMouseDictation.Core.History;
+using AiMouseDictation.Core.Input;
+using AiMouseDictation.Core.Mouse;
+using AiMouseDictation.Core.Sessions;
+using AiMouseDictation.Core.Storage;
+
+namespace AiMouseDictation.Checks;
+
+/// <summary>Console checks for the Core library: unit checks, a WAV replay through the real cloud,
+/// and a hands-free probe on the real mouse. Usage: Checks [unit|wav <file> [--coordinator]|handsfree <sec>|dongle]</summary>
+public static class Program
+{
+    private static int _failed, _passed;
+
+    public static async Task<int> Main(string[] args)
+    {
+        Console.OutputEncoding = Encoding.UTF8;
+        var mode = args.Length > 0 ? args[0] : "unit";
+        switch (mode)
+        {
+            case "wav":
+                return await ReplayWavAsync(args.Length > 1 ? args[1] : "", coordinator: args.Contains("--coordinator"));
+            case "handsfree":
+                return await HandsFreeAsync(args.Length > 1 ? int.Parse(args[1]) : 4);
+            case "dongle":
+                return Dongle();
+            case "mic":
+                return await MicrophoneAsync(args.Length > 1 ? int.Parse(args[1]) : 2);
+            case "insert":
+                return await InsertAsync(args.Length > 1 ? args[1] : "Проверка посимвольного ввода 42");
+            default:
+                await UnitAsync();
+                Console.WriteLine($"unit checks: {_passed} passed, {_failed} failed");
+                return _failed == 0 ? 0 : 1;
+        }
+    }
+
+    private static void Check(bool ok, string name)
+    {
+        if (ok) _passed++; else _failed++;
+        Console.WriteLine($"{(ok ? "ok  " : "FAIL")} {name}");
+    }
+
+    // ---------------------------------------------------------------- unit
+
+    private static async Task UnitAsync()
+    {
+        var fin = "Сегодня я встал рано, потому что у меня было много дел. Сначала я сделал зарядку и позавтракал, Потом проверил и ответил на несколько писем. После обеда. Я поехал в магазин за продуктами и купил хлеб, молоко, овощи, вечером, мы с друзьями гуляли в парке разговаривали о работе и планах на выходные. Когда я вернулся домой. Я поужинал прочитал книгу. И лёг спать довольно поздно утром следующего дня мне.";
+        var last = "Рано вставать. Я решил, что в выходные обязательно высплюсь, как следует.";
+        string A(params string[] parts) => TranscriptAssembly.Assemble(parts);
+        Check(A(fin, last) == fin + " " + last, "assembly: pause split FIN + LAST");
+        Check(A(last) == last, "assembly: only LAST");
+        Check(A("") == "", "assembly: nothing");
+        Check(A("проверка распознавание русский", "проверка распознавание русской речи через микрофон мыши") == "проверка распознавание русской речи через микрофон мыши", "assembly: draft then final");
+        Check(A(fin, fin) == fin, "assembly: LAST repeats FIN");
+        Check(A("Сегодня я встал рано", fin + " " + last) == fin + " " + last, "assembly: LAST is the whole text");
+        Check(A("Первый кусок речи.", "Второй кусок.", "Хвост фразы") == "Первый кусок речи. Второй кусок. Хвост фразы", "assembly: three parts");
+        Check(A("Первый кусок речи.", "Второй куск", "Второй кусок речи целиком.") == "Первый кусок речи. Второй кусок речи целиком.", "assembly: draft of part 2");
+        Check(A("Да.", "Даже не знаю, что сказать") == "Да. Даже не знаю, что сказать", "assembly: short remark stays");
+        Check(A("Да.", "Да, я согласен с этим") == "Да, я согласен с этим", "assembly: short remark continued");
+        Check(A("Привет мир", "Привет, мир!") == "Привет, мир!", "assembly: punctuation/case draft");
+
+        // state machine
+        DictationState? R(DictationState s, SessionEvent e) => DictationStateMachine.Reduce(s, e);
+        Check(R(DictationState.Idle, SessionEvent.HotkeyBegin) == DictationState.Warming, "state: idle + begin -> warming");
+        Check(R(DictationState.Warming, SessionEvent.EngineStarted) == DictationState.Recording(false), "state: warming + started -> recording");
+        Check(R(DictationState.Recording(false), SessionEvent.LockIn) == DictationState.Recording(true), "state: lock in");
+        Check(R(DictationState.Recording(true), SessionEvent.LockIn) is null, "state: lock twice ignored");
+        Check(R(DictationState.Recording(false), SessionEvent.Finalize) == DictationState.Finalizing, "state: finalize");
+        Check(R(DictationState.Warming, SessionEvent.Finalize) == DictationState.Finalizing, "state: finalize during warming");
+        Check(R(DictationState.Finalizing, SessionEvent.SilenceOnly) == DictationState.DoneWith(Outcome.Silent), "state: silence");
+        Check(R(DictationState.Finalizing, SessionEvent.AudioFinalized) == DictationState.Transcribing, "state: audio finalized");
+        Check(R(DictationState.Transcribing, SessionEvent.TranscriptReady) == DictationState.Inserting, "state: transcript ready");
+        Check(R(DictationState.Inserting, SessionEvent.Inserted) == DictationState.DoneWith(Outcome.Inserted), "state: inserted");
+        Check(R(DictationState.Inserting, SessionEvent.Cancel) is null, "state: cancel ignored while inserting");
+        Check(R(DictationState.Warming, SessionEvent.Cancel) == DictationState.Cancelled, "state: cancel warming");
+        Check(DictationState.Idle is { IsActive: false, IsTerminal: false, IsInFlight: false }, "state: idle flags");
+        Check(DictationState.Finalizing is { IsActive: true, IsInFlight: true }, "state: finalizing flags");
+
+        // protocol
+        Check(MouseProtocol.TryClassify(0x37, DateTimeOffset.Now, out var b) && b is { Key: MouseKey.Primary, Gesture: MouseGesture.HoldDown }, "protocol: 0x37 voice hold down");
+        Check(MouseProtocol.TryClassify(0x33, DateTimeOffset.Now, out b) && b is { Key: MouseKey.Primary, Gesture: MouseGesture.Click }, "protocol: 0x33 voice click");
+        Check(MouseProtocol.TryClassify(0x31, DateTimeOffset.Now, out b) && b is { Key: MouseKey.Secondary, Gesture: MouseGesture.HoldDown }, "protocol: 0x31 search hold down");
+        Check(MouseProtocol.TryClassify(0x35, DateTimeOffset.Now, out b) && b is { Key: MouseKey.Secondary, Gesture: MouseGesture.Click }, "protocol: 0x35 search click");
+        Check(!MouseProtocol.TryClassify(0x69, DateTimeOffset.Now, out _), "protocol: status frame is not a button");
+        var cmd = MouseProtocol.BuildCommand(MouseProtocol.CmdOpenMic, 33);
+        Check(cmd.Length == 33 && cmd[0] == 0xA6 && cmd[1] == 0x03 && cmd[2] == 0x4D && cmd[3] == 0x62 && cmd[4] == 0x4C && cmd[5..].All(x => x == 0), "protocol: command frame");
+        Span<byte> status = stackalloc byte[64];
+        status[0] = 0xA6; status[1] = 0x08; status[2] = 0x4D; status[3] = 0x69; status[4] = 0; status[5] = 0x57; status[6] = 0x04; status[7] = 0; status[8] = 0x04; status[9] = 0x4C;
+        Check(MouseProtocol.TryGetStatus(status, out var b5, out _, out _) && b5 == 0x57, "protocol: status frame parsed");
+        Check(MouseProtocol.TransportFor(0x70AC) == MouseTransport.Dongle && MouseProtocol.TransportFor(0x71AC) == MouseTransport.Bluetooth, "protocol: transports");
+        var audio = new byte[64];
+        audio[0] = 0xA5; audio[1] = 0x3E; audio[2] = 0x41; audio[3] = 0x80; audio[4] = 0x25; audio[5] = 0xFF; audio[6] = 0x00;
+        Check(MouseProtocol.ClassifyFrame(audio) == MouseProtocol.FrameKind.Audio, "frames: 0xA5 audio report is forwarded as audio (regression: it was dropped)");
+        Check(MouseProtocol.ClassifyFrame(status) == MouseProtocol.FrameKind.Status, "frames: status frame");
+        var ack = new byte[64]; ack[0] = 0xA6; ack[1] = 0x03; ack[2] = 0x4D; ack[3] = 0x62; ack[4] = 0x4C;
+        Check(MouseProtocol.ClassifyFrame(ack) == MouseProtocol.FrameKind.Ack, "frames: command echo is an ack");
+        var hold = new byte[64]; hold[0] = 0xA6; hold[1] = 0x03; hold[2] = 0x4D; hold[3] = 0x37; hold[4] = 0x4C;
+        Check(MouseProtocol.ClassifyFrame(hold) == MouseProtocol.FrameKind.Button, "frames: 0x37 is a button event");
+        var battery = new byte[64]; battery[0] = 0xA6; battery[1] = 0x03; battery[2] = 0x4D; battery[3] = 0x6A; battery[4] = 0x4C;
+        Check(MouseProtocol.ClassifyFrame(battery) == MouseProtocol.FrameKind.IgnoredControl, "frames: battery/DPI ack is ignored");
+        Check(MouseProtocol.ClassifyFrame(new byte[64]) == MouseProtocol.FrameKind.Noise, "frames: empty report is noise");
+
+        // ADPCM round trip
+        var samples = new short[114];
+        for (var i = 0; i < samples.Length; i++)
+            samples[i] = (short)(8000 * Math.Sin(2 * Math.PI * 440 * i / 16000.0));
+        var encoded = EncodeFrame(samples);
+        var frame = new byte[64];
+        frame[0] = 0xA5; frame[1] = 0x3E; frame[2] = 0x41; frame[3] = 0x80; frame[4] = 0;
+        encoded.AsSpan().CopyTo(frame.AsSpan(7));
+        var decoded = new short[114];
+        var n = AdpcmDecoder.DecodeAudioFrame(frame, decoded);
+        double num = 0, da = 0, db = 0;
+        for (var i = 0; i < n; i++) { num += (double)decoded[i] * samples[i]; da += (double)decoded[i] * decoded[i]; db += (double)samples[i] * samples[i]; }
+        Check(n == 114 && num / Math.Sqrt(da * db) > 0.95, $"adpcm: encode/decode correlation {num / Math.Sqrt(da * db):0.000}");
+
+        // audio math
+        Check(Math.Abs(AudioMath.LevelFromRms(1.0 / 11) - 1.0) < 1e-6, "audio: curve saturates at rms 1/11");
+        var l = AudioMath.LevelFromRms(0.00117);
+        Check(l is > 0.05f and < 0.07f, $"audio: level 0.06 near -58 dBFS ({l:0.000})");
+        Check(AudioMath.Decimate2(new short[] { 10, 20, 30, 40 }).SequenceEqual(new short[] { 15, 35 }), "audio: decimate");
+        var noise = new NoiseFloorEstimator();
+        for (var i = 0; i < 20; i++) noise.Ingest(0.05f);
+        noise.Ingest(0.9f);
+        Check(noise.FloorDb is not null && noise.MeasuredSNR > 20, $"noise: floor after 8 samples (SNR {noise.MeasuredSNR:0.0})");
+
+        // streaming resampler: 44.1 kHz sine fed in 441-sample chunks must come out continuous at 16 kHz
+        {
+            var resampler = new LinearResampler();
+            var chunk = new float[441];
+            var output = new List<short>();
+            for (var part = 0; part < 100; part++)
+            {
+                for (var i = 0; i < chunk.Length; i++)
+                {
+                    var t = part * 441 + i;
+                    chunk[i] = (float)Math.Sin(2 * Math.PI * 440 * t / 44100.0);
+                }
+                output.AddRange(resampler.Resample(chunk, 44100, 16000));
+            }
+            var expected = 441 * 100 * 16000 / 44100;          // 1 s of audio
+            var inTolerance = output.Count >= expected - 4 && output.Count <= expected + 4;
+            double best = double.MaxValue;
+            for (var shift = -3; shift <= 3; shift++)
+            {
+                double error = 0;
+                for (var i = 4; i < output.Count - 4; i++)
+                {
+                    var ideal = Math.Sin(2 * Math.PI * 440 * (i + shift) / 16000.0) * 32767;
+                    error += Math.Abs(output[i] - ideal);
+                }
+                best = Math.Min(best, error / Math.Max(1, output.Count - 8));
+            }
+            Check(inTolerance && best < 1500, $"resampler: {output.Count} samples (expected {expected}), best mean error {best:0.0}");
+        }
+
+        // settings round trip
+        var dir = Path.Combine(Path.GetTempPath(), "aimouse-checks-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(dir);
+        var paths = new AppPaths(dir);
+        var store = new SettingsStore(paths.SettingsFile);
+        store.Update(s => { s.MicLinkLanguage = "EN_US"; s.Buttons.SecondaryClick = MouseAction.PasteLast; s.DoubleClickMs = 333; });
+        var store2 = new SettingsStore(paths.SettingsFile);
+        Check(store2.Value.MicLinkLanguage == "EN_US" && store2.Value.Buttons.SecondaryClick == MouseAction.PasteLast && store2.Value.DoubleClickMs == 333 && store2.Value.Buttons.PrimaryClick == MouseAction.ToggleHandsFree, "settings: round trip + defaults");
+        Check(new ButtonBindings().Resolve(MouseKey.Primary, MouseGesture.Click) == MouseAction.ToggleHandsFree && new ButtonBindings().Resolve(MouseKey.Secondary, MouseGesture.Click) == MouseAction.Disabled, "bindings: defaults (search button does nothing)");
+
+        // history
+        var history = new HistoryStore(paths);
+        var meta = new SessionMeta { StartedAt = DateTimeOffset.Now, Status = SessionStatus.Inserted, RawTranscript = "проверка истории", CleanedTranscript = "проверка истории" };
+        history.Upsert(meta);
+        var meta2 = new SessionMeta { StartedAt = DateTimeOffset.Now.AddSeconds(-1), Status = SessionStatus.Silent, AudioDurationSeconds = 1 };
+        history.Upsert(meta2);
+        var reloaded = new HistoryStore(paths);
+        var rows = reloaded.Query();
+        Check(rows.Count == 1 && rows[0].RawTranscript == "проверка истории", "history: persisted, silent rows hidden");
+        Check(reloaded.Query("истории").Count == 1 && reloaded.Query("нет").Count == 0, "history: search");
+        Check(reloaded.Stats() is { TotalWords: 2, Dictations: 1 }, "history: stats");
+        reloaded.Discard(meta.Id);
+        Check(reloaded.Query().Count == 0 && !Directory.Exists(Path.Combine(paths.Recordings, Path.GetFileName(meta.Folder) ?? "")), "history: discard removes folder");
+        try { Directory.Delete(dir, true); } catch { }
+
+        // router: double click detection and duplicate delivery
+        var performed = new List<(MouseKey, MouseAction, MouseGesture)>();
+        var bindings = new ButtonBindings();
+        var router = new MouseActionRouter(bindings.Resolve, (k, a, g) => { lock (performed) performed.Add((k, a, g)); }) { DoubleClickMs = 300 };
+        var now = DateTimeOffset.Now;
+        router.OnButton(new ButtonEvent(MouseKey.Primary, MouseGesture.Click, 0x33, now));
+        router.OnButton(new ButtonEvent(MouseKey.Primary, MouseGesture.Click, 0x33, now + TimeSpan.FromMilliseconds(20)));   // HID double delivery
+        Thread.Sleep(450);
+        lock (performed) Check(performed.Count == 1 && performed[0] == (MouseKey.Primary, MouseAction.ToggleHandsFree, MouseGesture.Click), "router: duplicate click within 80 ms dropped, single click fires once");
+
+        // keyboard hotkey grammar (fake clock, fired timer)
+        {
+            var clock = DateTimeOffset.UnixEpoch;
+            var pendingTimers = new List<(Action Fire, TimeSpan Delay)>();
+            var doubleTap = false;
+            var intents = new List<HotkeyIntent>();
+            var grammar = new HotkeyProcessor(() => clock, (fire, delay) => pendingTimers.Add((fire, delay)), () => doubleTap);
+            grammar.Intent += intents.Add;
+            grammar.KeyDown(isHotkey: true, isSpace: false, isEsc: false);
+            clock += TimeSpan.FromSeconds(1);
+            var swallow = grammar.KeyUp();
+            Check(swallow && intents.SequenceEqual([HotkeyIntent.Begin, HotkeyIntent.Finalize]), "hotkey: hold 1 s -> begin, finalize");
+            intents.Clear();
+            grammar.KeyDown(true, false, false);
+            clock += TimeSpan.FromMilliseconds(100);
+            swallow = grammar.KeyUp();
+            Check(swallow && intents.SequenceEqual([HotkeyIntent.Begin, HotkeyIntent.ShortTapHint]), "hotkey: short tap without double-tap -> hint");
+            intents.Clear();
+            doubleTap = true;
+            grammar.KeyDown(true, false, false);
+            clock += TimeSpan.FromMilliseconds(100);
+            grammar.KeyUp();
+            var fired = pendingTimers[^1];
+            Check(grammar.CurrentPhase == HotkeyProcessor.Phase.PendingSecondTap && fired.Delay <= TimeSpan.FromSeconds(0.5), "hotkey: short tap waits for a second tap");
+            clock += TimeSpan.FromMilliseconds(300);
+            swallow = grammar.KeyDown(true, false, false);
+            Check(swallow && grammar.CurrentPhase == HotkeyProcessor.Phase.Locked && intents[^1] == HotkeyIntent.LockIn, "hotkey: second tap within 0.5 s locks");
+            intents.Clear();
+            swallow = grammar.KeyDown(true, false, false);
+            Check(swallow && intents.SequenceEqual([HotkeyIntent.Finalize]) && grammar.KeyUp(), "hotkey: press while locked finalizes and the key-up is swallowed");
+            intents.Clear();
+            grammar.KeyDown(true, false, false);
+            clock += TimeSpan.FromMilliseconds(50);
+            swallow = grammar.KeyDown(false, isSpace: true, isEsc: false);
+            Check(swallow && grammar.CurrentPhase == HotkeyProcessor.Phase.Locked && intents[^1] == HotkeyIntent.LockIn, "hotkey: Space while holding locks");
+            intents.Clear();
+            swallow = grammar.KeyDown(true, false, false);
+            Check(swallow && intents.SequenceEqual([HotkeyIntent.Finalize]), "hotkey: locked session ends on next press");
+            intents.Clear();
+            grammar.KeyDown(true, false, false);
+            clock += TimeSpan.FromMilliseconds(200);
+            swallow = grammar.KeyDown(false, false, true);
+            Check(swallow && intents[^1] == HotkeyIntent.Cancel && grammar.CurrentPhase == HotkeyProcessor.Phase.Idle, "hotkey: Esc cancels");
+            intents.Clear();
+            grammar.KeyDown(true, false, false);
+            clock += TimeSpan.FromMilliseconds(200);
+            swallow = grammar.KeyDown(false, false, false);          // another key within 1 s of the start
+            Check(!swallow && intents[^1] == HotkeyIntent.AbortAccidental, "hotkey: another key soon after the start aborts the accidental chord and passes through");
+            Check(HotkeyKeys.VirtualKey(AiMouseDictation.Core.Storage.HotkeyKey.RightCtrl) == 0xA3 && HotkeyKeys.VirtualKey(AiMouseDictation.Core.Storage.HotkeyKey.F8) == 0x77, "hotkey: virtual key map");
+        }
+        lock (performed) performed.Clear();
+        now = DateTimeOffset.Now;
+        router.OnButton(new ButtonEvent(MouseKey.Primary, MouseGesture.Click, 0x33, now));
+        router.OnButton(new ButtonEvent(MouseKey.Primary, MouseGesture.Click, 0x33, now + TimeSpan.FromMilliseconds(290)));
+        Thread.Sleep(450);
+        lock (performed) Check(performed.Count == 1 && performed[0] == (MouseKey.Primary, MouseAction.PressEnter, MouseGesture.DoubleClick), "router: two clicks 290 ms apart = double click");
+        lock (performed) performed.Clear();
+        router.OnButton(new ButtonEvent(MouseKey.Primary, MouseGesture.HoldDown, 0x37, DateTimeOffset.Now));
+        router.OnButton(new ButtonEvent(MouseKey.Primary, MouseGesture.HoldUp, 0x38, DateTimeOffset.Now.AddMilliseconds(2000)));
+        Thread.Sleep(100);
+        lock (performed) Check(performed.Count == 2 && performed[0] == (MouseKey.Primary, MouseAction.DictateHold, MouseGesture.HoldDown) && performed[1] == (MouseKey.Primary, MouseAction.DictateHold, MouseGesture.HoldUp), "router: hold down/up");
+        lock (performed) performed.Clear();
+        router.OnButton(new ButtonEvent(MouseKey.Secondary, MouseGesture.Click, 0x35, DateTimeOffset.Now));
+        Thread.Sleep(450);
+        lock (performed) Check(performed.Count == 0, "router: disabled button does nothing");
+        router.TestMode = true;
+        var seen = 0;
+        router.AnyButton += _ => seen++;
+        router.OnButton(new ButtonEvent(MouseKey.Secondary, MouseGesture.Click, 0x35, DateTimeOffset.Now));
+        Check(seen == 1, "router: test mode still reports buttons");
+
+        // formatting pipeline
+        var rules = new List<ReplacementEngine.Rule> { new("Котлин", "Kotlin"), new("андроид", "Android") };
+        Check(ReplacementEngine.Apply(rules, "напиши на котлин под андроид") == "напиши на Kotlin под Android", "replacement: lowercase");
+        Check(ReplacementEngine.Apply(rules, "Андроид и КОТЛИН") == "Android и Kotlin", "replacement: right unchanged when either side has capitals (Jot rule)");
+        var lowerRules = new List<ReplacementEngine.Rule> { new("милинк", "miclink") };
+        Check(ReplacementEngine.Apply(lowerRules, "Милинк и МИЛИНК") == "Miclink и MICLINK", "replacement: case propagation (capital, all caps)");
+        Check(ReplacementEngine.Apply(rules, "андроиды и подкотлин") == "андроиды и подкотлин", "replacement: word boundaries only");
+        Check(ReplacementEngine.Apply([new("а б", "X"), new("а", "Y")], "а б а") == "X Y", "replacement: longest wrong form first");
+        Check(ValidationGate.StripArtifacts("```\nCLEAN: \"Привет\"\n```") == "Привет", "gate: strip artifacts");
+        Check(ValidationGate.Validate("давай созвонимся в два часа", "Давай созвонимся в два часа.").Ok, "gate: accepts cleaned text");
+        Check(!ValidationGate.Validate("как дела", "Конечно! Отлично, спасибо, что спросили. Надеюсь, у вас всё прекрасно!").Ok, "gate: rejects answer pattern");
+        Check(!ValidationGate.Validate("привет мир", "Как языковая модель, я не могу...").Ok, "gate: rejects AI self-reference");
+        var longClean = string.Join(" ", Enumerable.Repeat("слово", 40));
+        Check(!ValidationGate.Validate("один два три", longClean).Ok, "gate: rejects expansion");
+        var segments = TranscriptDiff.Segments("эээ давай созвонимся в час", "Давай созвонимся в два");
+        Check(segments.Count == 3 && segments[0].IsCut && !segments[1].IsCut && segments[2].IsCut && segments[1].Text.Trim() == "давай созвонимся в", "diff: fillers and replaced words marked as cut");
+        var prompt = PromptV1.Build("привет", ["Kotlin"], [("котлин", "Kotlin")], PromptV1.Tone.Email);
+        Check(prompt.Contains("Vocabulary — prefer these exact spellings") && prompt.Contains("\"котлин\" means \"Kotlin\"") && prompt.Contains("Tone: professional email") && prompt.EndsWith("RAW: привет\nCLEAN:"), "prompt: sections in order");
+        Check(PromptV1.ToneFor("Code") == PromptV1.Tone.Code && PromptV1.ToneFor("OUTLOOK") == PromptV1.Tone.Email && PromptV1.ToneFor("Slack") == PromptV1.Tone.WorkChat && PromptV1.ToneFor(null) == PromptV1.Tone.Neutral, "prompt: tone by process name");
+
+        // recovery + retry queue with a fake recognizer
+        {
+            var rdir = Path.Combine(Path.GetTempPath(), "aimouse-retry-" + Guid.NewGuid().ToString("N")[..8]);
+            var rpaths = new AppPaths(rdir);
+            AppLog.Init(Path.Combine(rdir, "app.log"));
+            var history2 = new HistoryStore(rpaths);
+            var interrupted = new SessionMeta { Status = SessionStatus.Recording, StartedAt = DateTimeOffset.Now.AddMinutes(-2), AudioDurationSeconds = 3 };
+            history2.Upsert(interrupted);                       // newest, no text -> auto-transcribed
+            var older = new SessionMeta { Status = SessionStatus.Recorded, StartedAt = DateTimeOffset.Now.AddMinutes(-9), AudioDurationSeconds = 3 };
+            history2.Upsert(older);
+            var finished = new SessionMeta { Status = SessionStatus.Transcribing, RawTranscript = "уже есть текст", StartedAt = DateTimeOffset.Now.AddMinutes(-30) };
+            history2.Upsert(finished);
+            File.WriteAllBytes(rpaths.AudioPath(interrupted.Folder!), new byte[3200]);
+            File.WriteAllBytes(rpaths.AudioPath(older.Folder!), new byte[3200]);
+            var fake = new FakeEngine("восстановленный текст");
+            var recovered = await RecoveryScanner.ScanAsync(history2, rpaths, () => fake, () => []);
+            Check(recovered == interrupted && interrupted.Status == SessionStatus.Recovered && interrupted.RawTranscript == "восстановленный текст", "recovery: newest interrupted session auto-transcribed");
+            Check(older.Status == SessionStatus.QueuedForRetry && finished.Status == SessionStatus.Recovered, "recovery: older queued, finished marked recovered");
+            var queue = new RetryQueue(history2, rpaths, () => fake, () => []);
+            var report = await queue.DrainAsync(CancellationToken.None);
+            Check(report.Ready == 1 && older.Status == SessionStatus.Recovered, "retry: queued session transcribed on drain");
+            var blocked = new SessionMeta { Status = SessionStatus.QueuedForRetry, ErrorCode = "offline", StartedAt = DateTimeOffset.Now.AddMinutes(-1) };
+            history2.Upsert(blocked);
+            File.WriteAllBytes(rpaths.AudioPath(blocked.Folder!), new byte[3200]);
+            var failing = new RetryQueue(history2, rpaths, () => new FakeEngine("", TranscribeErrorKind.Auth), () => []);
+            var report2 = await failing.DrainAsync(CancellationToken.None);
+            Check(report2.Stopped == RetryStop.Blocked && blocked.Status == SessionStatus.QueuedForRetry, "retry: auth error stops the drain and keeps the row queued");
+            try { Directory.Delete(rdir, true); } catch { }
+        }
+
+        // dictionary
+        var dictDir = Path.Combine(Path.GetTempPath(), "aimouse-dict-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(dictDir);
+        var dict = new DictionaryStore(Path.Combine(dictDir, "dictionary.json"));
+        Check(dict.Add("Kotlin", "котлин") is not null && dict.Add("kotlin", null) is null && dict.Add("", null) is null, "dictionary: add, unique case-insensitive, empty rejected");
+        dict.Add("AiMouse", null);
+        dict.Add(" MicLink ", "миклинк");
+        var zed = dict.Add("Zed", null);
+        if (zed is not null) dict.SetStarred(zed.Id, true);
+        Check(dict.Vocabulary().Count == 4 && dict.Vocabulary()[0] == "Zed", "dictionary: starred first");
+        Check(dict.Spellings().Count == 2 && dict.ReplacementRules().Count == 2, "dictionary: spellings and rules");
+        var csv = dict.ExportCsv();
+        Check(csv.StartsWith("\"term\",\"misspelling\"") && csv.Contains("\"Kotlin\",\"котлин\""), "dictionary: csv export");
+        var dict2 = new DictionaryStore(Path.Combine(dictDir, "dictionary2.json"));
+        Check(dict2.ImportCsv(csv) == 4, "dictionary: csv import");
+        var reloadedDict = new DictionaryStore(Path.Combine(dictDir, "dictionary.json"));
+        Check(reloadedDict.Vocabulary().Contains("MicLink"), "dictionary: persisted and trimmed");
+        try { Directory.Delete(dictDir, true); } catch { }
+
+    }
+
+    /// <summary>Win32 bits for the insert check (a window and an EDIT control of this process).</summary>
+    internal static class Native
+    {
+        internal delegate nint WndProc(nint hwnd, uint msg, nint wparam, nint lparam);
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        internal struct WNDCLASSW
+        {
+            public uint Style;
+            public WndProc WndProc;
+            public int ClsExtra, WndExtra;
+            public nint Instance, Icon, Cursor, Background;
+            [MarshalAs(UnmanagedType.LPWStr)] public string? MenuName;
+            [MarshalAs(UnmanagedType.LPWStr)] public string ClassName;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct MSG
+        {
+            public nint Hwnd;
+            public uint Message;
+            public nint WParam;
+            public nint LParam;
+            public uint Time;
+            public int X, Y;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct MOUSEINPUT
+        {
+            public int Dx, Dy;
+            public uint MouseData, MouseFlags, MouseTime;
+            public nint MouseExtra;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct KEYBDINPUT
+        {
+            public ushort Vk, Scan;
+            public uint Flags, Time;
+            public nint Extra;
+        }
+
+        [StructLayout(LayoutKind.Explicit)]
+        internal struct INPUTUNION
+        {
+            [FieldOffset(0)] public MOUSEINPUT mi;
+            [FieldOffset(0)] public KEYBDINPUT ki;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct INPUT
+        {
+            public uint type;
+            public INPUTUNION u;
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] internal static extern nint GetModuleHandleW(string? name);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] internal static extern ushort RegisterClassW(ref WNDCLASSW cls);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] internal static extern nint CreateWindowExW(uint ex, string cls, string title, uint style, int x, int y, int w, int h, nint parent, nint menu, nint instance, nint param);
+        [DllImport("user32.dll")] internal static extern nint DefWindowProcW(nint hwnd, uint msg, nint wparam, nint lparam);
+        [DllImport("user32.dll")] internal static extern bool ShowWindow(nint hwnd, int cmd);
+        [DllImport("user32.dll")] internal static extern bool UpdateWindow(nint hwnd);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] internal static extern int GetMessageW(out MSG msg, nint hwnd, uint min, uint max);
+        [DllImport("user32.dll")] internal static extern bool TranslateMessage(ref MSG msg);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] internal static extern nint DispatchMessageW(ref MSG msg);
+        [DllImport("user32.dll")] internal static extern bool PostMessageW(nint hwnd, uint msg, nint wparam, nint lparam);
+        [DllImport("user32.dll")] internal static extern bool SetForegroundWindow(nint hwnd);
+        [DllImport("user32.dll")] internal static extern nint SetFocus(nint hwnd);
+        [DllImport("user32.dll")] internal static extern nint GetDesktopWindow();
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] internal static extern int GetWindowTextW(nint hwnd, StringBuilder text, int max);
+        [DllImport("user32.dll", SetLastError = true)] internal static extern uint SendInput(uint count, INPUT[] inputs, int size);
+    }
+
+    private sealed class FakeEngine(string text, TranscribeErrorKind? error = null) : ITranscriptionService
+    {
+        public string Provider => "fake";
+        public bool SupportsBatchFallback => true;
+        public ILiveTranscriber? CreateLive(SessionLanguage language, IReadOnlyList<string> vocabulary) => null;
+        public Task<TranscriptionResult> TranscribeAsync(ReadOnlyMemory<byte> wavBytes, double durationSeconds, SessionLanguage language, IReadOnlyList<string> vocabulary, CancellationToken ct) =>
+            error is { } kind ? throw new TranscribeException(kind, "fake failure") : Task.FromResult(new TranscriptionResult(text, "fake/1"));
+    }
+
+    /// <summary>Quick IMA ADPCM encoder (high nibble first, state starts at 0) for the round-trip check.</summary>
+    private static byte[] EncodeFrame(short[] samples)
+    {
+        var table = new[] {
+            7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307,
+            337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442,
+            11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767 };
+        var indexChange = new[] { -1, -1, -1, -1, 2, 4, 6, 8 };
+        var index = 0;
+        var predictor = 0;
+        var output = new byte[samples.Length / 2];
+        int Nibble(short s)
+        {
+            var step = table[index];
+            var delta = s - predictor;
+            var code = 0;
+            if (delta < 0) { code = 8; delta = -delta; }
+            var diff = step >> 3;
+            if (delta > step) { code |= 4; delta -= step; diff += step; }
+            if (delta > (step >> 1)) { code |= 2; delta -= step >> 1; diff += step >> 1; }
+            if (delta > (step >> 2)) { code |= 1; diff += step >> 2; }
+            predictor = Math.Clamp((code & 8) != 0 ? predictor - diff : predictor + diff, -32768, 32767);
+            index = Math.Clamp(index + indexChange[code & 7], 0, 88);
+            return code;
+        }
+        for (var i = 0; i < samples.Length; i += 2)
+            output[i / 2] = (byte)((Nibble(samples[i]) << 4) | Nibble(samples[i + 1]));
+        return output;
+    }
+
+    // ---------------------------------------------------------------- WAV replay
+
+    private static async Task<int> ReplayWavAsync(string path, bool coordinator)
+    {
+        if (!File.Exists(path))
+        {
+            Console.WriteLine("WAV not found: " + path);
+            return 2;
+        }
+        var wav = WavReader.Read(path);
+        var pcm = wav.Pcm16k;
+        Console.WriteLine($"wav {Path.GetFileName(path)}: {wav.Rate} Hz, {wav.DurationSeconds:0.0}s -> {pcm.Length / 2} samples @16k");
+        string text;
+        if (coordinator)
+        {
+            text = await RunCoordinatorAsync(pcm) ?? "";
+        }
+        else
+        {
+            var service = new MicLinkService(new MicLinkOptions());
+            var sw = Stopwatch.StartNew();
+            var result = await service.TranscribeAsync(pcm, wav.DurationSeconds, SessionLanguage.Default, [], CancellationToken.None);
+            sw.Stop();
+            Console.WriteLine($"replayed in {sw.Elapsed.TotalSeconds:0.0}s, model {result.ModelId}");
+            text = result.Text;
+        }
+        Console.WriteLine("TEXT: " + text);
+        var ok = text.Contains("высплюсь") && text.Contains("встал рано");
+        Console.WriteLine(ok ? "RESULT: full paragraph recognized (start and end present)" : "RESULT: text incomplete");
+        return ok ? 0 : 1;
+    }
+
+    private sealed class WavCapture(byte[] pcm) : IAudioCapture
+    {
+        private CancellationTokenSource? _cts;
+        private Task? _push;
+        private float _peak;
+        public event Action<ReadOnlyMemory<byte>>? Pcm;
+        public event Action<float>? Level;
+        public event Action<string>? DeviceChanged;
+        public event Action<string>? EngineDied;
+
+        public Task StartAsync(CancellationToken ct)
+        {
+            _cts = new CancellationTokenSource();
+            var token = _cts.Token;
+            _push = Task.Run(async () =>
+            {
+                const int chunk = 1600;        // 50 ms
+                var clock = Stopwatch.StartNew();
+                for (var offset = 0; offset < pcm.Length && !token.IsCancellationRequested; offset += chunk)
+                {
+                    var due = TimeSpan.FromMilliseconds((offset + chunk) / 32.0);
+                    if (clock.Elapsed < due)
+                    {
+                        try { await Task.Delay(due - clock.Elapsed, token); } catch (OperationCanceledException) { }
+                    }
+                    var take = Math.Min(chunk, pcm.Length - offset);
+                    var piece = pcm.AsMemory(offset, take);
+                    var level = AudioMath.Level(AudioMath.ToSamples(piece.Span));
+                    _peak = Math.Max(_peak, level);
+                    Pcm?.Invoke(piece);
+                    Level?.Invoke(level);
+                }
+                // the key is still held: silence until finalize
+                while (!token.IsCancellationRequested)
+                {
+                    Level?.Invoke(0f);
+                    try { await Task.Delay(50, token); } catch (OperationCanceledException) { }
+                }
+            }, token);
+            return Task.CompletedTask;
+        }
+
+        public async Task<CaptureResult> StopAsync(CancellationToken ct)
+        {
+            _cts?.Cancel();
+            try { if (_push is not null) await _push; } catch { }
+            return new CaptureResult(pcm.Length / 2, _peak, PeakTrustworthy: true);
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            _cts?.Cancel();
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    /// <summary>Drives the real coordinator with a fake microphone fed by the WAV; insertion is captured, the clipboard is untouched.</summary>
+    private static async Task<string?> RunCoordinatorAsync(byte[] pcm)
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "aimouse-coord-" + Guid.NewGuid().ToString("N")[..8]);
+        var paths = new AppPaths(dir);
+        AppLog.Init(Path.Combine(dir, "app.log"));
+        var settings = new SettingsStore(paths.SettingsFile);
+        settings.Update(s => s.AudioSource = AudioSource.SystemMic);
+        string? inserted = null;
+        var states = new List<string>();
+        var services = new CoordinatorServices(
+            settings, new MouseHub(), () => new MicLinkService(new MicLinkOptions()),
+            new NullInsertion(t => inserted = t), new NullForegroundTracker(), paths, new HistoryStore(paths),
+            SystemMicrophoneFactory: () => new WavCapture(pcm));
+        await using var coordinator = new DictationCoordinator(services);
+        coordinator.StateChanged += (_, next) => { lock (states) states.Add(next.Kind + (next.Locked ? "(locked)" : "") + (next.Outcome is { } o ? $"[{o}]" : "") + (next.Failure is { } f ? $"[{f}]" : "")); };
+        var notices = new List<string>();
+        coordinator.NoticeRaised += n => { lock (notices) notices.Add(n.Text); };
+        coordinator.Handle(HotkeyIntent.Begin, SessionLanguage.Default);
+        await Task.Delay(pcm.Length / 2 * 1000 / 16000 + 1500);
+        coordinator.Handle(HotkeyIntent.Finalize);
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        while (coordinator.State.IsActive && DateTime.UtcNow < deadline)
+            await Task.Delay(100);
+        lock (states) Console.WriteLine("states: " + string.Join(" -> ", states));
+        try { Console.WriteLine("---- log" + Environment.NewLine + File.ReadAllText(Path.Combine(dir, "app.log"))); } catch { }
+        lock (notices) Console.WriteLine("notices: " + (notices.Count == 0 ? "-" : string.Join(" | ", notices)));
+        var rows = new HistoryStore(paths).Query();
+        Console.WriteLine($"history rows: {rows.Count}{(rows.Count > 0 ? $", status {rows[0].Status}, words {rows[0].Words}, {rows[0].AudioDurationSeconds:0.0}s" : "")}");
+        var audio = Directory.Exists(paths.Recordings) ? Directory.GetFiles(paths.Recordings, "*.wav", SearchOption.AllDirectories) : [];
+        Console.WriteLine($"recorded audio files: {audio.Length}{(audio.Length > 0 ? $", {new FileInfo(audio[0]).Length / 32000.0:0.0}s" : "")}");
+        try { Directory.Delete(dir, true); } catch { }
+        return inserted;
+    }
+
+    // ---------------------------------------------------------------- real mouse
+
+    private static int Dongle()
+    {
+        var info = MouseHub.FindMouse();
+        if (info is null)
+        {
+            Console.WriteLine("FAIL mouse not found");
+            return 1;
+        }
+        Console.WriteLine($"mouse: VID {info.VendorId:X4} PID {info.ProductId:X4} UP 0x{info.UsagePage:X4} in {info.InputReportLength} out {info.OutputReportLength} FW {info.Version}");
+        Console.WriteLine(info.Path);
+        return 0;
+    }
+
+    /// <summary>Types text into a window of this process (never into anyone else's window) and reads it back.
+    /// Checks SendInput typing plus the "target still in front" rule. The clipboard is not touched.</summary>
+    private static async Task<int> InsertAsync(string text)
+    {
+        nint edit = 0, window = 0;
+        var ready = new TaskCompletionSource();
+        var thread = new Thread(() =>
+        {
+            var instance = Native.GetModuleHandleW(null);
+            Native.WNDCLASSW cls = new()
+            {
+                Style = 0,
+                WndProc = (hwnd, msg, wparam, lparam) => Native.DefWindowProcW(hwnd, msg, wparam, lparam),
+                Instance = instance,
+                ClassName = "AiMouseInsertCheck",
+            };
+            Native.RegisterClassW(ref cls);
+            window = Native.CreateWindowExW(0, "AiMouseInsertCheck", "AiMouse insert check", 0x10CF0000,
+                200, 200, 520, 160, 0, 0, instance, 0);
+            edit = Native.CreateWindowExW(0x200, "EDIT", "", 0x40210044 | 0x80, 10, 10, 480, 100, window, 0, instance, 0);
+            Native.ShowWindow(window, 5);
+            Native.UpdateWindow(window);
+            Native.SetFocus(edit);                   // the EDIT must own the keyboard focus, like a text field the user clicked in
+            ready.SetResult();
+            Native.MSG msg;
+            while (Native.GetMessageW(out msg, 0, 0, 0) > 0)
+            {
+                Native.TranslateMessage(ref msg);
+                Native.DispatchMessageW(ref msg);
+            }
+        }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        await ready.Task;
+        await Task.Delay(300);
+        // The foreground-lock rule: tapping Alt lets this process set the foreground window (same trick as the Python tool).
+        Native.INPUT alt = new() { type = 1 };
+        alt.u.ki.Vk = 0x12;
+        Native.INPUT altUp = alt;
+        altUp.u.ki.Flags = 2;
+        Native.SendInput(2, [alt, altUp], Marshal.SizeOf<Native.INPUT>());
+        if (!Native.SetForegroundWindow(window))
+        {
+            Console.WriteLine("FAIL could not bring the test window to the front (foreground lock)");
+            Native.PostMessageW(window, 0x10, 0, 0);
+            return 1;
+        }
+        await Task.Delay(200);
+        var insertion = new InsertionCoordinator(() => InsertionMode.Type);
+        var outcome = insertion.InsertText(text, window);
+        await Task.Delay(400);
+        var sb = new StringBuilder(1024);
+        Native.GetWindowTextW(edit, sb, sb.Capacity);
+        var got = sb.ToString();
+        var switched = insertion.InsertText("не должно попасть", Native.GetDesktopWindow());   // another "app" (desktop): copy is not possible in type mode, nothing typed
+        await Task.Delay(200);
+        sb.Clear();
+        Native.GetWindowTextW(edit, sb, sb.Capacity);
+        Console.WriteLine($"outcome={outcome}, typed='{got}', expected='{text}', desktop outcome={switched}, edit after={sb.Length}");
+        Native.PostMessageW(window, 0x10, 0, 0);
+        var ok = outcome == InsertOutcome.Inserted && got == text && sb.ToString() == got;
+        Console.WriteLine(ok ? "RESULT: typing landed in the test window; text for another window was not typed" : "RESULT: FAILED");
+        return ok ? 0 : 1;
+    }
+
+    private static async Task<int> MicrophoneAsync(int seconds)
+    {
+        Console.WriteLine("capture devices:");
+        foreach (var device in SystemMicrophoneCapture.ListDevices())
+            Console.WriteLine($"  {(device.IsDefault ? "*" : " ")} {device.Name}  [{device.Id}]");
+        var peak = 0f;
+        long frames = 0;
+        var capture = new SystemMicrophoneCapture(null);
+        capture.Pcm += pcm => Interlocked.Add(ref frames, pcm.Length / 2);
+        capture.Level += level => { if (level > peak) peak = level; };
+        try
+        {
+            await capture.StartAsync(CancellationToken.None);
+        }
+        catch (CaptureException e)
+        {
+            Console.WriteLine("FAIL start: " + e.Message);
+            return 1;
+        }
+        await Task.Delay(TimeSpan.FromSeconds(seconds));
+        var result = await capture.StopAsync(CancellationToken.None);
+        Console.WriteLine($"microphone: {result.FramesWritten} frames ({result.FramesWritten / 16000.0:0.00}s) in {seconds}s, peak level {peak:0.000}, streamed frames {frames}");
+        return result.FramesWritten > 16000 * (seconds - 1) ? 0 : 1;
+    }
+
+    private static async Task<int> HandsFreeAsync(int seconds)
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "aimouse-hf-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(dir);
+        AppLog.Init(Path.Combine(dir, "app.log"));
+        using var hub = new MouseHub();
+        var wait = DateTime.UtcNow.AddSeconds(10);
+        while (!hub.IsConnected && DateTime.UtcNow < wait)
+            await Task.Delay(200);
+        if (!hub.IsConnected)
+        {
+            Console.WriteLine("FAIL mouse not connected");
+            return 1;
+        }
+        var peak = 0f;
+        long rawAudio = 0, rawOther = 0;
+        var firstAudio = new StrongBox<double>(-1);
+        var started = Stopwatch.StartNew();
+        hub.RawReport += rep =>
+        {
+            if (MouseProtocol.IsAudio(rep.Span))
+            {
+                Interlocked.Increment(ref rawAudio);
+                if (firstAudio.Value < 0) firstAudio.Value = started.Elapsed.TotalSeconds;
+            }
+            else
+                Interlocked.Increment(ref rawOther);
+        };
+        var capture = new MouseAudioCapture(hub, ledSync: true, openMic: true);
+        capture.Level += level => { if (level > peak) Interlocked.Exchange(ref peak, level); };
+        await capture.StartAsync(CancellationToken.None);
+        var captureStarted = started.Elapsed.TotalSeconds;
+        await Task.Delay(TimeSpan.FromSeconds(seconds));
+        var result = await capture.StopAsync(CancellationToken.None);
+        await capture.DisposeAsync();
+        Console.WriteLine($"hands-free: {result.FramesWritten} frames ({result.FramesWritten / 16000.0:0.00}s, {result.FramesWritten / 114} reports) in {seconds}s, peak level {peak:0.00}");
+        Console.WriteLine($"raw reports: {Interlocked.Read(ref rawAudio)} audio, {Interlocked.Read(ref rawOther)} other; first audio at {firstAudio.Value:0.00}s, capture started at {captureStarted:0.00}s, capture stopped at {started.Elapsed.TotalSeconds:0.00}s");
+        Console.WriteLine(File.ReadAllText(Path.Combine(dir, "app.log")));
+        try { Directory.Delete(dir, true); } catch { }
+        return result.FramesWritten > 16000 * (seconds - 1) ? 0 : 1;
+    }
+}

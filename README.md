@@ -1,115 +1,111 @@
-# Jot AI Mouse — Deepgram Nova-3 Edition for macOS
+# Jot for Windows — AiMouse AI mice edition
 
-**Native macOS voice dictation for Chinese Bluetooth AI mice (`AiMouse M108L`, MicLink, VenFish, Telink) — unlocked for Russian and 40+ languages via Deepgram Nova-3.**
+**Windows voice dictation for Chinese AI mice (`AiMouse M108L`, MicLink, VenFish, Telink): hold the mouse button, speak, it types. Russian and English out of the box — no API key needed.**
 
-> **Fork of [Jot](https://github.com/google-gemini/jot-gemini-transcribe-macOS)** (by [Ammaar Reshi](https://x.com/ammaar), Apache License 2.0). Built 100% around your Bluetooth AI Mouse buttons — with native SwiftUI HUD, live button verification wizard, Deepgram Nova-3 WebSocket streaming, Bluetooth mouse microphone ADPCM decoding, personal dictionary, history, and offline retry queue.
+> **A Windows rewrite of [Jot](https://github.com/google-gemini/jot-gemini-transcribe-macOS)** (by [Ammaar Reshi](https://x.com/ammaar), Apache License 2.0),
+> ported from the macOS fork [FamousMonsterr/jot-aimouse-deepgram](https://github.com/FamousMonsterr/jot-aimouse-deepgram) and rewritten in **C# / .NET 10 (WPF)**.
+> The commit history of this repository starts in the original Jot and continues through that fork.
 
----
+**Jot для Windows, адаптированный под ИИ-мыши AiMouse.** Переписан с Swift на C# / .NET 10 (WPF):
+зажмите кнопку мыши, говорите — текст печатается там, где курсор. Русский и английский работают сразу, без ключей.
+[Скачать и запустить](#скачать-и-запустить) · [Какие мыши поддерживаются](#какие-мыши-поддерживаются) · [Быстрый старт](#быстрый-старт)
 
-## Why This Fork Exists / Зачем нужен этот форк
+![The pill in its states](docs/screenshots/pill-states.png)
 
-Affordable Chinese Bluetooth AI voice mice (such as **MicLink / VenFish `AiMouse M108L`**) have great ergonomics and dedicated physical Voice / Translate / AI buttons — **but their official macOS app (`MicLink Pro`) locks Chinese-region SKUs to Baidu/iFlytek ASR (Chinese + English only)** and hijacks clicks into Baidu search.
+## Скачать и запустить
 
-**Jot AI Mouse** unlocks every button and microphone on your mouse natively on macOS:
+1. Откройте **[Releases](../../releases)** и скачайте **`AiMouseDictation.exe`** (один файл, около 67 МБ).
+2. Воткните USB-приёмник мыши, запустите файл. Ничего устанавливать не нужно: Windows 10/11 x64, .NET уже внутри.
+3. Пройдите мастер: он найдёт мышь, попросит нажать её кнопки и проверит микрофон.
 
-- **Mouse-First Setup & Live Button Checker**: Automatically identifies your connected mouse (`AiMouse M108L`, manufacturer, `VID:PID`, firmware, live BLE battery `%`), guides Input Monitoring setup, and lets you test **Short Click**, **Double Click**, and **Hold** live during onboarding and in **Settings → AI Mouse**. Keyboard hotkeys (`fn`) are optional and OFF by default.
-- **Full 5-Button × 4-Gesture Matrix**: Supports hardware-debounced **Short Click**, **Double Click**, **Hold Start**, and **Hold Release** on all physical AI Mouse buttons — including **1-click Hands-Free Toggle** (click once to talk, click again to stop), **Hold-to-Talk**, **Send / Press Enter (`⏎`)**, **Dedicated Russian / English buttons**, **Paste Last Transcript**, **Copy (`⌘C`)**, and **LED sync**.
-- **Deepgram Nova-3 (Russian & 40+ languages)**: Real-time WebSocket live streaming (`wss://api.deepgram.com/v1/listen`) with `multi` auto-detection, smart formatting & punctuation, filler-word removal (`filler_words=false`), optional paragraph formatting (`paragraphs=true`), spoken dictation commands (`dictation=true`), and automatic FLAC upload fallback if offline.
-- **Two Microphone Modes**:
-  1. **Mac Microphone (Best quality)** — Use your mouse buttons to trigger dictation through your Mac's microphone with sub-second insertion at the cursor.
-  2. **AI Mouse Built-in Mic (Bluetooth ADPCM)** — Sends exact 33-byte HOGP `0xA6` OpenMic reports (`A6 03 4D 62 4C ...`) and decodes Report `0xA5` high-nibble-first IMA ADPCM frames with per-packet predictor/stepIndex headers and automatic 8 kHz / 16 kHz sample-rate detection — ideal for Mac mini / desktop Macs without a microphone.
-- **Optional Google Gemini engine**: Switch between Deepgram Nova-3 and Google Gemini anytime in **Settings → Dictation**.
+На другом компьютере — то же самое: скачали файл, воткнули приёмник, пользуетесь мышкой.
+Файл собирается автоматически на GitHub при каждом изменении кода и прикрепляется к релизу.
 
----
+## Какие мыши поддерживаются
 
-## Verified Mouse Button & Gesture Matrix (`AiMouse M108L`)
+Мышь должна быть **ИИ-мышкой на чипе Telink с микрофоном и кнопками голоса** (`AiMouse`, `MicLink`, `VenFish`), как в оригинальном Jot AI Mouse.
 
-Every physical button on `AiMouse M108L` emits four hardware-debounced codes in HID Report `0xA6` (`bytes[3]`):
+| Мышь / подключение | Статус в этой версии |
+|---|---|
+| **AiMouse M108L, USB-приёмник** (VID `248A`, PID `70AC`) | ✅ проверено: удержание кнопки, режим «без рук», светодиод, русский и английский |
+| AiMouse M108L, Bluetooth (PID `71AC`) | ⚠️ тот же протокол, что в драйвере для macOS; на Windows ещё не проверялось |
+| Другие AiMouse / MicLink / VenFish / Telink (M108, M208, M500, M600…) | ⚠️ не проверялись. Встроенный русский в облаке MicLink разрешён только моделям 61, 79, 168, 173, 174, 233 из каталога MicLink; M108L — это модель 61 |
 
-| Physical Button | Short Click | Double Click | Hold Start → Release | Default Action in Jot AI Mouse |
-| :--- | :--- | :--- | :--- | :--- |
-| **Voice Button (Key 1)** | `0x33` / `0xB0` | `0x40` | `0x37` → `0x38` | **Click**: Hands-Free Start/Stop · **Hold**: Push-to-Talk · **2× Click**: Send (`⏎`) |
-| **Translate / Search (Key 2)** | `0x35` / `0xB8` | `0x41` | `0x31` → `0x32` | **Click/Hold**: Dictate English (`en`) · **2× Click**: Paste Last |
-| **AI Button (Key 3)** | `0x42` / `0xB4` | `0x43` | `0x44` → `0x45` | **Click**: Send / Press Enter (`⏎`) · **2× Click**: Paste Last · **Hold**: Dictate Russian (`ru`) |
-| **Side Button 1 (Key 4)** | `0x46` | `0x47` | `0x48` → `0x49` | **Click**: Paste Last · **2× Click**: Send (`⏎`) |
-| **Side Button 2 (Key 5)** | `0x50` | `0x51` | `0x52` → `0x53` | **Click**: Paste Last · **2× Click**: Send (`⏎`) |
+Обычная компьютерная мышь без кнопки голоса не подойдёт — но с ней можно диктовать через микрофон компьютера и клавиатурную горячую клавишу (настройки «Общие»).
 
-All buttons and double-click actions are customizable in **Settings → AI Mouse**.
+## Быстрый старт
 
----
+| Действие | Что происходит |
+|---|---|
+| **Зажать** голосовую кнопку, говорить, отпустить | текст вставится туда, где был курсор |
+| **Щёлкнуть** голосовую кнопку | режим «без рук»: говорите, не удерживая; второй щелчок вставит текст |
+| **Двойной щелчок** по голосовой кнопке | Enter (настраивается) |
 
-## Supported Hardware / Поддерживаемые мыши
+Внизу экрана появляется плашка: индикатор записи, волна звука, текст по мере речи, таймер; в режиме «без рук» — кнопка «Стоп».
 
-| Device | Transport | VID : PID / GATT Service | Status |
-| :--- | :--- | :--- | :--- |
-| **AiMouse M108L** (MicLink / VenFish) | Bluetooth LE HID (`0xA6`/`0xA5`) + BLE Battery/Info (`180F`/`180A`) | `0x248A:0x71AC` | Verified live |
-| MicLink / VenFish BT 5.2 AI Mice | Bluetooth LE HID + BLE GATT | `0x248A:*` / `A8253F01`, `A1520001` | Supported |
-| MicLink / VenFish 2.4 GHz USB Dongle Mice | USB HID (`0x0C`/`0x1C`/`0x0D`) | `0x248A`, `0x3554`, `0x1D57`, `0x25A7` | Supported |
-| Other Telink / MicLink OEM AI Mice | HID / BLE + **Learn Custom Button** | Auto-detected by name or learn mode | Supported |
+Значок в трее (Windows 11 прячет его в область рядом с часами — перетащите наружу): диктовка без рук, вставить последнюю фразу, история, **язык: русский / English**, микрофон, мышь и кнопки, настройки, запуск с Windows.
 
-### Hardware Notes for `AiMouse M108L` on macOS
-- **Compound HID Descriptor**: `AiMouse M108L` exposes `PrimaryUsagePage = 1` / `PrimaryUsage = 2` (Mouse) while nesting its vendor reports (`0xA6` control, `0xA5` audio) inside `0xFF81`. Tools filtering `IOHIDManager` on `UsagePage == 0xFF81` miss the mouse entirely; Jot AI Mouse matches by VID/PID/product name with a 64 KB input buffer and explicit run-loop scheduling.
-- **Built-in Bluetooth Mic Protocol**: Outbound mic/LED commands use 33-byte Output Report `0xA6` (`A6 03 4D 62 4C` open mic, `A6 03 4D 63 4C` close mic, `A6 03 4D 64 4C` LED on, `A6 03 4D 65 4C` LED off) spaced by 50 ms. Inbound audio frames arrive on Report `0xA5` with a 7-byte header (`bytes[3] >> 7` = 16 kHz vs 8 kHz flag, `bytes[4]` = ADPCM `stepIndex`, `bytes[5..6]` = ADPCM `predictor`) followed by high-nibble-first IMA ADPCM payload (57 B or 114 B).
+| Настройки | Мышь и кнопки |
+|---|---|
+| ![Settings](docs/screenshots/settings-general.png) | ![Mouse and buttons](docs/screenshots/settings-mouse.png) |
 
----
+## Что перенесено из Jot
 
-## Quick Start (macOS 14+) / Быстрый старт
+* **Плашка-визуализация** как в Jot: точка покоя → «Диктовать», волна из пяти столбиков, конец фразы одной строкой, замок и «Стоп», «Ещё считаю…», галочка «N слов», подсказки, ошибка с встряской.
+* **Диктовка**: удержание кнопки, «без рук», лимит 10 минут, отмена, потеря приёмника посреди записи (вставится то, что успело распознаться).
+* **Вставка текста**: буфер + Ctrl+V (ваш буфер возвращается через секунду) или посимвольный набор; если вы переключили окно во время диктовки — текст только копируется.
+* **Движки**: облако MicLink (по умолчанию), Deepgram Nova-3 (пакетно и вживую, с откатом на пакетный режим), Google Gemini (распознавание, живой режим).
+* **Очистка текста** (Gemini): убирает слова-паразиты и самопоправки, ставит пунктуацию, подстраивается под приложение; результат проверяется, чтобы модель ничего не выдумала.
+* **Словарь**: термины и «слышит как», подсказки движкам, правила исправления, импорт и экспорт CSV.
+* **Микрофон компьютера**: выбор устройства из трея, запись продолжается при смене устройства.
+* **Клавиатурная горячая клавиша** (необязательно): удержание, двойное нажатие → «без рук», пробел во время удержания, Esc — отмена.
+* **Bluetooth**: та же мышь по Bluetooth-HID с автоподключением.
+* **История**: поиск, вставить снова, воспроизведение звука, сроки хранения, очередь повторов при сбое сети, восстановление после сбоя программы.
+* **Мастер настройки** с проверкой кнопок мыши.
 
-### 1. Build, Sign & Install without Xcode (Command Line Tools only)
-```bash
-git clone https://github.com/FamousMonsterr/jot-aimouse-deepgram.git
-cd jot-aimouse-deepgram
+## Распознавание
 
-# Optional (recommended once): create a persistent local code-signing cert so
-# macOS Input Monitoring & Accessibility permissions survive future updates:
-./scripts/setup-local-signing.sh
+| Движок | Что нужно | Что даёт |
+|---|---|---|
+| **Облако MicLink (модель 61)** — по умолчанию | ничего: ключ встроен | русский и английский; язык переключается из меню трея |
+| **Deepgram Nova-3** | свой ключ | живой текст по мере речи, 40+ языков, словарь |
+| **Google Gemini** | свой ключ | умное распознавание, живой режим, очистка текста |
 
-# Build, sign, and install into /Applications/Jot AI Mouse.app:
-./scripts/build-spm.sh --install
-open "/Applications/Jot AI Mouse.app"
+Ключи вводятся на странице «Ключи API и дополнительно» и хранятся в диспетчере учётных данных Windows.
+
+**Важно:** облако MicLink не определяет язык само — для него язык задаётся явно (трей → «Язык»). Облако используется неофициально, запросом «от модели 61», для которой там разрешён русский: оно может перестать работать в любой момент. Звук уходит на `live.miclink.net` (Китай) по нешифрованному каналу. С ключами Deepgram / Gemini звук уходит только соответствующему сервису.
+
+## Что проверено, а что нет
+
+Проверено на собранном файле с настоящей мышью M108L (USB-приёмник) и настоящим облаком: удержание кнопки, режим «без рук», длинные фразы с паузами (весь текст от первого до последнего предложения), мастер настройки по шагам, все страницы настроек, микрофон компьютера, 89 автоматических сценариев.
+
+Ещё не проверено живьём: Bluetooth-подключение мыши; Deepgram и Gemini (нужны ключи); клавиатурная горячая клавиша реальными нажатиями; вставка через Ctrl+V в сторонних приложениях (проверялась только посимвольная). Заряд батареи в окне «Мышь и кнопки» берётся из служебного кадра мыши, точность не подтверждена.
+
+## Сборка из исходников
+
+Нужен [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) и PowerShell 7:
+
+```
+pwsh -NoProfile -File tools/build.ps1
 ```
 
-See [VERSION](VERSION) and [CHANGELOG.md](CHANGELOG.md) for release history.
+Получится `AiMouseDictation.exe` в корне — один самодостаточный файл. Проверки:
 
-### 2. Get a Free Deepgram API Key (BYOK)
-1. Create a free account at [console.deepgram.com](https://console.deepgram.com) (Deepgram includes free starter credits — \$200 for new accounts).
-2. Paste your API key during the **AI Mouse Setup Wizard** (or in **Settings → API Keys & Advanced**).
-3. Your key stays strictly in your **macOS Keychain** and is sent only to `api.deepgram.com`.
-
-### 3. Permissions & First-Run Checklist
-1. **Quit `MicLink Pro`** so the vendor app doesn't intercept buttons or open Baidu.
-2. Follow the **AI Mouse Setup Wizard** (also re-openable anytime from the menu bar → **AI Mouse Setup Wizard…**):
-   - **Input Monitoring** — lets macOS deliver `0xA6` button & `0xA5` microphone packets from your mouse.
-   - **Microphone** — test either your **Mac Microphone** or **AI Mouse Built-in Mic (Bluetooth)** live with the waveform meter.
-   - **Accessibility** — lets Jot insert text and send Enter (`⏎`) at your cursor.
-3. Click once on your mouse Voice button to start hands-free dictation, click again to finish — or hold and release for Push-to-Talk!
-
----
-
-## Development & Tests
-
-```bash
-# Run all JotCore unit tests (IMA ADPCM, 5-button × 4-gesture HID/BLE protocol, Deepgram client, and upstream Jot tests)
-swift test --package-path JotCore
-
-# Build & ad-hoc sign release .app bundle via SwiftPM
-./scripts/build-spm.sh
+```
+dotnet run --project checks/AiMouseDictation.Checks -- unit
+dotnet run --project checks/AiMouseDictation.Checks -- wav запись.wav --coordinator
+dotnet run --project checks/AiMouseDictation.Checks -- handsfree 4
+dotnet run --project checks/AiMouseDictation.Checks -- mic 2
 ```
 
-> **Diagnostics:** Live hardware packet logs (including TX `IOHIDDeviceSetReport` status and RX `0xA5` audio headers) are written to `~/Library/Application Support/Jot/aimouse.log` (click **Open Log…** in **Settings → AI Mouse**).
+| Раскладка | Что там |
+|---|---|
+| `src/AiMouseDictation.Core` | ядро без интерфейса: HID и протокол мыши, звук, движки распознавания, очистка текста, координатор диктовки, вставка, история, словарь |
+| `src/AiMouseDictation.App` | приложение WPF: плашка, треи, окна, мастер, звуки |
+| `checks/AiMouseDictation.Checks` | консольные проверки |
+| `tools/build.ps1` | сборка одного exe |
+| `sounds/` | звуки интерфейса (Kenney, CC0) |
 
----
+## Лицензия и благодарности
 
-## Privacy
-
-- **Zero vendor/middleman servers**: Audio goes directly from your Mac to **Deepgram** (or **Google Gemini** if selected) using your own API key.
-- **No Chinese cloud endpoints**: `MicLink Pro`, Baidu, and iFlytek servers are never contacted.
-- **Local-only storage**: Recordings, history SQLite database, and personal dictionary stay strictly on your Mac.
-
----
-
-## Credits & License
-
-- Upstream project: **[Jot](https://github.com/google-gemini/jot-gemini-transcribe-macOS)** by [Ammaar Reshi](https://x.com/ammaar) (Copyright 2026 Google LLC).
-- Licensed under the **Apache License 2.0** — see [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-- This fork is an independent community project and is not affiliated with Google, Deepgram, MicLink, or VenFish.
+[Apache License 2.0](LICENSE). Этот проект — производная работа оригинального **Jot** (Copyright 2026 Google LLC, [google-gemini/jot-gemini-transcribe-macOS](https://github.com/google-gemini/jot-gemini-transcribe-macOS)) и форка [jot-aimouse-deepgram](https://github.com/FamousMonsterr/jot-aimouse-deepgram): дизайн, логика состояний, протокол мыши, промпты и интерфейс перенесены оттуда. Сторонние компоненты перечислены в [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

@@ -1,0 +1,287 @@
+using System.Windows;
+using System.Windows.Threading;
+using AiMouseDictation.App.Design;
+using AiMouseDictation.App.Sound;
+using AiMouseDictation.Core.Sessions;
+using AiMouseDictation.Core.Storage;
+
+namespace AiMouseDictation.App.Pill;
+
+public enum TrayVisual { Idle, Listening, Processing, Attention }
+
+/// <summary>User-facing texts of the pill and tray (Jot's strings, in Russian).</summary>
+public static class PillTexts
+{
+    public static string Error(FailureKind kind) => kind switch
+    {
+        FailureKind.NoAudio => "Микрофон мыши не прислал звук — попробуйте ещё раз",
+        FailureKind.NoMicrophone => "Микрофон не найден — подключите его или смените источник в настройках",
+        FailureKind.Audio => "Микрофон не запустился — попробуйте ещё раз",
+        FailureKind.Network => "Нет связи с облаком распознавания — сохранено в истории",
+        FailureKind.Auth => "Ключ API не подходит — проверьте настройки",
+        FailureKind.ModelAccess => "Модель недоступна для вашего ключа — проверьте настройки",
+        FailureKind.BadRequest => "Сервис отклонил запрос — сохранено в истории",
+        FailureKind.RateLimited => "Слишком много запросов — повторим позже",
+        FailureKind.QuotaExhausted => "Исчерпана квота по ключу — сохранено в истории",
+        FailureKind.Timeout => "Время ожидания истекло — сохранено в истории",
+        FailureKind.Validation => "Не удалось распознать",
+        FailureKind.SafetyBlocked => "Сервис отказался обработать эту фразу",
+        FailureKind.Storage => "Не удалось сохранить звук на диск",
+        FailureKind.Offline => "Нет сети — запись сохранена в истории",
+        _ => "Что-то пошло не так",
+    };
+
+    public static string CopiedToClipboard => "Скопировано — нажмите Ctrl+V";
+    public static string SwitchedApps => "Вы переключили окно — нажмите Ctrl+V";
+    public static string QueuedForRetry => "Нет сети — запись сохранена в истории и будет распознана позже";
+}
+
+/// <summary>Maps coordinator state to the pill, the tray icon and the earcons (Jot's DictationController).</summary>
+public sealed class PillController(DictationCoordinator coordinator, SettingsStore settings, EarconPlayer sounds)
+{
+    private readonly PillModel _model = new();
+    private readonly DispatcherTimer _elapsedTimer = new() { Interval = TimeSpan.FromSeconds(0.5) };
+    private readonly DispatcherTimer _dismissTimer = new();
+    private DateTimeOffset _sessionStartedAt;
+    private DateTimeOffset _processingAt;
+    private bool _slow;
+    private Notice? _queuedNotice;
+
+    public PillModel Model => _model;
+    public TrayVisual Tray { get; private set; }
+    public event Action<TrayVisual>? TrayChanged;
+
+    public void Attach(PillWindow window)
+    {
+        Window = window;
+        window.View.DotClick += () => coordinator.ToggleHandsFree();
+        window.View.StopClick += () => coordinator.Handle(HotkeyIntent.Finalize);
+        _elapsedTimer.Tick += (_, _) =>
+        {
+            _model.Elapsed = (DateTimeOffset.Now - _sessionStartedAt).TotalSeconds;
+            var slow = _model.State.Kind == PillKind.Processing && (DateTimeOffset.Now - _processingAt).TotalSeconds >= 3;
+            if (slow != _slow)
+            {
+                _slow = slow;
+                _model.Slow = slow;
+                window.Retarget();
+            }
+        };
+        _dismissTimer.Tick += (_, _) =>
+        {
+            _dismissTimer.Stop();
+            Derive();
+        };
+        coordinator.StateChanged += (previous, next) => Application.Current.Dispatcher.BeginInvoke(() => OnState(previous, next));
+        coordinator.NoticeRaised += notice => Application.Current.Dispatcher.BeginInvoke(() => ShowNotice(notice));
+        coordinator.PartialChanged += partial =>
+            Application.Current.Dispatcher.BeginInvoke(() =>
+            {
+                var changed = (partial.Length == 0) != (_model.Partial.Length == 0);
+                _model.Partial = partial;
+                if (changed)
+                    Window?.Retarget();
+                else
+                    Window?.View.InvalidateVisual();
+            });
+        coordinator.LevelChanged += level => _model.Level = level;
+        Theme.Changed += () => Window?.View.InvalidateVisual();
+    }
+
+    public PillWindow? Window { get; private set; }
+
+    /// <summary>Shows the pill in its resting state.</summary>
+    public void Start()
+    {
+        _model.Language = Badge(coordinator.ActiveLanguage);
+        SetIdle();
+        Window?.ShowPill();
+        SetTray(TrayVisual.Idle);
+    }
+
+    private static string Badge(string? language) => language?.ToUpperInvariant() switch
+    {
+        null or "" => "",
+        var l when l.StartsWith("RU") => "RU",
+        var l when l.StartsWith("EN") => "EN",
+        var l => l.Length > 3 ? l[..3] : l,
+    };
+
+    private void SetIdle()
+    {
+        _elapsedTimer.Stop();
+        _model.Partial = "";
+        _model.Elapsed = 0;
+        _model.State = settings.Read(s => s.ShowIdleIndicator) ? new PillState(PillKind.IdleDot) : new PillState(PillKind.Hidden);
+        Window?.Retarget();
+        Window?.SetClickThrough(false);
+    }
+
+    private void ApplyState(PillState state, bool clickThrough)
+    {
+        _model.State = state;
+        Window?.Retarget();
+        Window?.SetClickThrough(clickThrough);
+    }
+
+    private void ShowNotice(Notice notice)
+    {
+        _dismissTimer.Stop();
+        if (notice.Sound == NoticeSound.Success)
+            sounds.Play(Earcon.Success);
+        if (_model.State.Kind is PillKind.Listening && _model.State.Locked)
+        {
+            // Jot: during a locked session a short notice shows and then the pill returns to listening
+            ApplyState(new PillState(PillKind.Notice, Locked: true, Text: notice.Text), true);
+            ScheduleDismiss(notice.Duration, returnTo: new PillState(PillKind.Listening, Locked: true));
+            return;
+        }
+        ApplyState(new PillState(PillKind.Notice, Text: notice.Text), true);
+        ScheduleDismiss(notice.Duration, null);
+    }
+
+    private void ScheduleDismiss(TimeSpan delay, PillState? returnTo)
+    {
+        _returnTo = returnTo;
+        _dismissTimer.Interval = delay <= TimeSpan.Zero ? TimeSpan.FromMilliseconds(50) : delay;
+        _dismissTimer.Start();
+    }
+
+    private PillState? _returnTo;
+
+    private void Derive()
+    {
+        if (_returnTo is { } back)
+        {
+            _returnTo = null;
+            if (coordinator.State.Kind == DictationStateKind.Recording)
+            {
+                ApplyState(back, true);
+                return;
+            }
+        }
+        if (_queuedNotice is { } queued)
+        {
+            _queuedNotice = null;
+            ShowNotice(queued);
+            return;
+        }
+        if (coordinator.State.IsTerminal || coordinator.State.Kind == DictationStateKind.Idle)
+            SetIdle();
+    }
+
+    private void OnState(DictationState previous, DictationState next)
+    {
+        _dismissTimer.Stop();
+        _returnTo = null;
+        switch (next.Kind)
+        {
+            case DictationStateKind.Idle:
+                SetIdle();
+                SetTray(TrayVisual.Idle);
+                break;
+            case DictationStateKind.Warming:
+                _model.Language = Badge(coordinator.ActiveLanguage);
+                _model.Partial = "";
+                _model.Slow = false;
+                _slow = false;
+                ApplyState(new PillState(PillKind.Listening), true);
+                sounds.Play(Earcon.Start);
+                _sessionStartedAt = DateTimeOffset.Now;
+                _model.Elapsed = 0;
+                _elapsedTimer.Start();
+                Window?.RepositionTo(coordinator.TargetWindow);
+                SetTray(TrayVisual.Listening);
+                break;
+            case DictationStateKind.Recording:
+                if (next.Locked && !(previous.Kind == DictationStateKind.Recording && previous.Locked))
+                    sounds.Play(Earcon.Lock);
+                ApplyState(new PillState(PillKind.Listening, Locked: next.Locked), !next.Locked);
+                break;
+            case DictationStateKind.Finalizing:
+                _elapsedTimer.Stop();
+                _processingAt = DateTimeOffset.Now;
+                _model.Slow = false;
+                _slow = false;
+                ApplyState(new PillState(PillKind.Processing, Locked: next.Locked, Text: _model.Partial), true);
+                sounds.Play(Earcon.Stop);
+                SetTray(TrayVisual.Processing);
+                break;
+            case DictationStateKind.Transcribing or DictationStateKind.Inserting:
+                if (_model.State.Kind != PillKind.Processing)
+                    ApplyState(new PillState(PillKind.Processing, Text: _model.Partial), true);
+                break;
+            case DictationStateKind.Done:
+                SetTray(TrayVisual.Idle);
+                if (next.Outcome == Outcome.Silent)
+                    SetIdle();                 // the coordinator raises the notice right after
+                else
+                    HandleOutcome(next.Outcome);
+                break;
+            case DictationStateKind.Cancelled:
+                if (coordinator.SessionPressedAt is { } pressed && (DateTimeOffset.Now - pressed).TotalSeconds > 0.5)
+                    sounds.Play(Earcon.Cancel);
+                SetIdle();
+                SetTray(TrayVisual.Idle);
+                break;
+            case DictationStateKind.Failed:
+                if (next.Failure is FailureKind.Auth or FailureKind.ModelAccess)
+                    SetTray(TrayVisual.Attention);
+                else
+                    SetTray(TrayVisual.Idle);
+                _elapsedTimer.Stop();
+                ApplyState(new PillState(PillKind.Error, Text: PillTexts.Error(next.Failure ?? FailureKind.Unknown)), true);
+                sounds.Play(Earcon.Error);
+                ScheduleDismiss(TimeSpan.FromSeconds(6), null);
+                break;
+        }
+    }
+
+    private void HandleOutcome(Outcome? outcome)
+    {
+        switch (outcome)
+        {
+            case Outcome.Inserted:
+                var words = coordinator.LastResult?.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length ?? 0;
+                ApplyState(new PillState(PillKind.Success, Words: words), true);
+                sounds.Play(Earcon.Success);
+                ScheduleDismiss(TimeSpan.FromSeconds(0.7), null);
+                break;
+            case Outcome.CopiedToClipboard:
+                ApplyState(new PillState(PillKind.Notice, Text: PillTexts.CopiedToClipboard), true);
+                sounds.Play(Earcon.Success);
+                ScheduleDismiss(TimeSpan.FromSeconds(4), null);
+                break;
+            case Outcome.AwaitingChip:
+                ApplyState(new PillState(PillKind.Notice, Text: PillTexts.SwitchedApps), true);
+                ScheduleDismiss(TimeSpan.FromSeconds(5), null);
+                break;
+            case Outcome.QueuedForRetry:
+                ApplyState(new PillState(PillKind.Notice, Text: PillTexts.QueuedForRetry), true);
+                ScheduleDismiss(TimeSpan.FromSeconds(4), null);
+                break;
+            case Outcome.HeldForSecureField:
+                ApplyState(new PillState(PillKind.Notice, Text: "Здесь нельзя вставить — сохранено в истории"), true);
+                ScheduleDismiss(TimeSpan.FromSeconds(4), null);
+                break;
+            default:
+                SetIdle();
+                break;
+        }
+    }
+
+    private void SetTray(TrayVisual visual)
+    {
+        if (Tray == visual)
+            return;
+        Tray = visual;
+        TrayChanged?.Invoke(visual);
+    }
+
+    /// <summary>Re-reads the settings that affect the resting state.</summary>
+    public void SettingsChanged(string name)
+    {
+        if (name == nameof(AppSettings.ShowIdleIndicator) && _model.State.Kind is PillKind.IdleDot or PillKind.Hidden)
+            SetIdle();
+    }
+}

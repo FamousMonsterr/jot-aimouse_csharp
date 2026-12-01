@@ -1,39 +1,32 @@
 # Third-party notices
 
-## Fonts
+This project is a Windows rewrite of open-source work by others. Their licences apply to the parts described below.
 
-### Google Sans Flex
-- File: `App/Resources/Fonts/GoogleSansFlex/GoogleSansFlex-Regular.ttf` (variable font)
-- Copyright: Google LLC / Font Bureau (David Berlow)
-- License: SIL Open Font License 1.1 — see `App/Resources/Fonts/GoogleSansFlex/OFL-GoogleSansFlex.txt`
-- Source: served via Google Fonts (fonts.google.com/specimen/Google+Sans+Flex); binary
-  pinned in-repo. The font is used unmodified (the OFL Reserved Font Name clause
-  requires renaming if modified).
+## Jot — Copyright 2026 Google LLC
 
-### Google Sans Code
-- File: `App/Resources/Fonts/GoogleSansCode/GoogleSansCode-VF.ttf` (variable font, v7.001)
-- Copyright: Google LLC
-- License: SIL Open Font License 1.1 — see `App/Resources/Fonts/GoogleSansCode/OFL-GoogleSansCode.txt`
-- Source: github.com/googlefonts/googlesans-code (release v7.001), unmodified.
+* Repository: https://github.com/google-gemini/jot-gemini-transcribe-macOS
+* Licence: Apache License 2.0
+* Used: the whole design of the app — the dictation state machine and coordinator, the pill HUD and its motion, the formatting prompt and validation gate, the dictionary, the AI-mouse protocol and button table, the Deepgram and Gemini clients, history/retry/recovery behaviour — ported to C# from the Swift sources.
+* Fork this port was made from: https://github.com/FamousMonsterr/jot-aimouse-deepgram (Apache License 2.0), whose AiMouse HID/BLE driver and five-button matrix are the basis of `src/AiMouseDictation.Core/Mouse`.
 
-## Sounds
+## Hardcodet.NotifyIcon.Wpf — Copyright (c) Philipp Sumi
 
-None — no third-party audio ships in this app. The earcons are original works,
-synthesized from scratch by `scripts/generate-earcons.py` (sine fundamentals plus
-soft harmonics; no samples, no recorded material) and covered by this
-repository's Apache 2.0 license. See `App/Resources/Sounds/ATTRIBUTION.md`.
+* https://github.com/hardcodet/wpf-notifyicon
+* Licence: MIT
+* Used: the notification-area icon (`src/AiMouseDictation.App/Tray`).
 
-## Swift packages
+## NAudio (NAudio.Core, NAudio.Wasapi) — Copyright (c) Mark Heath & contributors
 
-| Package | License |
-|---|---|
-| [KeyboardShortcuts](https://github.com/sindresorhus/KeyboardShortcuts) (sindresorhus) | MIT |
-| [Sauce](https://github.com/Clipy/Sauce) (Clipy) | MIT |
-| [GRDB.swift](https://github.com/groue/GRDB.swift) (Gwendal Roué) | MIT |
-| [Sparkle](https://github.com/sparkle-project/Sparkle) (from M8) | Sparkle License (permissive, MIT-style) |
+* https://github.com/naudio/NAudio
+* Licence: MIT
+* Used: computer-microphone capture over WASAPI (`src/AiMouseDictation.Core/Audio/SystemMicrophoneCapture.cs`).
 
-## Trademarks
+## Interface Sounds — Kenney (www.kenney.nl)
 
-"Google", the Google logo, the Gemini spark, and related marks are trademarks of
-Google LLC. This repository ships no Google logo assets; the app icon and menu bar
-glyph are original works.
+* https://kenney.nl/assets/interface-sounds
+* Licence: Creative Commons Zero (CC0 1.0 Universal), public domain dedication
+* Used: six interface earcons in `sounds/` (`start`, `lock`, `stop`, `cancel`, `success`, `error`), converted from OGG to WAV. The original licence text is in `sounds/LICENSE-Kenney.txt`.
+
+## MicLink cloud
+
+Recognition through the MicLink cloud is an unofficial use of a vendor service; this project is not affiliated with MicLink, VenFish or the mouse vendor.
