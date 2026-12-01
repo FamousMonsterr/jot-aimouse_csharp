@@ -1,5 +1,11 @@
 # Changelog
 
+## win-v0.1.5 — 2026-12-01
+
+* **Fixed: the app crashed (heap corruption, `0xc0000374`) when a dictation was inserted or a phrase was chosen from the quick menu.** Reports from the mouse were read with an overlapped `ReadFile` into a buffer that was pinned only for the duration of the call: while a report was awaited, the garbage collector could move the buffer, and the driver then wrote the report into whatever object occupied the old address. That moment is exactly the end of a dictation (acknowledgements arrive while the text is being inserted and memory is being allocated). The buffers are now pinned for the lifetime of the connection and the `OVERLAPPED` structures live outside the managed heap; a cancelled read is waited for before its buffer is reused. A check reproduces the old behaviour on a pipe and guards the new one in every build.
+* **Fixed: the resting pill did not expand on hover** — only the «Диктовать» label appeared next to the dot, because the animation clock was stopped while the pill was idle. The dot now blooms into the capsule as in Jot: the microphone and the label fade in inside the growing frame and are clipped to it, so nothing sticks out; it shrinks back when the pointer leaves.
+* **One copy in the tray.** Starting the program again while it is already running now opens the window of the running copy (History) instead of showing a message. A test copy (`--demo-*`, `--gallery`, `--settings`) gets an orange dot on its tray icon and «тестовая копия» in its tooltip, so it is never mistaken for the real one. After an update the old process always ends (a watchdog takes its tray icon along), leaving exactly one icon for the new version.
+
 ## win-v0.1.4 — 2026-12-01
 
 * **In-app updates.** «О программе» shows the version and checks GitHub releases (automatically 20 s after launch and every 6 hours, or on request). When a newer version exists: a tray balloon, a tray menu item and a card with the release notes and «Скачать и обновить». The exe is downloaded from the release, its size and SHA-256 are verified, and «Перезапустить и обновить» hands over to the new file, which waits for the old process to exit, replaces it and starts the new version. Nothing is downloaded without a click.
