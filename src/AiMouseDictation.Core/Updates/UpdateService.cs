@@ -137,6 +137,8 @@ public sealed class UpdateService(string repository, string currentVersion)
     public static Process LaunchInstaller(string downloadedExe, bool startAfter = true)
     {
         var target = Environment.ProcessPath ?? "";
+        // Tests set AIMOUSE_UPDATE_NO_START=1 so the sandbox copy is replaced but not launched.
+        startAfter &= Environment.GetEnvironmentVariable("AIMOUSE_UPDATE_NO_START") != "1";
         var info = new ProcessStartInfo(downloadedExe)
         {
             UseShellExecute = true,

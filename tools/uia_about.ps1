@@ -6,6 +6,7 @@ param(
   [Parameter(Mandatory)][int]$ProcessId,
   [Parameter(Mandatory)][string]$OutDir,
   [switch]$Download,
+  [switch]$Install,
   [int]$TimeoutSec = 300
 )
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -96,4 +97,11 @@ if ($Download) {
   "ABOUT step 2: " + ((Get-StatusTexts) -join " | ") + " after $([int]$sw.Elapsed.TotalSeconds) s"
   Save-Shots "about_3_downloaded"
   "ABOUT: install button present: " + [bool](Find-Button "Перезапустить и обновить")
+  $inst = Find-Button "Перезапустить и обновить"
+  if ($Install -and $inst) {
+    $inst.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    "ABOUT: pressed «Перезапустить и обновить»"
+    try { Wait-Process -Id $ProcessId -Timeout 30 -ErrorAction Stop } catch { }
+    "ABOUT: app exited: " + -not [bool](Get-Process -Id $ProcessId -ErrorAction SilentlyContinue)
+  }
 }
