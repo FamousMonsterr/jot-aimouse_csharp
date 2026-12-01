@@ -1,4 +1,5 @@
 using AiMouseDictation.Core.Input;
+using System.Diagnostics;
 using System.IO;
 using AiMouseDictation.App.Design;
 using AiMouseDictation.Core;
@@ -63,6 +64,17 @@ public partial class App : Application
         AppLog.Info($"start {Environment.ProcessPath} ({string.Join(' ', args)})");
         paths.SoundsDir = ResolveSoundsDir();
         UnpackSounds(paths.SoundsDir);
+
+        // `--quit` (the setup, scripts): ask the running copy to exit and wait for it. Exit code 0 when it listened.
+        if (args.Contains("--quit"))
+        {
+            var signalled = SingleInstance.QuitRunning();
+            var name = Path.GetFileNameWithoutExtension(Environment.ProcessPath);
+            for (var i = 0; signalled && i < 50 && Process.GetProcessesByName(name).Any(p => p.Id != Environment.ProcessId); i++)   // only copies that listen are waited for
+                Thread.Sleep(200);
+            AppLog.Info($"quit requested: {(signalled ? "the running copy was asked to exit" : "no running copy that listens (older than 0.1.9)")}");
+            Environment.Exit(signalled ? 0 : 1);           // nothing has been created yet at this point
+        }
 
         var demoRun = args.Any(a => a.StartsWith("--demo", StringComparison.Ordinal) || a == "--gallery" || a.StartsWith("--settings", StringComparison.Ordinal));
         if (!SingleInstance.TryAcquire(demoRun ? $@"Local\AiMouseDictation.Tray.Test.{Environment.ProcessId}" : null))
@@ -149,7 +161,9 @@ public partial class App : Application
         var ctx = new AppContext(paths, settings, history, hub, router, coordinator, insertion, tracker, pill, tray, sounds, engines, dictionary, retry, updates);
         _ctx = ctx;
         if (!demoRun)
-            SingleInstance.ListenForActivation(() => Dispatcher.BeginInvoke(new Action(() => ctx.OpenPage("history"))));
+            SingleInstance.ListenForActivation(
+                () => Dispatcher.BeginInvoke(new Action(() => ctx.OpenPage("history"))),
+                () => Dispatcher.BeginInvoke(new Action(() => { AppLog.Info("quit requested (--quit): exiting"); ExitApp(); })));
         ctx.OpenPageRequested = page => Dispatcher.BeginInvoke(() =>
         {
             if (_main is null)

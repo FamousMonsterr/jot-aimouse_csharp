@@ -1,5 +1,10 @@
 # Changelog
 
+## win-v0.1.9 — 2026-12-01
+
+* **New: the installer**, `AiMouseDictation-Setup-<version>.exe`, next to the portable `AiMouseDictation.exe`, which stays as it is. It installs into Program Files (or «only for me», without administrator rights - the choice is offered), creates the «Диктовка AiMouse» folder in Start with shortcuts, an optional desktop shortcut and an optional Start-with-Windows entry, and registers a normal uninstall entry (Settings → Apps) that can also remove the settings and the history on request. Before replacing files it asks a running copy to exit (the new `--quit` command, understood from 0.1.9 on); an older copy is asked to be closed by hand.
+* A copy installed for everyone lives in Program Files, where only an elevated installer may write: for it «Скачать и обновить» downloads the setup and runs it silently - Windows asks for permission once - and the program restarts updated. Portable and «only for me» copies keep replacing their own exe. The About page now says how the copy was put on the computer: «портативная версия», «установлена» or «установлена для всех пользователей».
+* `AiMouseDictation.exe --quit` closes the running copy the normal way (for installers and scripts).
 ## win-v0.1.8 — 2026-12-01
 
 * **Fixed: dragging the pill sent it to the left edge of the screen and it stayed there.** While the left button was held, the pointer position was read through a wrongly declared structure (floating point instead of two integers), so the coordinates were garbage and the pill was pushed against the edge. Dragging now moves the pill exactly as far as the pointer travels, in every direction (verified with real mouse input both ways).

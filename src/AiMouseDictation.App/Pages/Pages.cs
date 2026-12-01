@@ -565,7 +565,7 @@ public static class Pages
 
         void Refresh()
         {
-            version.Text = "Версия " + updates.CurrentVersion + (updates.IsDeveloperBuild ? " · сборка разработчика" : "");
+            version.Text = "Версия " + updates.CurrentVersion + (updates.IsDeveloperBuild ? " · сборка разработчика · " : " · ") + UpdateService.Describe(UpdateService.DetectInstallMode());
             progress.Visibility = Visibility.Collapsed;
             notes.Visibility = Visibility.Collapsed;
             check.Visibility = Visibility.Visible;

@@ -81,7 +81,10 @@ public sealed class UpdateCoordinator(UpdateService service, Action beforeRestar
                 Progress = p;
                 Application.Current.Dispatcher.BeginInvoke(() => Changed?.Invoke());
             }), ct);
-            Set(UpdateStatus.ReadyToInstall, "Скачано. Перезапустите программу, чтобы применить обновление.");
+            // A copy in Program Files is updated by the setup: Windows will ask for permission.
+            Set(UpdateStatus.ReadyToInstall, Path.GetFileName(DownloadedPath).StartsWith(UpdateService.SetupAssetPrefix, StringComparison.Ordinal)
+                ? "Скачано. Обновление выполнит установщик — Windows запросит разрешение."
+                : "Скачано. Перезапустите программу, чтобы применить обновление.");
         }
         catch (Exception e) when (e is HttpRequestException or TaskCanceledException or InvalidDataException or IOException or InvalidOperationException)
         {

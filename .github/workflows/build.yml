@@ -1,4 +1,4 @@
-# Build the single-file Windows exe on every push and attach it to tagged releases.
+# Build the single-file Windows exe (portable) and the installer on every push; attach both to tagged releases.
 name: build
 
 on:
@@ -39,6 +39,20 @@ jobs:
           path: AiMouseDictation.exe
           if-no-files-found: error
 
+      # The installer (Inno Setup) around the exe just built; the exe itself stays the portable version.
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress --limit-output
+          ./tools/build-installer.ps1 -Exe AiMouseDictation.exe
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AiMouseDictation-setup
+          path: publish/installer/*.exe
+          if-no-files-found: error
+
       - name: Attach to release
         if: startsWith(github.ref, 'refs/tags/win-v')
         env:
@@ -51,5 +65,6 @@ jobs:
           $sizeMb = [math]::Round($exe.Length / 1MB)
           ./tools/release-notes.ps1 -Tag $TAG -SizeMB $sizeMb -Out release-notes.md    # this version's changelog section + install guide
           $title = "Jot for Windows — AiMouse AI mice $TAG"
-          if (gh release view $TAG 2>$null) { gh release upload $TAG AiMouseDictation.exe --clobber; gh release edit $TAG --title $title --notes-file release-notes.md }
-          else { gh release create $TAG AiMouseDictation.exe --title $title --notes-file release-notes.md }
+          $setup = (Get-ChildItem publish\installer\*.exe | Select-Object -First 1).FullName
+          if (gh release view $TAG 2>$null) { gh release upload $TAG AiMouseDictation.exe $setup --clobber; gh release edit $TAG --title $title --notes-file release-notes.md }
+          else { gh release create $TAG AiMouseDictation.exe $setup --title $title --notes-file release-notes.md }

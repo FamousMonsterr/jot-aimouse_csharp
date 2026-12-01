@@ -4,12 +4,28 @@ using System.Net.Http.Headers;
 using System.Reflection;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Microsoft.Win32;
 
 namespace AiMouseDictation.Core.Updates;
 
-/// <summary>A GitHub release that carries the Windows exe.</summary>
-public sealed record ReleaseInfo(Version Version, string Tag, DateTimeOffset Published, string Notes, string PageUrl, string AssetName, string AssetUrl, long AssetSize, string? Sha256)
+/// <summary>One file of a release, as GitHub lists it.</summary>
+public sealed record ReleaseAsset(string Name, string Url, long Size, string? Sha256);
+
+/// <summary>How this copy was put on the computer.</summary>
+public enum InstallMode
 {
+    /// <summary>A single exe anywhere (Downloads, a stick): it updates by replacing itself.</summary>
+    Portable,
+    /// <summary>Installed by the setup for the current user only (no administrator rights): updates by replacing itself.</summary>
+    PerUser,
+    /// <summary>Installed by the setup for everyone into Program Files: only the setup (elevated) may replace it.</summary>
+    PerMachine,
+}
+
+/// <summary>A GitHub release that carries the Windows exe (portable) and, optionally, the setup.</summary>
+public sealed record ReleaseInfo(Version Version, string Tag, DateTimeOffset Published, string Notes, string PageUrl, string AssetName, string AssetUrl, long AssetSize, string? Sha256, ReleaseAsset? Setup = null)
+{
+    public ReleaseAsset Exe => new(AssetName, AssetUrl, AssetSize, Sha256);
     public override string ToString() => Tag;
 }
 
@@ -19,6 +35,10 @@ public sealed class UpdateService(string repository, string currentVersion)
 {
     public const string Repository = "FamousMonsterr/jot-aimouse_csharp";
     public const string AssetName = "AiMouseDictation.exe";
+    /// <summary>The setup on releases is called AiMouseDictation-Setup-&lt;version&gt;.exe.</summary>
+    public const string SetupAssetPrefix = "AiMouseDictation-Setup-";
+    /// <summary>The setup's entry among the installed programs: AppId + "_is1", under HKLM (everyone) or HKCU (this user).</summary>
+    public const string UninstallKeyName = "{8E0D5C2A-7B4F-4E6A-9C3D-1A2B3C4D5E6F}_is1";
     private static readonly Regex TagPattern = new(@"^win-v(\d+)\.(\d+)\.(\d+)$", RegexOptions.Compiled);
 
     public string CurrentVersion { get; } = currentVersion;
@@ -67,6 +87,20 @@ public sealed class UpdateService(string repository, string currentVersion)
             : default;
         if (asset.ValueKind != JsonValueKind.Object)
             return null;                                     // release without the exe yet
+        // The setup is optional: a copy installed for everyone updates through it (see ChooseAsset).
+        var setup = assets.ValueKind == JsonValueKind.Array
+            ? assets.EnumerateArray().FirstOrDefault(a => a.TryGetProperty("name", out var sn) && sn.GetString() is { } sname && sname.StartsWith(SetupAssetPrefix, StringComparison.Ordinal) && sname.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            : default;
+        ReleaseAsset? setupAsset = null;
+        if (setup.ValueKind == JsonValueKind.Object)
+        {
+            var setupDigest = setup.TryGetProperty("digest", out var sd) && sd.ValueKind == JsonValueKind.String ? sd.GetString() : null;
+            setupAsset = new ReleaseAsset(
+                setup.TryGetProperty("name", out var sn2) && sn2.ValueKind == JsonValueKind.String ? sn2.GetString() ?? "" : "",
+                setup.TryGetProperty("browser_download_url", out var su) && su.ValueKind == JsonValueKind.String ? su.GetString() ?? "" : "",
+                setup.TryGetProperty("size", out var ss) && ss.ValueKind == JsonValueKind.Number && ss.TryGetInt64(out var ssize) ? ssize : 0,
+                setupDigest is { Length: > 7 } && setupDigest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase) ? setupDigest[7..] : null);
+        }
         string? digest = asset.TryGetProperty("digest", out var d) && d.ValueKind == JsonValueKind.String ? d.GetString() : null;
         return new ReleaseInfo(
             new Version(int.Parse(match.Groups[1].Value), int.Parse(match.Groups[2].Value), int.Parse(match.Groups[3].Value)),
@@ -77,8 +111,42 @@ public sealed class UpdateService(string repository, string currentVersion)
             AssetName,
             asset.TryGetProperty("browser_download_url", out var u) && u.ValueKind == JsonValueKind.String ? u.GetString() ?? "" : "",
             asset.TryGetProperty("size", out var s) && s.ValueKind == JsonValueKind.Number && s.TryGetInt64(out var size) ? size : 0,
-            digest is { Length: > 7 } && digest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase) ? digest[7..] : null);
+            digest is { Length: > 7 } && digest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase) ? digest[7..] : null,
+            setupAsset);
     }
+
+    /// <summary>Reads the setup's own record of where this copy was installed from.</summary>
+    public static InstallMode DetectInstallMode()
+    {
+        if (Environment.ProcessPath is not { } exe || Path.GetDirectoryName(exe) is not { } folder)
+            return InstallMode.Portable;
+        foreach (var (hive, mode) in new[] { (Registry.LocalMachine, InstallMode.PerMachine), (Registry.CurrentUser, InstallMode.PerUser) })
+        {
+            try
+            {
+                using var key = hive.OpenSubKey($@"Software\Microsoft\Windows\CurrentVersion\Uninstall\{UninstallKeyName}");
+                if (key?.GetValue("InstallLocation") is string location && SameFolder(location, folder))
+                    return mode;
+            }
+            catch { }
+        }
+        return InstallMode.Portable;
+    }
+
+    private static bool SameFolder(string a, string b) =>
+        string.Equals(a.TrimEnd('\\', '/'), b.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>What the update downloads: a copy in Program Files is replaced by the setup (Windows asks for
+    /// permission once); every other copy replaces its own exe without a prompt.</summary>
+    public static ReleaseAsset ChooseAsset(ReleaseInfo release) =>
+        release.Setup is { } setup && DetectInstallMode() == InstallMode.PerMachine ? setup : release.Exe;
+
+    public static string Describe(InstallMode mode) => mode switch
+    {
+        InstallMode.PerMachine => "установлена для всех пользователей",
+        InstallMode.PerUser => "установлена",
+        _ => "портативная версия",
+    };
 
     /// <summary>True when the release is newer than the running build.</summary>
     public bool IsNewer(ReleaseInfo release) => release.Version > NumericVersion(CurrentVersion);
@@ -93,13 +161,14 @@ public sealed class UpdateService(string repository, string currentVersion)
         {
             try { File.Delete(stale); } catch { }
         }
-        var path = Path.Combine(UpdateFolder, AssetName);
+        var asset = ChooseAsset(release);
+        var path = Path.Combine(UpdateFolder, asset.Name);
         using var client = new HttpClient { Timeout = TimeSpan.FromMinutes(20) };
         client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("AiMouseDictation", RunningVersion));
-        using var response = await client.GetAsync(release.AssetUrl, HttpCompletionOption.ResponseHeadersRead, ct);
+        using var response = await client.GetAsync(asset.Url, HttpCompletionOption.ResponseHeadersRead, ct);
         if (!response.IsSuccessStatusCode)
             throw new HttpRequestException($"GitHub: HTTP {(int)response.StatusCode}");
-        var total = response.Content.Headers.ContentLength ?? release.AssetSize;
+        var total = response.Content.Headers.ContentLength ?? asset.Size;
         await using (var source = await response.Content.ReadAsStreamAsync(ct))
         await using (var target = new FileStream(path + ".part", FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16, useAsync: true))
         {
@@ -114,12 +183,12 @@ public sealed class UpdateService(string repository, string currentVersion)
             }
         }
         var size = new FileInfo(path + ".part").Length;
-        if (release.AssetSize > 0 && size != release.AssetSize)
+        if (asset.Size > 0 && size != asset.Size)
         {
             File.Delete(path + ".part");
             throw new InvalidDataException($"Скачан неполный файл ({size:N0} из {release.AssetSize:N0} байт)");
         }
-        if (release.Sha256 is { } expected)
+        if (asset.Sha256 is { } expected)
         {
             await using var stream = File.OpenRead(path + ".part");
             var actual = await System.Security.Cryptography.SHA256.HashDataAsync(stream, ct);
@@ -133,18 +202,22 @@ public sealed class UpdateService(string repository, string currentVersion)
         return path;
     }
 
-    /// <summary>Starts the downloaded exe as the installer and returns; the caller must then exit.</summary>
-    public static Process LaunchInstaller(string downloadedExe, bool startAfter = true)
+    /// <summary>Starts the downloaded file and returns; the caller must then exit. The exe runs with
+    /// <c>--apply-update</c>; the setup runs silently into the same folder (it closes the running copy itself,
+    /// asks Windows for permission and restarts the program).</summary>
+    public static Process LaunchInstaller(string downloadedFile, bool startAfter = true)
     {
-        var target = Environment.ProcessPath ?? "";
         // Tests set AIMOUSE_UPDATE_NO_START=1 so the sandbox copy is replaced but not launched.
         startAfter &= Environment.GetEnvironmentVariable("AIMOUSE_UPDATE_NO_START") != "1";
-        var info = new ProcessStartInfo(downloadedExe)
+        var info = new ProcessStartInfo(downloadedFile)
         {
             UseShellExecute = true,
-            WorkingDirectory = Path.GetDirectoryName(downloadedExe) ?? "",
-            Arguments = $"--apply-update \"{target}\" {Environment.ProcessId}{(startAfter ? "" : " --no-start")}",
+            WorkingDirectory = Path.GetDirectoryName(downloadedFile) ?? "",
         };
+        if (Path.GetFileName(downloadedFile).StartsWith(SetupAssetPrefix, StringComparison.Ordinal))
+            info.Arguments = "/SILENT /NORESTART /ALLUSERS" + (startAfter ? "" : " /START=0");
+        else
+            info.Arguments = $"--apply-update \"{Environment.ProcessPath}\" {Environment.ProcessId}{(startAfter ? "" : " --no-start")}";
         return Process.Start(info) ?? throw new InvalidOperationException("не удалось запустить обновлённый файл");
     }
 
