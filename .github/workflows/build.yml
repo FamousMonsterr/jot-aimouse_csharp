@@ -44,6 +44,7 @@ jobs:
           TAG: ${{ github.ref_name }}
         shell: pwsh
         run: |
+          $TAG = $env:TAG          # PowerShell reads environment variables through $env:
           $exe = Get-Item AiMouseDictation.exe
           # Release notes go through a file: multi-line text on the command line is misparsed by gh on Windows.
           $notes = @"
