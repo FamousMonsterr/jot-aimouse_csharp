@@ -11,7 +11,9 @@ using AiMouseDictation.Core.History;
 using AiMouseDictation.Core.Input;
 using AiMouseDictation.Core.Mouse;
 using AiMouseDictation.Core.Platform;
+using AiMouseDictation.App.Updates;
 using AiMouseDictation.Core.Sessions;
+using AiMouseDictation.Core.Updates;
 using AiMouseDictation.Core.Storage;
 
 namespace AiMouseDictation.App.Pages;
@@ -524,15 +526,120 @@ public static class Pages
 
     private static UIElement About(AppContext ctx)
     {
-        var version = System.Reflection.Assembly.GetEntryAssembly()?.GetName().Version?.ToString(3) ?? "?";
+        var updates = ctx.Updates;
+        var version = new TextBlock { FontSize = JotUI.Title, FontWeight = FontWeights.Medium, Margin = new Thickness(0, JotUI.Xxs, 0, 0) };
+        version.SetResourceReference(TextBlock.ForegroundProperty, "Brush.OnSurface");
+        var status = Ui.Text("", JotUI.Body, wrap: true);
+        var progress = new ProgressBar { Minimum = 0, Maximum = 1, Height = 8, Margin = new Thickness(0, JotUI.Xs, 0, JotUI.Xs), Visibility = Visibility.Collapsed };
+        var notes = new TextBox
+        {
+            IsReadOnly = true,
+            AcceptsReturn = true,
+            TextWrapping = TextWrapping.Wrap,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Height = 230,
+            FontSize = JotUI.Body,
+            Padding = new Thickness(JotUI.S),
+            Margin = new Thickness(0, JotUI.Xs, 0, JotUI.Xs),
+            Visibility = Visibility.Collapsed,
+        };
+        var check = Ui.Button("Проверить обновления", () => _ = updates.CheckAsync(automatic: false));
+        var download = Ui.Button("Скачать и обновить", () => _ = updates.DownloadAsync(), primary: true);
+        var install = Ui.Button("Перезапустить и обновить", () => updates.InstallAndRestart(), primary: true);
+        var page = Ui.Button("Открыть страницу релиза", () =>
+        {
+            if (updates.Release is { PageUrl.Length: > 0 } release)
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(release.PageUrl) { UseShellExecute = true });
+        });
+        var buttons = new WrapPanel { Orientation = Orientation.Horizontal };
+        foreach (var button in new[] { check, download, install, page })
+            buttons.Children.Add(button);
+        var updateCard = Ui.Card("Обновления", Ui.Stack(version, status, progress, notes, buttons),
+            Ui.Subtitle("Программа сама проверяет обновления при запуске и каждые 6 часов. Скачивает и устанавливает только по вашей команде: файл с GitHub заменяет запущенную программу и перезапускает её."));
+
+        void Refresh()
+        {
+            version.Text = "Версия " + updates.CurrentVersion + (updates.IsDeveloperBuild ? " · сборка разработчика" : "");
+            progress.Visibility = Visibility.Collapsed;
+            notes.Visibility = Visibility.Collapsed;
+            check.Visibility = Visibility.Visible;
+            download.Visibility = Visibility.Collapsed;
+            install.Visibility = Visibility.Collapsed;
+            page.Visibility = Visibility.Collapsed;
+            check.IsEnabled = true;
+            switch (updates.Status)
+            {
+                case UpdateStatus.Idle:
+                    status.Text = "Последняя проверка: не проводилась.";
+                    break;
+                case UpdateStatus.Checking:
+                    status.Text = "Проверяю…";
+                    check.IsEnabled = false;
+                    break;
+                case UpdateStatus.UpToDate:
+                    status.Text = updates.Message;
+                    break;
+                case UpdateStatus.Available:
+                    status.Text = $"Доступна версия {updates.Release!.Version} · выпущена {updates.Release.Published.ToLocalTime():d MMMM}" +
+                                  (updates.LastCheck is { } checkedAt ? $" (проверено в {checkedAt:HH:mm})" : "");
+                    notes.Text = PlainNotes(updates.Release.Notes);
+                    notes.Visibility = Visibility.Visible;
+                    download.Visibility = Visibility.Visible;
+                    page.Visibility = Visibility.Visible;
+                    break;
+                case UpdateStatus.Downloading:
+                    status.Text = $"Скачиваю… {updates.Progress:P0}";
+                    progress.Value = updates.Progress;
+                    progress.Visibility = Visibility.Visible;
+                    check.Visibility = Visibility.Collapsed;
+                    break;
+                case UpdateStatus.ReadyToInstall:
+                    status.Text = "Скачано и проверено. Программа перезапустится с новой версией.";
+                    install.Visibility = Visibility.Visible;
+                    check.Visibility = Visibility.Collapsed;
+                    break;
+                case UpdateStatus.Failed:
+                    status.Text = updates.Message;
+                    break;
+            }
+        }
+
+        updates.Changed += Refresh;
+        updateCard.Loaded += (_, _) => Refresh();
+        updateCard.Unloaded += (_, _) => updates.Changed -= Refresh;
+        Refresh();
+
         var body = Ui.Stack(
+            updateCard,
             Ui.Card("Диктовка AiMouse",
-                Ui.Text("Версия " + version, JotUI.Body),
+                Ui.Text("Версия " + updates.CurrentVersion, JotUI.Body),
                 Ui.Text("Полный перенос Jot AI Mouse (форк Jot, Apache License 2.0) под Windows — для мыши AiMouse M108L и диктовки по-русски и по-английски.", JotUI.Body, wrap: true),
-                Ui.Text("Звуки интерфейса: Kenney «Interface Sounds», CC0. Папка sounds\\ — файлы можно заменить своими.", JotUI.Body, wrap: true)),
+                Ui.Text("Звуки интерфейса: Kenney «Interface Sounds», CC0. Папка sounds\\ — файлы можно заменить своими.", JotUI.Body, wrap: true),
+                Ui.Button("Страница проекта на GitHub", () => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://github.com/" + Core.Updates.UpdateService.Repository) { UseShellExecute = true }))),
             Ui.Card("Данные",
                 Ui.Text($"Настройки, история и журнал: {ctx.Paths.Root}", JotUI.Body, wrap: true),
                 Ui.Button("Открыть папку", () => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", ctx.Paths.Root) { UseShellExecute = true }))));
         return Ui.Page("О программе", body);
+    }
+
+    /// <summary>Release notes for display: Markdown markup reduced to readable plain text.</summary>
+    private static string PlainNotes(string markdown)
+    {
+        var lines = markdown.Replace("\r\n", "\n").Split('\n');
+        var output = new List<string>();
+        foreach (var raw in lines)
+        {
+            var line = raw.TrimEnd();
+            if (line.StartsWith("```", StringComparison.Ordinal))
+                continue;
+            if (line.StartsWith('#'))
+                line = line.TrimStart('#').Trim();
+            line = System.Text.RegularExpressions.Regex.Replace(line, @"\*\*(?<t>[^*]+)\*\*", "${t}");
+            line = System.Text.RegularExpressions.Regex.Replace(line, @"`(?<t>[^`]+)`", "${t}");
+            line = System.Text.RegularExpressions.Regex.Replace(line, @"\[(?<t>[^\]]+)\]\((?<u>[^)]+)\)", "${t} (${u})");
+            output.Add(line);
+        }
+        var text = string.Join(Environment.NewLine, output);
+        return text.Length > 6000 ? text[..6000] + "…" : text;
     }
 }

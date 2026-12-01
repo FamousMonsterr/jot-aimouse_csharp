@@ -26,7 +26,8 @@ public sealed class AppContext(
     AiMouseDictation.App.Sound.EarconPlayer sounds,
     AiMouseDictation.Core.Engines.EngineFactory engines,
     AiMouseDictation.Core.Dictionary.DictionaryStore dictionary,
-    AiMouseDictation.Core.History.RetryQueue retry)
+    AiMouseDictation.Core.History.RetryQueue retry,
+    AiMouseDictation.App.Updates.UpdateCoordinator updates)
 {
     public AppPaths Paths { get; } = paths;
     public SettingsStore Settings { get; } = settings;
@@ -42,6 +43,7 @@ public sealed class AppContext(
     public EngineFactory Engines { get; } = engines;
     public AiMouseDictation.Core.Dictionary.DictionaryStore Dictionary { get; } = dictionary;
     public AiMouseDictation.Core.History.RetryQueue Retry { get; } = retry;
+    public AiMouseDictation.App.Updates.UpdateCoordinator Updates { get; } = updates;
 
     public Action<string>? OpenPageRequested { get; set; }
     public Action? OnboardingRequested { get; set; }

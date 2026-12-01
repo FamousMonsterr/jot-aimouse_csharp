@@ -1,0 +1,109 @@
+using System.IO;
+using AiMouseDictation.Core;
+using System.Net.Http;
+using System.Windows;
+using AiMouseDictation.Core.Updates;
+
+namespace AiMouseDictation.App.Updates;
+
+public enum UpdateStatus { Idle, Checking, UpToDate, Available, Downloading, ReadyToInstall, Failed }
+
+/// <summary>Checks for a newer release, downloads it on request and swaps the running exe for it.
+/// State changes raise <see cref="Changed"/> on the UI thread so the About page and the tray can refresh.</summary>
+public sealed class UpdateCoordinator(UpdateService service, Action beforeRestart)
+{
+    public UpdateService Service { get; } = service;
+    public UpdateStatus Status { get; private set; } = UpdateStatus.Idle;
+    public ReleaseInfo? Release { get; private set; }
+    public string Message { get; private set; } = "";
+    public double Progress { get; private set; }
+    public string DownloadedPath { get; private set; } = "";
+    public DateTimeOffset? LastCheck { get; private set; }
+    /// <summary>Set when a newer release was found by the automatic check (the tray shows a balloon once).</summary>
+    public bool Announced { get; set; }
+
+    public event Action? Changed;
+
+    private void Set(UpdateStatus status, string message = "")
+    {
+        Status = status;
+        Message = message;
+        LastCheck = status is UpdateStatus.UpToDate or UpdateStatus.Available or UpdateStatus.Failed ? DateTimeOffset.Now : LastCheck;
+        Application.Current.Dispatcher.BeginInvoke(() => Changed?.Invoke());
+    }
+
+    public string CurrentVersion => Service.CurrentVersion;
+    public bool IsDeveloperBuild => UpdateService.IsDeveloperBuild(Service.CurrentVersion);
+
+    public async Task CheckAsync(bool automatic, CancellationToken ct = default)
+    {
+        if (Status is UpdateStatus.Checking or UpdateStatus.Downloading or UpdateStatus.ReadyToInstall)
+            return;
+        Set(UpdateStatus.Checking, automatic ? "" : "Проверяю…");
+        try
+        {
+            var release = await service.CheckAsync(ct);
+            if (release is null)
+            {
+                Set(UpdateStatus.UpToDate, "Релиз для Windows не найден — проверьте страницу проекта.");
+                return;
+            }
+            if (!service.IsNewer(release))
+            {
+                Release = release;
+                Set(UpdateStatus.UpToDate, $"У вас последняя версия ({release.Tag}).");
+                return;
+            }
+            Release = release;
+            Set(UpdateStatus.Available, $"Доступна версия {release.Version} ({release.Tag}).");
+            AppLog.Info($"update available: {release.Tag} (running {Service.CurrentVersion})");
+        }
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException or InvalidOperationException)
+        {
+            AppLog.Warn($"update check failed: {e.Message}");
+            Set(UpdateStatus.Failed, "Не удалось проверить обновления: " + (e.InnerException?.Message ?? e.Message));
+        }
+    }
+
+    public async Task DownloadAsync(CancellationToken ct = default)
+    {
+        if (Release is null)
+            return;
+        Set(UpdateStatus.Downloading, "Скачиваю…");
+        Progress = 0;
+        try
+        {
+            DownloadedPath = await service.DownloadAsync(Release, new Progress<double>(p =>
+            {
+                Progress = p;
+                Application.Current.Dispatcher.BeginInvoke(() => Changed?.Invoke());
+            }), ct);
+            Set(UpdateStatus.ReadyToInstall, "Скачано. Перезапустите программу, чтобы применить обновление.");
+        }
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException or InvalidDataException or IOException or InvalidOperationException)
+        {
+            AppLog.Warn($"update download failed: {e.Message}");
+            Set(UpdateStatus.Failed, "Не удалось скачать обновление: " + e.Message);
+        }
+    }
+
+    /// <summary>Hands over to the downloaded exe: it waits for this process to exit, replaces the file and starts the new version.</summary>
+    public bool InstallAndRestart()
+    {
+        if (Status != UpdateStatus.ReadyToInstall || DownloadedPath.Length == 0 || !File.Exists(DownloadedPath))
+            return false;
+        try
+        {
+            UpdateService.LaunchInstaller(DownloadedPath);
+            beforeRestart();
+            Application.Current.Shutdown();
+            return true;
+        }
+        catch (Exception e)
+        {
+            AppLog.Error("update install failed", e);
+            Set(UpdateStatus.Failed, "Не удалось запустить обновление: " + e.Message);
+            return false;
+        }
+    }
+}

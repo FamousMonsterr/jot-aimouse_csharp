@@ -37,6 +37,10 @@ public static class Program
                 return Dongle();
             case "mic":
                 return await MicrophoneAsync(args.Length > 1 ? int.Parse(args[1]) : 2);
+            case "update-check":
+                return await UpdateCheckAsync();
+            case "update-download":
+                return await UpdateDownloadAsync(args.Length > 1 ? args[1] : Path.GetTempPath());
             case "ping":
                 return await PingAsync();
             case "lat":
@@ -346,6 +350,51 @@ public static class Program
         Check(reloadedDict.Vocabulary().Contains("MicLink"), "dictionary: persisted and trimmed");
         try { Directory.Delete(dictDir, true); } catch { }
 
+    }
+
+    /// <summary>Asks GitHub for the latest release and compares it with the running build.</summary>
+    private static async Task<int> UpdateCheckAsync()
+    {
+        var service = new Core.Updates.UpdateService(Core.Updates.UpdateService.Repository, Core.Updates.UpdateService.RunningVersion);
+        Console.WriteLine($"running version: {service.CurrentVersion} (developer build: {Core.Updates.UpdateService.IsDeveloperBuild(service.CurrentVersion)})");
+        var release = await service.CheckAsync(CancellationToken.None);
+        if (release is null)
+        {
+            Console.WriteLine("no Windows release found");
+            return 1;
+        }
+        var sha = release.Sha256 ?? "not published by GitHub";
+        Console.WriteLine($"latest release: {release.Tag} v{release.Version} published {release.Published:u}");
+        Console.WriteLine($"asset: {release.AssetName} {release.AssetSize:N0} bytes sha256={sha[..Math.Min(20, sha.Length)]}");
+        Console.WriteLine($"newer than running: {service.IsNewer(release)} | notes {release.Notes.Length} chars | {release.PageUrl}");
+        return 0;
+    }
+
+    /// <summary>Downloads the latest release exe into the given folder's updates/ through the app's
+    /// downloader (size and SHA-256 checks), reporting progress and speed.</summary>
+    private static async Task<int> UpdateDownloadAsync(string folder)
+    {
+        Environment.SetEnvironmentVariable("AIMOUSE_DATA_DIR", folder);      // the downloader writes under the data folder
+        var service = new Core.Updates.UpdateService(Core.Updates.UpdateService.Repository, "0.0.0");
+        var release = await service.CheckAsync(CancellationToken.None);
+        if (release is null)
+            return 1;
+        var last = -1.0;
+        var sw = Stopwatch.StartNew();
+        var path = await service.DownloadAsync(release, new Progress<double>(p =>
+        {
+            if (p - last >= 0.1)
+            {
+                last = p;
+                Console.WriteLine($"  {p:P0}  {sw.Elapsed.TotalSeconds:0.0} s");
+            }
+        }), CancellationToken.None);
+        var info = new FileInfo(path);
+        var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(await File.ReadAllBytesAsync(path)));
+        var shaOk = release.Sha256 is null ? true : hash.Equals(release.Sha256, StringComparison.OrdinalIgnoreCase);
+        Console.WriteLine($"downloaded: {path} ({info.Length:N0} bytes in {sw.Elapsed.TotalSeconds:0.0} s)");
+        Console.WriteLine($"size matches the asset: {info.Length == release.AssetSize} | sha256 {(release.Sha256 is null ? "(not published by GitHub)" : (shaOk ? "matches" : "MISMATCH"))}");
+        return info.Length == release.AssetSize && shaOk ? 0 : 1;
     }
 
     /// <summary>Streams silence to the MicLink cloud through the real live session for N seconds and reports the

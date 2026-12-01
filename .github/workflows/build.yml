@@ -17,6 +17,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0          # the version comes from git describe (win-v* tags)
 
       - name: Install .NET 10
         uses: actions/setup-dotnet@v4

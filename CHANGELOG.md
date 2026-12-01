@@ -1,5 +1,11 @@
 # Changelog
 
+## win-v0.1.4 — 2026-12-01
+
+* **In-app updates.** «О программе» shows the version and checks GitHub releases (automatically 20 s after launch and every 6 hours, or on request). When a newer version exists: a tray balloon, a tray menu item and a card with the release notes and «Скачать и обновить». The exe is downloaded from the release, its size and SHA-256 are verified, and «Перезапустить и обновить» hands over to the new file, which waits for the old process to exit, replaces it and starts the new version. Nothing is downloaded without a click.
+* Builds are stamped with the version from the `win-v*` tag (a build ahead of the tag shows `-dev.N`).
+* Checks: `update-check`, `update-download`.
+
 ## win-v0.1.3 — 2026-12-01
 
 * **Fixed: the resting indicator never expanded on hover with a real pointer** (the pill's drawing was invisible to hit-testing; found by moving the real pointer onto it). It now blooms into the «Диктовать» capsule with the microphone icon and starts dictation on click.

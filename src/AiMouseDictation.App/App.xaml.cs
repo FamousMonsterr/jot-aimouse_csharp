@@ -11,6 +11,8 @@ using AiMouseDictation.App.Platform;
 using AiMouseDictation.App.QuickMenu;
 using AiMouseDictation.App.Sound;
 using AiMouseDictation.App.Tray;
+using AiMouseDictation.App.Updates;
+using AiMouseDictation.Core.Updates;
 using AiMouseDictation.App.Windows;
 using AiMouseDictation.Core.Audio;
 using AiMouseDictation.Core.Engines;
@@ -47,6 +49,14 @@ public partial class App : Application
         DispatcherUnhandledException += OnUnhandled;
         TaskScheduler.UnobservedTaskException += (_, args) => AppLog.Error("unobserved task", args.Exception);
         var args = Environment.GetCommandLineArgs();
+
+        // A freshly downloaded exe runs with --apply-update: replace the old file and start the new version.
+        if (args.Length > 1 && args[1] == "--apply-update")
+        {
+            Environment.ExitCode = UpdateService.ApplySelfUpdate(args);
+            Shutdown();
+            return;
+        }
 
         var paths = new AppPaths();
         AppLog.Init(paths.LogFile);
@@ -124,11 +134,17 @@ public partial class App : Application
         var tray = new TrayIconService();
         var retry = new RetryQueue(history, paths, engines.Create, () => dictionary.SanitizedVocabulary());
         retry.DrainFinished += report => CoordinatorNotice(report);
+        var updates = new UpdateCoordinator(new UpdateService(UpdateService.Repository, UpdateService.RunningVersion), () =>
+        {
+            // finish a dictation in flight before the process goes away
+            try { coordinator.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(4)); } catch { }
+        });
+        updates.Changed += () => OnUpdatesChanged(updates);
         var quickMenu = new QuickMenuController(() => tracker.LastUserWindow, (text, target) => insertion.InsertText(text, target), coordinator.RaiseNotice);
         _quickMenu = quickMenu;
         keyboardHook.MenuOpen = () => quickMenu.IsOpen;
         keyboardHook.MenuKey = quickMenu.HandleKey;
-        var ctx = new AppContext(paths, settings, history, hub, router, coordinator, insertion, tracker, pill, tray, sounds, engines, dictionary, retry);
+        var ctx = new AppContext(paths, settings, history, hub, router, coordinator, insertion, tracker, pill, tray, sounds, engines, dictionary, retry, updates);
         _ctx = ctx;
         ctx.OpenPageRequested = page => Dispatcher.BeginInvoke(() =>
         {
@@ -232,6 +248,11 @@ public partial class App : Application
         var retention = new DispatcherTimer { Interval = TimeSpan.FromHours(6) };
         retention.Tick += (_, _) => history.PurgeAudio(settings.Read(s => s.AudioRetentionDays));
         retention.Start();
+        // Update check: shortly after launch, then every 6 hours. Nothing is downloaded without the user's click.
+        var updateTimer = new DispatcherTimer { Interval = TimeSpan.FromHours(6) };
+        updateTimer.Tick += (_, _) => _ = updates.CheckAsync(automatic: true);
+        updateTimer.Start();
+        _ = Task.Delay(TimeSpan.FromSeconds(20)).ContinueWith(_ => updates.CheckAsync(automatic: true), TaskScheduler.Default);
         if (!settings.Read(s => s.HasCompletedOnboarding) || args.Contains("--onboarding"))
             ctx.ShowOnboarding();
         else if (args.Contains("--settings"))
@@ -465,6 +486,14 @@ public partial class App : Application
         var menu = new ContextMenu();
         _statusItem = new MenuItem { IsEnabled = false };
         menu.Items.Add(_statusItem);
+        _updateItem = new MenuItem
+        {
+            Header = "Обновить…",
+            Visibility = Visibility.Collapsed,
+            FontWeight = FontWeights.SemiBold,
+            Command = new RelayCommand(() => ctx.OpenPage("about")),
+        };
+        menu.Items.Add(_updateItem);
         menu.Items.Add(new Separator());
         _handsFreeItem = new MenuItem { Header = "Диктовка без рук", Command = new RelayCommand(() => ctx.Coordinator.ToggleHandsFree()) };
         menu.Items.Add(_handsFreeItem);
@@ -500,6 +529,7 @@ public partial class App : Application
         menu.Items.Add(_autostartItem);
         menu.Items.Add(new MenuItem { Header = "Выход", Command = new RelayCommand(ExitApp) });
         menu.Opened += (_, _) => RefreshStatus();
+        ctx.Tray.Icon.TrayBalloonTipClicked += (_, _) => ctx.OpenPage("about");
         ctx.Tray.Icon.ContextMenu = menu;
         ctx.Tray.Icon.MenuActivation = PopupActivationMode.All;      // left or right click opens the menu (as Jot's status item)
         RefreshStatus();
@@ -556,6 +586,33 @@ public partial class App : Application
         return microphone;
     }
 
+    private MenuItem _updateItem = null!;
+
+    /// <summary>A newer release appeared: a balloon once, a tray item, and the About page card.</summary>
+    private void OnUpdatesChanged(UpdateCoordinator updates)
+    {
+        if (_updateItem is not null)
+        {
+            var available = updates.Status == UpdateStatus.Available && updates.Release is not null;
+            _updateItem.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
+            if (available)
+                _updateItem.Header = $"Обновить до версии {updates.Release!.Version}…";
+        }
+        if (updates.Status == UpdateStatus.Available && updates.Release is not null && !updates.Announced)
+        {
+            updates.Announced = true;
+            try
+            {
+                _ctx.Tray.Icon.ShowBalloonTip($"Диктовка AiMouse — версия {updates.Release.Version}",
+                    "Доступно обновление. Скачать и установить: «О программе» → «Скачать и обновить».", BalloonIcon.Info);
+            }
+            catch (Exception e)
+            {
+                AppLog.Warn("balloon: " + e.Message);
+            }
+        }
+    }
+
     private void CoordinatorNotice(RetryReport report)
     {
         if (report.Ready == 1)
@@ -599,7 +656,7 @@ public partial class App : Application
         _ruItem.IsChecked = language == "RU_RU";
         _enItem.IsChecked = language == "EN_US";
         _autostartItem.IsChecked = Autostart.IsEnabled;
-        _ctx.Tray.ToolTip = "Диктовка AiMouse — " + (language == "RU_RU" ? "русский" : language == "EN_US" ? "English" : language);
+        _ctx.Tray.ToolTip = $"Диктовка AiMouse {UpdateService.RunningVersion} — " + (language == "RU_RU" ? "русский" : language == "EN_US" ? "English" : language);
     }
 
     private async void ExitApp()
