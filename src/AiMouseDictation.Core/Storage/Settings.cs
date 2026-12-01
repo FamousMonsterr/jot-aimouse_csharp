@@ -115,6 +115,9 @@ public sealed class AppSettings
     // General
     public bool SoundsEnabled { get; set; } = true;
     public bool ShowIdleIndicator { get; set; } = true;
+    /// <summary>Resting indicator at the top centre instead of the bottom centre. Bottom is Jot's place, but chat
+    /// apps keep their input box there and the expanded «Диктовать» button would cover it.</summary>
+    public bool IdleIndicatorAtTop { get; set; } = true;
     public InsertionMode Insertion { get; set; } = InsertionMode.Paste;
     /// <summary>Keep audio recordings: -1 never, 0 forever, otherwise days.</summary>
     public int AudioRetentionDays { get; set; } = 7;

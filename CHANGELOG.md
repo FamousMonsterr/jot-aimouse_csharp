@@ -1,5 +1,12 @@
 # Changelog
 
+## win-v0.1.3 — 2026-12-01
+
+* **Fixed: the resting indicator never expanded on hover with a real pointer** (the pill's drawing was invisible to hit-testing; found by moving the real pointer onto it). It now blooms into the «Диктовать» capsule with the microphone icon and starts dictation on click.
+* **New setting «Индикатор покоя»**: top centre (new default on Windows), bottom centre as in Jot, or hidden. Bottom centre is where chat apps keep their input box, and the expanded button covered it.
+* The processing waveform now runs the smooth four-colour travelling gradient (blue, red, yellow, green) as in Jot.
+* Demo/test instances no longer react to the mouse buttons (they share the device with the real app).
+
 ## win-v0.1.2 — 2026-12-01
 
 * **Fixed: long dictations came back late or not at all on a slow route to the cloud.** The MicLink cloud has two nodes; from this network the Shenzhen one accepted audio slower than real time (a 25-second backlog after half a minute), while the Hong Kong one took the same stream without a single slow send. The app now connects to Hong Kong first and falls back to Shenzhen.

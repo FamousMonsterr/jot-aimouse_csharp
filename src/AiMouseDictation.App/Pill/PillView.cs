@@ -43,6 +43,12 @@ public sealed class PillView : FrameworkElement
     public bool Animating { get; private set; }
 
     public PillModel Model => _model;
+
+    /// <summary>A FrameworkElement without a Background is invisible to the pointer even when it draws in
+    /// OnRender; without this override the resting dot never saw a hover (found with the real pointer).</summary>
+    protected override HitTestResult HitTestCore(PointHitTestParameters hitTestParameters) =>
+        new PointHitTestResult(this, hitTestParameters.HitPoint);
+
     /// <summary>Where the pill was last drawn, in this element's coordinates.</summary>
     public Rect PillRect { get; private set; }
 

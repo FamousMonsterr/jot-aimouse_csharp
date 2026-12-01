@@ -56,6 +56,7 @@ public sealed class PillController(DictationCoordinator coordinator, SettingsSto
         Window = window;
         window.View.DotClick += () => coordinator.ToggleHandsFree();
         window.View.StopClick += () => coordinator.Handle(HotkeyIntent.Finalize);
+        window.IdleAtTop = settings.Read(s => s.IdleIndicatorAtTop);
         _elapsedTimer.Tick += (_, _) =>
         {
             _model.Elapsed = (DateTimeOffset.Now - _sessionStartedAt).TotalSeconds;
@@ -281,7 +282,12 @@ public sealed class PillController(DictationCoordinator coordinator, SettingsSto
     /// <summary>Re-reads the settings that affect the resting state.</summary>
     public void SettingsChanged(string name)
     {
-        if (name == nameof(AppSettings.ShowIdleIndicator) && _model.State.Kind is PillKind.IdleDot or PillKind.Hidden)
-            SetIdle();
+        if (name is nameof(AppSettings.ShowIdleIndicator) or nameof(AppSettings.IdleIndicatorAtTop) or "IdleIndicator")
+        {
+            if (Window is not null)
+                Window.IdleAtTop = settings.Read(s => s.IdleIndicatorAtTop);
+            if (_model.State.Kind is PillKind.IdleDot or PillKind.Hidden)
+                SetIdle();
+        }
     }
 }

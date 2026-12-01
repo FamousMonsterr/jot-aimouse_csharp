@@ -32,6 +32,9 @@ public partial class PillWindow : Window
     public PillView View => _view;
     public bool IsPillVisible => IsVisible;
 
+    /// <summary>Top centre (Windows default) or bottom centre (Jot) for the resting indicator.</summary>
+    public bool IdleAtTop { get; set; } = true;
+
     private void OnSourceInitialized(object? sender, EventArgs e)
     {
         _hwnd = new WindowInteropHelper(this).Handle;
@@ -71,11 +74,14 @@ public partial class PillWindow : Window
 
     public void Retarget()
     {
+        var before = _view.Model.State.Kind;
         _view.Retarget();
         if (_view.Model.State.Kind != PillKind.Hidden)
             ShowPill();
         else
             HidePill();
+        if (before != _view.Model.State.Kind && before == PillKind.IdleDot || _view.Model.State.Kind == PillKind.IdleDot && before is PillKind.Listening or PillKind.Processing or PillKind.Notice or PillKind.Error or PillKind.Success)
+            UpdatePosition();          // the resting indicator lives at another edge than the working pill
     }
 
     private void StartTimer()
@@ -110,7 +116,8 @@ public partial class PillWindow : Window
         if (WindowInterop.GetRect(_hwnd) is not { } rect)
             return;
         var x = a.Left + (a.Width - rect.Width) / 2;
-        var y = a.Bottom - (int)(24 * a.Scale) - rect.Height;
+        var resting = _view.Model.State.Kind == PillKind.IdleDot && IdleAtTop;
+        var y = resting ? a.Top + (int)(24 * a.Scale) : a.Bottom - (int)(24 * a.Scale) - rect.Height;
         WindowInterop.Move(_hwnd, x, y);
     }
 }

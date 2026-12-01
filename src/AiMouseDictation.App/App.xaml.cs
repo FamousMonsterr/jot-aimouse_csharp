@@ -92,6 +92,8 @@ public partial class App : Application
             TestMode = settings.Read(s => s.ButtonTestMode),
         };
         hub.ButtonReceived += router.OnButton;
+        if (demoRun)
+            router.TestMode = true;        // a demo/test instance shares the mouse with the real app: report buttons, never act
 
         // Keyboard hotkey (off by default): the grammar feeds the same coordinator as the mouse buttons.
         var hotkey = new HotkeyProcessor(() => DateTimeOffset.Now, (action, delay) => Task.Delay(delay).ContinueWith(_ => action(), TaskScheduler.Default),
@@ -168,7 +170,8 @@ public partial class App : Application
         {
             engines.Keys.Refresh();
             router.DoubleClickMs = settings.Read(s => s.DoubleClickMs);
-            router.TestMode = settings.Read(s => s.ButtonTestMode);
+            if (!demoRun)
+                router.TestMode = settings.Read(s => s.ButtonTestMode);
             pill.SettingsChanged(name);
             RefreshStatus();
         });
@@ -187,6 +190,18 @@ public partial class App : Application
         if (args.Contains("--demo-wav"))
         {
             StartDemo(args);
+            return;
+        }
+        if (args.Contains("--demo-hover"))
+        {
+            // The resting pill through the real app path; stays up so the pointer can be moved onto it.
+            _ctx.Settings.Update(s => s.HasCompletedOnboarding = true, save: false);
+            pill.Start();
+            Dispatcher.BeginInvoke(new Action(async () =>
+            {
+                await Task.Delay(args.Contains("--hold") ? 120000 : 8000);
+                Shutdown();
+            }), DispatcherPriority.ApplicationIdle);
             return;
         }
         if (args.Contains("--demo-quickmenu"))

@@ -63,11 +63,20 @@ public sealed class Waveform
 
     public double SweepPosition { get; private set; }
 
+    /// <summary>While processing the bars carry one gradient that travels across them (Jot's brand sweep).</summary>
     public Color BarColor(int index)
     {
         if (!Processing)
             return JotUI.GoogleBlue;
-        var position = (index / 5.0 + SweepPosition) % 1.0;
-        return JotUI.Quad[(int)(position * 4) % 4];
+        var position = ((index + 0.5) / 5.0 + SweepPosition) % 1.0;
+        var scaled = position * 4.0;
+        var i = (int)scaled % 4;
+        var t = scaled - Math.Floor(scaled);
+        var a = JotUI.Quad[i];
+        var b = JotUI.Quad[(i + 1) % 4];
+        return Color.FromRgb(
+            (byte)(a.R + (b.R - a.R) * t),
+            (byte)(a.G + (b.G - a.G) * t),
+            (byte)(a.B + (b.B - a.B) * t));
     }
 }

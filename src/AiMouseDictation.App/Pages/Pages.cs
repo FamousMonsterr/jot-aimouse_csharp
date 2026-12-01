@@ -436,7 +436,13 @@ public static class Pages
 
         var general = Ui.Card("Общие",
             Ui.Row(Ui.Text("Звуки"), Ui.Toggle("", S(ctx, s => s.SoundsEnabled), v => Set(ctx, s => s.SoundsEnabled = v, nameof(AppSettings.SoundsEnabled)))),
-            Ui.Row(Ui.Text("Показывать индикатор покоя"), Ui.Toggle("", S(ctx, s => s.ShowIdleIndicator), v => Set(ctx, s => s.ShowIdleIndicator = v, nameof(AppSettings.ShowIdleIndicator)))),
+            Ui.Row(Ui.Text("Индикатор покоя"), Ui.Combo(new[] { "Вверху по центру", "Внизу по центру (как в Jot)", "Скрыть" },
+                S(ctx, s => s.ShowIdleIndicator) ? (S(ctx, s => s.IdleIndicatorAtTop) ? "Вверху по центру" : "Внизу по центру (как в Jot)") : "Скрыть",
+                v => Set(ctx, s =>
+                {
+                    s.ShowIdleIndicator = v != "Скрыть";
+                    s.IdleIndicatorAtTop = v == "Вверху по центру";
+                }, "IdleIndicator"))),
             Ui.Row(Ui.Text("Вставка текста"), Ui.Combo(new[] { "Через буфер обмена (Ctrl+V)", "Посимвольный набор (без буфера)" }, S(ctx, s => s.Insertion) == InsertionMode.Type ? "Посимвольный набор (без буфера)" : "Через буфер обмена (Ctrl+V)",
                 v => Set(ctx, s => s.Insertion = v.StartsWith("Посимвольно") ? InsertionMode.Type : InsertionMode.Paste, nameof(AppSettings.Insertion)))),
             Ui.Row(Ui.Text("Запускать вместе с Windows"), Ui.Toggle("", S(ctx, s => s.LaunchAtStartup), v => { Autostart.Set(v); Set(ctx, s => s.LaunchAtStartup = v, nameof(AppSettings.LaunchAtStartup)); })),
