@@ -24,6 +24,9 @@ public sealed class UpdateCoordinator(UpdateService service, Action beforeRestar
 
     public event Action? Changed;
 
+    /// <summary>The first release whose exe understands `--apply-update`.</summary>
+    public static readonly Version FirstSelfInstallingVersion = new(0, 1, 4);
+
     private void Set(UpdateStatus status, string message = "")
     {
         Status = status;
@@ -92,6 +95,12 @@ public sealed class UpdateCoordinator(UpdateService service, Action beforeRestar
     {
         if (Status != UpdateStatus.ReadyToInstall || DownloadedPath.Length == 0 || !File.Exists(DownloadedPath))
             return false;
+        if (Release is { } release && release.Version < FirstSelfInstallingVersion)
+        {
+            // A release older than the updater cannot install itself: it would just start as a second copy.
+            Set(UpdateStatus.Failed, $"Версию {release.Version} нужно установить вручную: скачайте файл по ссылке «Открыть страницу релиза» и замените им программу.");
+            return false;
+        }
         try
         {
             UpdateService.LaunchInstaller(DownloadedPath);
