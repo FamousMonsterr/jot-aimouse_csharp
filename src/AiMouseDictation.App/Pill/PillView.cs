@@ -38,6 +38,9 @@ public sealed class PillView : FrameworkElement
 
     public event Action? DotClick;
     public event Action? StopClick;
+    /// <summary>Raised by <see cref="Retarget"/> when frames are needed: the hover bloom starts and ends without
+    /// the pill changing state, and the window only ticks while asked to.</summary>
+    public event Action? AnimationWanted;
 
     /// <summary>True while frames keep changing (the window ticks the view only then).</summary>
     public bool Animating { get; private set; }
@@ -91,6 +94,8 @@ public sealed class PillView : FrameworkElement
         }
         InvalidateMeasure();
         InvalidateVisual();
+        if (Animating)
+            AnimationWanted?.Invoke();
     }
 
     /// <summary>Damped spring, integrated in fixed sub-steps so a late frame can never make it diverge.</summary>
@@ -291,15 +296,25 @@ public sealed class PillView : FrameworkElement
         {
             var tint = new SolidColorBrush(Color.FromArgb(_model.Hover ? (byte)0x0A : (byte)0x2E, onSurfaceVariant.R, onSurfaceVariant.G, onSurfaceVariant.B));
             dc.DrawRoundedRectangle(tint, null, pill, radius, radius);
-            if (_model.Hover)
+            // Bloom (as Jot): the dot grows into the "Диктовать" capsule. The mic and the label sit where they
+            // belong in the full capsule, fade in as it grows and are clipped to what is drawn so far.
+            var bloom = Math.Clamp((_w - 40) / 76, 0, 1);
+            if (_model.Hover || bloom > 0.02)
             {
+                var alpha = Math.Clamp((bloom - 0.45) / 0.4, 0, 1);       // readable once the capsule is nearly there
+                var cx = pill.Left + pill.Width / 2;
                 var cy = pill.Top + pill.Height / 2;
-                var x = pill.Left + Padding - 2;
-                DrawMic(dc, x, cy, JotUI.GoogleBlue);
-                var label = Format("Диктовать", JotUI.Label, onSurface, FontWeights.Medium);
-                dc.DrawText(label, new Point(x + 16, cy - label.Height / 2));
-                // generous hover target: 139 × 41 around the 116 × 34 capsule
-                _hitRect = new Rect(pill.Left - 12, pill.Top - 4, pill.Width + 24, pill.Height + 8);
+                var x = cx - BloomWidth / 2 + Padding - 2;
+                if (alpha > 0)
+                {
+                    dc.PushClip(new RectangleGeometry(pill));
+                    DrawMic(dc, x, cy, Fade(JotUI.GoogleBlue, alpha));
+                    var label = Format("Диктовать", JotUI.Label, Fade(onSurface, alpha), FontWeights.Medium);
+                    dc.DrawText(label, new Point(x + 16, cy - label.Height / 2));
+                    dc.Pop();
+                }
+                // generous hover target: 139 × 41 around the 116 × 34 capsule, the same from the first frame on
+                _hitRect = new Rect(cx - 69.5, cy - 20.5, 139, 41);
             }
             else
             {
@@ -379,6 +394,10 @@ public sealed class PillView : FrameworkElement
 
         static DateTimeOffset now() => DateTimeOffset.Now;
     }
+
+    private const double BloomWidth = 116;
+
+    private static Color Fade(Color color, double alpha) => Color.FromArgb((byte)(color.A * alpha), color.R, color.G, color.B);
 
     private void DrawMic(DrawingContext dc, double x, double cy, Color color)
     {

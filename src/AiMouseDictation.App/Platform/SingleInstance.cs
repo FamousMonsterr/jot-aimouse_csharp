@@ -4,11 +4,15 @@ using System.Windows;
 
 namespace AiMouseDictation.App.Platform;
 
-/// <summary>One instance per user session.</summary>
+/// <summary>One instance per user session. Starting the program a second time does not add a second tray
+/// icon: it asks the running copy to open its window.</summary>
 public static class SingleInstance
 {
     private const string MutexName = @"Local\AiMouseDictation.Tray.App";
+    private const string ShowName = @"Local\AiMouseDictation.Tray.Show";
     private static Mutex? _mutex;
+    private static EventWaitHandle? _show;
+    private static RegisteredWaitHandle? _registration;
 
     /// <summary>A custom name lets demo/test instances run next to the user's real one.</summary>
     public static bool TryAcquire(string? name = null)
@@ -26,13 +30,40 @@ public static class SingleInstance
         }
     }
 
+    /// <summary>Another copy was started while this one is running. False when that copy is too old to listen.</summary>
+    public static bool ActivateRunning()
+    {
+        if (!EventWaitHandle.TryOpenExisting(ShowName, out var signal))
+            return false;
+        using (signal)
+            signal.Set();
+        return true;
+    }
+
+    /// <summary>Answers <see cref="ActivateRunning"/> for as long as this copy runs.</summary>
+    public static void ListenForActivation(Action show)
+    {
+        _show = new EventWaitHandle(false, EventResetMode.AutoReset, ShowName);
+        void OnSignal(object? state, bool timedOut)
+        {
+            if (!timedOut)
+                show();
+            _registration = ThreadPool.RegisterWaitForSingleObject(_show, OnSignal, null, -1, executeOnlyOnce: true);
+        }
+        _registration = ThreadPool.RegisterWaitForSingleObject(_show, OnSignal, null, -1, executeOnlyOnce: true);
+    }
+
     public static void Release()
     {
         try
         {
+            _registration?.Unregister(null);
+            _show?.Dispose();
             _mutex?.ReleaseMutex();
         }
         catch { }
+        _registration = null;
+        _show = null;
         _mutex?.Dispose();
         _mutex = null;
     }

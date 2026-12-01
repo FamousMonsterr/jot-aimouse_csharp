@@ -67,7 +67,9 @@ public partial class App : Application
         var demoRun = args.Any(a => a.StartsWith("--demo", StringComparison.Ordinal) || a == "--gallery" || a.StartsWith("--settings", StringComparison.Ordinal));
         if (!SingleInstance.TryAcquire(demoRun ? $@"Local\AiMouseDictation.Tray.Test.{Environment.ProcessId}" : null))
         {
-            MessageBox.Show("Диктовка AiMouse уже запущена — её значок есть в трее.", "Диктовка AiMouse", MessageBoxButton.OK, MessageBoxImage.Information);
+            // Started again while already running: open the window of the running copy instead of adding a second icon.
+            if (!SingleInstance.ActivateRunning())
+                MessageBox.Show("Диктовка AiMouse уже запущена — её значок есть в трее.", "Диктовка AiMouse", MessageBoxButton.OK, MessageBoxImage.Information);
             Shutdown();
             return;
         }
@@ -131,14 +133,14 @@ public partial class App : Application
         var pillWindow = new PillWindow(pill.Model);
         pill.Attach(pillWindow);
         pillWindow.TargetWindow = () => tracker.LastUserWindow;
-        var tray = new TrayIconService();
+        var tray = new TrayIconService { TestMode = demoRun };
         var retry = new RetryQueue(history, paths, engines.Create, () => dictionary.SanitizedVocabulary());
         retry.DrainFinished += report => CoordinatorNotice(report);
         var updates = new UpdateCoordinator(new UpdateService(UpdateService.Repository, UpdateService.RunningVersion), () =>
         {
             // finish a dictation in flight before the process goes away
             try { coordinator.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(4)); } catch { }
-        });
+        }, () => tray.Dispose());     // a forced exit must still take its tray icon along
         updates.Changed += () => OnUpdatesChanged(updates);
         var quickMenu = new QuickMenuController(() => tracker.LastUserWindow, (text, target) => insertion.InsertText(text, target), coordinator.RaiseNotice);
         _quickMenu = quickMenu;
@@ -146,6 +148,8 @@ public partial class App : Application
         keyboardHook.MenuKey = quickMenu.HandleKey;
         var ctx = new AppContext(paths, settings, history, hub, router, coordinator, insertion, tracker, pill, tray, sounds, engines, dictionary, retry, updates);
         _ctx = ctx;
+        if (!demoRun)
+            SingleInstance.ListenForActivation(() => Dispatcher.BeginInvoke(new Action(() => ctx.OpenPage("history"))));
         ctx.OpenPageRequested = page => Dispatcher.BeginInvoke(() =>
         {
             if (_main is null)

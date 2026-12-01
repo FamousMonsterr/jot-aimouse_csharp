@@ -24,6 +24,7 @@ public partial class PillWindow : Window
         _view = new PillView(model);
         Root.Children.Add(_view);
         _view.SizeChanged += (_, _) => UpdatePosition();
+        _view.AnimationWanted += () => { if (IsVisible && !_timer.IsEnabled) _timer.Start(); };   // e.g. the hover bloom
         _timer.Tick += (_, _) => Tick();
         SourceInitialized += OnSourceInitialized;
         Theme.Changed += () => _view.InvalidateVisual();

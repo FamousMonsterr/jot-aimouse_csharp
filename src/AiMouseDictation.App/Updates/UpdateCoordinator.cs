@@ -10,7 +10,7 @@ public enum UpdateStatus { Idle, Checking, UpToDate, Available, Downloading, Rea
 
 /// <summary>Checks for a newer release, downloads it on request and swaps the running exe for it.
 /// State changes raise <see cref="Changed"/> on the UI thread so the About page and the tray can refresh.</summary>
-public sealed class UpdateCoordinator(UpdateService service, Action beforeRestart)
+public sealed class UpdateCoordinator(UpdateService service, Action beforeRestart, Action? beforeForcedExit = null)
 {
     public UpdateService Service { get; } = service;
     public UpdateStatus Status { get; private set; } = UpdateStatus.Idle;
@@ -105,6 +105,14 @@ public sealed class UpdateCoordinator(UpdateService service, Action beforeRestar
         {
             UpdateService.LaunchInstaller(DownloadedPath);
             beforeRestart();
+            // The installer replaces the file only once this process is gone. Should the shutdown hang,
+            // the process is ended a few seconds later anyway: one copy before the update, one after it, never two.
+            Task.Run(() =>
+            {
+                Thread.Sleep(4000);
+                try { beforeForcedExit?.Invoke(); } catch { }
+                Environment.Exit(0);
+            });
             Application.Current.Shutdown();
             return true;
         }

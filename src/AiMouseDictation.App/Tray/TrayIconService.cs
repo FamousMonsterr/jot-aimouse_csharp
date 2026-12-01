@@ -52,9 +52,23 @@ public sealed class TrayIconService : IDisposable
         set => Icon.ToolTipText = value;
     }
 
+    /// <summary>A demo or test copy runs next to the user's real one: it gets a dot in the corner of its icon
+    /// and says so in the tooltip, so the two are never confused.</summary>
+    public bool TestMode
+    {
+        get => _testMode;
+        set
+        {
+            _testMode = value;
+            Icon.ToolTipText = value ? "Диктовка AiMouse — тестовая копия" : "Диктовка AiMouse";
+            Apply();
+        }
+    }
+    private bool _testMode;
+
     private DrawingImage Render(double[] bars, double alpha)
     {
-        var key = $"{string.Join(',', bars)}|{alpha:0.00}|{Theme.IsDark}";
+        var key = $"{string.Join(',', bars)}|{alpha:0.00}|{Theme.IsDark}|{_testMode}";
         if (_cache.TryGetValue(key, out var cached))
             return cached;
         var glyph = Theme.IsDark ? Colors.White : Colors.Black;
@@ -71,6 +85,10 @@ public sealed class TrayIconService : IDisposable
                 null,
                 new RectangleGeometry(new Rect(5.1 + i * 3, 9 - h / 2, 1.8, h), 0.9, 0.9)));
         }
+        if (_testMode)
+            group.Children.Add(new GeometryDrawing(
+                new SolidColorBrush(Color.FromArgb(255, 0xE8, 0x8B, 0x2A)), null,
+                new EllipseGeometry(new Point(17.2, 3.8), 2.6, 2.6)));
         group.Freeze();
         var image = new DrawingImage(group);
         image.Freeze();
