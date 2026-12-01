@@ -45,7 +45,22 @@ jobs:
         shell: pwsh
         run: |
           $exe = Get-Item AiMouseDictation.exe
-          $notes = "Один файл, Windows 10/11 x64, установка не нужна ($([math]::Round($exe.Length / 1MB)) МБ).`n`n" +
-                   "1. Скачайте AiMouseDictation.exe и запустите.`n2. Воткните USB-приёмник мыши AiMouse.`n3. Пройдите мастер настройки.`n`n" +
-                   "Зажмите голосовую кнопку и говорите — текст вставится в активное окно. Щёлкните кнопку — режим «без рук»."
-          if (gh release view $TAG 2>$null) { gh release upload $TAG AiMouseDictation.exe --clobber } else { gh release create $TAG AiMouseDictation.exe --title $TAG --notes $notes }
+          # Release notes go through a file: multi-line text on the command line is misparsed by gh on Windows.
+          $notes = @"
+          # Jot for Windows — AiMouse AI mice ($TAG)
+
+          Один файл, Windows 10/11 x64, установка не нужна ($([math]::Round($exe.Length / 1MB)) МБ).
+
+          1. Скачайте **AiMouseDictation.exe** и запустите.
+          2. Воткните USB-приёмник мыши AiMouse.
+          3. Пройдите мастер настройки.
+
+          Зажмите голосовую кнопку мыши и говорите — текст вставится в активное окно.
+          Щёлкните кнопку — режим «без рук»: говорите, не удерживая; второй щелчок вставит текст.
+
+          Работает с ИИ-мышами AiMouse M108L (проверено), MicLink / VenFish / Telink (не проверялись).
+          Русский и английский — сразу, без ключей.
+          "@
+          $notes | Set-Content -Path release-notes.md -Encoding utf8
+          if (gh release view $TAG 2>$null) { gh release upload $TAG AiMouseDictation.exe --clobber }
+          else { gh release create $TAG AiMouseDictation.exe --title "Jot for Windows — AiMouse AI mice $TAG" --notes-file release-notes.md }
