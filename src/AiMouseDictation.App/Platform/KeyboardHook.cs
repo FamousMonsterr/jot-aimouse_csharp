@@ -52,6 +52,12 @@ public sealed class KeyboardHook : IDisposable
 
     public bool IsInstalled => _hook != 0;
 
+    /// <summary>True while the quick menu is open: then digits and Esc go to the menu.</summary>
+    public Func<bool>? MenuOpen { get; set; }
+
+    /// <summary>Receives key-down codes while the menu is open; returns true to swallow the key.</summary>
+    public Func<ushort, bool>? MenuKey { get; set; }
+
     public bool Install()
     {
         if (!OperatingSystem.IsWindows())
@@ -63,7 +69,7 @@ public sealed class KeyboardHook : IDisposable
 
     private nint Callback(int code, nint wParam, nint lParam)
     {
-        if (code != 0 || _hotkeyVk() == 0)
+        if (code != 0)
             return CallNext(code, wParam, lParam);
         var key = Marshal.PtrToStructure<KbdLlHookStruct>(lParam);
         if ((key.flags & LlkhfInjected) != 0 || key.dwExtraInfo == (nint)SyntheticTag)
@@ -71,6 +77,14 @@ public sealed class KeyboardHook : IDisposable
         var message = (int)wParam;                  // WM_KEYDOWN 0x100, WM_KEYUP 0x101, WM_SYSKEYDOWN 0x104, WM_SYSKEYUP 0x105
         var isUp = message is 0x101 or 0x105;
         var vk = (ushort)key.vkCode;
+        if (MenuOpen?.Invoke() == true)
+        {
+            if (isUp)
+                return CallNext(code, wParam, lParam);
+            return MenuKey?.Invoke(vk) == true ? 1 : CallNext(code, wParam, lParam);
+        }
+        if (_hotkeyVk() == 0)
+            return CallNext(code, wParam, lParam);
         var isHotkey = vk == _hotkeyVk();
         var swallow = false;
         if (isUp)

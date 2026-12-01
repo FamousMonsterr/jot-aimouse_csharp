@@ -109,7 +109,7 @@ internal sealed class MicLinkLiveSession(MicLinkOptions options, string language
 
     public async Task BeginAsync(CancellationToken ct)
     {
-        _ws.Options.KeepAliveInterval = Timeout.InfiniteTimeSpan;   // the server may not answer pings
+        _ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(15);   // the cloud answers pings (checked): a dead link is aborted after ~15 s
         try
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -207,7 +207,19 @@ internal sealed class MicLinkLiveSession(MicLinkOptions options, string language
     {
         var frame = new MicLinkFrame(_clientId, content, options.ApiKey, language, start ? 1 : 0, end ? 1 : 0,
             options.Serial, options.Serial, options.Serial, "1", "wpgs", "8k");
-        await _ws.SendAsync(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(frame)), WebSocketMessageType.Text, true, ct);
+        try
+        {
+            // A bounded send: a black-holed connection must not block the dictation loop forever.
+            await _ws.SendAsync(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(frame)), WebSocketMessageType.Text, true, ct)
+                .WaitAsync(TimeSpan.FromSeconds(8), ct);
+        }
+        catch (TimeoutException)
+        {
+            _error = "облако не принимает звук (отправка не завершилась за 8 с)";
+            _done = true;
+            try { _ws.Abort(); } catch { }
+            throw new TranscribeException(TranscribeErrorKind.Network, _error);
+        }
         if (content.Length > 0)
             _framesSent++;
     }
@@ -241,6 +253,10 @@ internal sealed class MicLinkLiveSession(MicLinkOptions options, string language
         {
             _error ??= $"не удалось отправить звук ({e.Message})";
             _done = true;
+        }
+        catch (TranscribeException)
+        {
+            throw;
         }
     }
 

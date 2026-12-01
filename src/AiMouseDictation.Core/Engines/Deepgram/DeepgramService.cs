@@ -271,7 +271,7 @@ internal sealed class DeepgramLiveSession(string url, string key, SessionLanguag
     {
         if (_ws.State != WebSocketState.Open)
             throw new TranscribeException(TranscribeErrorKind.Network, _error ?? "соединение закрыто");
-        await _ws.SendAsync(pcm16Le, WebSocketMessageType.Binary, true, ct);
+        await _ws.SendAsync(pcm16Le, WebSocketMessageType.Binary, true, ct).AsTask().WaitAsync(TimeSpan.FromSeconds(8), ct);
         Interlocked.Add(ref _accepted, pcm16Le.Length);
     }
 

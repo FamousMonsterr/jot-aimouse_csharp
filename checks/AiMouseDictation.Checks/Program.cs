@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Text;
+using System.Text.Json;
 using AiMouseDictation.Core;
 using AiMouseDictation.Core.Audio;
 using AiMouseDictation.Core.Dictionary;
@@ -36,6 +37,8 @@ public static class Program
                 return Dongle();
             case "mic":
                 return await MicrophoneAsync(args.Length > 1 ? int.Parse(args[1]) : 2);
+            case "ping":
+                return await PingAsync();
             case "insert":
                 return await InsertAsync(args.Length > 1 ? args[1] : "Проверка посимвольного ввода 42");
             default:
@@ -173,7 +176,8 @@ public static class Program
         store.Update(s => { s.MicLinkLanguage = "EN_US"; s.Buttons.SecondaryClick = MouseAction.PasteLast; s.DoubleClickMs = 333; });
         var store2 = new SettingsStore(paths.SettingsFile);
         Check(store2.Value.MicLinkLanguage == "EN_US" && store2.Value.Buttons.SecondaryClick == MouseAction.PasteLast && store2.Value.DoubleClickMs == 333 && store2.Value.Buttons.PrimaryClick == MouseAction.ToggleHandsFree, "settings: round trip + defaults");
-        Check(new ButtonBindings().Resolve(MouseKey.Primary, MouseGesture.Click) == MouseAction.ToggleHandsFree && new ButtonBindings().Resolve(MouseKey.Secondary, MouseGesture.Click) == MouseAction.Disabled, "bindings: defaults (search button does nothing)");
+        Check(new ButtonBindings().Resolve(MouseKey.Primary, MouseGesture.Click) == MouseAction.ToggleHandsFree && new ButtonBindings().Resolve(MouseKey.Secondary, MouseGesture.Click) == MouseAction.Disabled, "bindings: defaults (search button click does nothing)");
+        Check(new ButtonBindings().Resolve(MouseKey.Secondary, MouseGesture.HoldDown) == MouseAction.QuickPaste && new ButtonBindings().Resolve(MouseKey.Secondary, MouseGesture.HoldUp) == MouseAction.QuickPaste, "bindings: holding the search button opens the quick menu");
 
         // history
         var history = new HistoryStore(paths);
@@ -340,6 +344,69 @@ public static class Program
         Check(reloadedDict.Vocabulary().Contains("MicLink"), "dictionary: persisted and trimmed");
         try { Directory.Delete(dictDir, true); } catch { }
 
+    }
+
+    /// <summary>Does the MicLink cloud answer WebSocket pings? Connects with a 4 s keep-alive, streams silence and
+    /// reports whether the connection survives: .NET aborts a ClientWebSocket whose pings stay unanswered.</summary>
+    private static async Task<int> PingAsync()
+    {
+        using var ws = new System.Net.WebSockets.ClientWebSocket();
+        ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(4);
+        using var connect = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        try
+        {
+            await ws.ConnectAsync(new Uri(new MicLinkOptions().Url), connect.Token);
+        }
+        catch (Exception e)
+        {
+            Console.WriteLine("FAIL connect: " + e.Message);
+            return 1;
+        }
+        var clientId = Guid.NewGuid().ToString().ToUpperInvariant();
+        var opt = new MicLinkOptions();
+        var received = 0;
+        var reader = Task.Run(async () =>
+        {
+            var buffer = new byte[8192];
+            try
+            {
+                while (ws.State == System.Net.WebSockets.WebSocketState.Open)
+                {
+                    var res = await ws.ReceiveAsync(new ArraySegment<byte>(buffer), CancellationToken.None);
+                    if (res.MessageType == System.Net.WebSockets.WebSocketMessageType.Close)
+                        break;
+                    received++;
+                }
+            }
+            catch (Exception) { }
+        });
+        var silence = new byte[2800];
+        var sw = Stopwatch.StartNew();
+        var sent = 0;
+        var failed = false;
+        while (sw.Elapsed.TotalSeconds < 22 && !failed)
+        {
+            var frame = new Dictionary<string, object>
+            {
+                ["clientId"] = clientId, ["content"] = Convert.ToBase64String(silence), ["apiKey"] = opt.ApiKey, ["language"] = "RU_RU",
+                ["start"] = sent == 0 ? 1 : 0, ["end"] = 0, ["deviceNo"] = opt.Serial, ["serialNo"] = opt.Serial, ["sn"] = opt.Serial,
+                ["ptt"] = "1", ["dwa"] = "wpgs", ["rate"] = "8k",
+            };
+            try
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                await ws.SendAsync(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(frame)), System.Net.WebSockets.WebSocketMessageType.Text, true, timeout.Token);
+                sent++;
+            }
+            catch (Exception e)
+            {
+                failed = true;
+                Console.WriteLine($"send failed after {sw.Elapsed.TotalSeconds:0.0}s, {sent} frames: {e.GetType().Name}: {e.Message}");
+            }
+            await Task.Delay(175);
+        }
+        Console.WriteLine($"after {sw.Elapsed.TotalSeconds:0.0}s: state={ws.State}, frames sent={sent}, server messages received={received}");
+        return failed ? 1 : 0;
     }
 
     /// <summary>Win32 bits for the insert check (a window and an EDIT control of this process).</summary>
@@ -572,6 +639,9 @@ public static class Program
         lock (notices) Console.WriteLine("notices: " + (notices.Count == 0 ? "-" : string.Join(" | ", notices)));
         var rows = new HistoryStore(paths).Query();
         Console.WriteLine($"history rows: {rows.Count}{(rows.Count > 0 ? $", status {rows[0].Status}, words {rows[0].Words}, {rows[0].AudioDurationSeconds:0.0}s" : "")}");
+        // The finished record must carry the transcript and the outcome: History is built from it.
+        Check(rows.Count == 1 && rows[0].Status == SessionStatus.Inserted && rows[0].RawTranscript == inserted && rows[0].AudioDurationSeconds > 40,
+            "history: finished session is saved with its transcript and outcome (regression: it stayed «recorded» and History was empty)");
         var audio = Directory.Exists(paths.Recordings) ? Directory.GetFiles(paths.Recordings, "*.wav", SearchOption.AllDirectories) : [];
         Console.WriteLine($"recorded audio files: {audio.Length}{(audio.Length > 0 ? $", {new FileInfo(audio[0]).Length / 32000.0:0.0}s" : "")}");
         try { Directory.Delete(dir, true); } catch { }

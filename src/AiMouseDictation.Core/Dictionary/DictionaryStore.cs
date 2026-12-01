@@ -30,6 +30,21 @@ public sealed class DictionaryStore
         _entries = JsonFile.Load<List<DictionaryEntry>>(_path) ?? [];
     }
 
+    private void RaiseChanged()
+    {
+        foreach (var handler in Changed?.GetInvocationList() ?? [])
+        {
+            try
+            {
+                ((Action)handler)();
+            }
+            catch (Exception e)
+            {
+                AppLog.Warn($"dictionary listener: {e.Message}");
+            }
+        }
+    }
+
     public IReadOnlyList<DictionaryEntry> All
     {
         get
@@ -56,7 +71,7 @@ public sealed class DictionaryStore
             _entries.Add(entry);
             Save();
         }
-        Changed?.Invoke();
+        RaiseChanged();
         return entry;
     }
 
@@ -68,7 +83,7 @@ public sealed class DictionaryStore
             if (_entries.RemoveAll(e => e.Id == id) > 0)
                 Save();
         }
-        Changed?.Invoke();
+        RaiseChanged();
     }
 
     public void SetStarred(Guid id, bool starred)
@@ -83,7 +98,7 @@ public sealed class DictionaryStore
             _entries[index] = e with { Starred = starred };
             Save();
         }
-        Changed?.Invoke();
+        RaiseChanged();
     }
 
     private void Save() => JsonFile.Save(_path, _entries);

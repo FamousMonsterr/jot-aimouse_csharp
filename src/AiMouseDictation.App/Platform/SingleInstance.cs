@@ -10,9 +10,10 @@ public static class SingleInstance
     private const string MutexName = @"Local\AiMouseDictation.Tray.App";
     private static Mutex? _mutex;
 
-    public static bool TryAcquire()
+    /// <summary>A custom name lets demo/test instances run next to the user's real one.</summary>
+    public static bool TryAcquire(string? name = null)
     {
-        _mutex = new Mutex(initiallyOwned: true, MutexName, out var created);
+        _mutex = new Mutex(initiallyOwned: true, name ?? MutexName, out var created);
         if (created)
             return true;
         try

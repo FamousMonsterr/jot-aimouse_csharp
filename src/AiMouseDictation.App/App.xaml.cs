@@ -8,6 +8,7 @@ using System.Windows.Controls;
 using System.Windows.Threading;
 using AiMouseDictation.App.Pill;
 using AiMouseDictation.App.Platform;
+using AiMouseDictation.App.QuickMenu;
 using AiMouseDictation.App.Sound;
 using AiMouseDictation.App.Tray;
 using AiMouseDictation.App.Windows;
@@ -31,6 +32,7 @@ public partial class App : Application
     private OnboardingWindow? _onboarding;
     private KeyboardHook? _keyboardHook;
     private SystemMicrophoneCapture.DefaultDeviceWatcher? _microphoneWatcher;
+    private QuickMenuController? _quickMenu;
     private MenuItem _statusItem = null!;
     private MenuItem _handsFreeItem = null!;
     private MenuItem _ruItem = null!;
@@ -52,7 +54,8 @@ public partial class App : Application
         paths.SoundsDir = ResolveSoundsDir();
         UnpackSounds(paths.SoundsDir);
 
-        if (!SingleInstance.TryAcquire())
+        var demoRun = args.Any(a => a.StartsWith("--demo", StringComparison.Ordinal) || a == "--gallery" || a.StartsWith("--settings", StringComparison.Ordinal));
+        if (!SingleInstance.TryAcquire(demoRun ? $@"Local\AiMouseDictation.Tray.Test.{Environment.ProcessId}" : null))
         {
             MessageBox.Show("Диктовка AiMouse уже запущена — её значок есть в трее.", "Диктовка AiMouse", MessageBoxButton.OK, MessageBoxImage.Information);
             Shutdown();
@@ -81,7 +84,8 @@ public partial class App : Application
                 : new SystemMicrophoneCapture(settings.Read(s => s.SystemMicrophoneId)),
             Vocabulary: () => dictionary.SanitizedVocabulary(),
             Formatter: formatter));
-        var handler = new MouseActionHandler(coordinator, insertion);
+        // Long press on the Search button: the quick menu with the latest phrases.
+        var handler = new MouseActionHandler(coordinator, insertion, () => Dispatcher.BeginInvoke(new Action(OpenQuickMenu)));
         var router = new MouseActionRouter((key, gesture) => settings.Read(s => s.Buttons).Resolve(key, gesture), handler.Handle)
         {
             DoubleClickMs = settings.Read(s => s.DoubleClickMs),
@@ -118,6 +122,10 @@ public partial class App : Application
         var tray = new TrayIconService();
         var retry = new RetryQueue(history, paths, engines.Create, () => dictionary.SanitizedVocabulary());
         retry.DrainFinished += report => CoordinatorNotice(report);
+        var quickMenu = new QuickMenuController(() => tracker.LastUserWindow, (text, target) => insertion.InsertText(text, target), coordinator.RaiseNotice);
+        _quickMenu = quickMenu;
+        keyboardHook.MenuOpen = () => quickMenu.IsOpen;
+        keyboardHook.MenuKey = quickMenu.HandleKey;
         var ctx = new AppContext(paths, settings, history, hub, router, coordinator, insertion, tracker, pill, tray, sounds, engines, dictionary, retry);
         _ctx = ctx;
         ctx.OpenPageRequested = page => Dispatcher.BeginInvoke(() =>
@@ -156,15 +164,20 @@ public partial class App : Application
             RefreshStatus();
         };
         hub.ConnectionChanged += () => Dispatcher.BeginInvoke(RefreshStatus);
-        settings.Changed += name =>
+        settings.Changed += name => Application.Current.Dispatcher.BeginInvoke(() =>
         {
             engines.Keys.Refresh();
             router.DoubleClickMs = settings.Read(s => s.DoubleClickMs);
             router.TestMode = settings.Read(s => s.ButtonTestMode);
             pill.SettingsChanged(name);
             RefreshStatus();
-        };
-        coordinator.StateChanged += (_, _) => Dispatcher.BeginInvoke(RefreshStatus);
+        });
+        coordinator.StateChanged += (_, state) => Dispatcher.BeginInvoke(() =>
+        {
+            if (state.Kind == DictationStateKind.Warming)
+                quickMenu.Close();               // a new dictation dismisses the menu
+            RefreshStatus();
+        });
 
         if (args.Contains("--gallery"))
         {
@@ -174,6 +187,11 @@ public partial class App : Application
         if (args.Contains("--demo-wav"))
         {
             StartDemo(args);
+            return;
+        }
+        if (args.Contains("--demo-quickmenu"))
+        {
+            StartQuickMenuDemo(args);
             return;
         }
         if (args.Contains("--demo-mouse"))
@@ -275,6 +293,15 @@ public partial class App : Application
 
     private void StartMouseDemo(int seconds, string outPath)
     {
+        // Installations from before the menu had «nothing» on the Search button: give them the menu once.
+        _ctx.Settings.Update(s =>
+        {
+            if (s.QuickPasteMenuDefaultApplied)
+                return;
+            s.QuickPasteMenuDefaultApplied = true;
+            if (s.Buttons.SecondaryHold == MouseAction.Disabled)
+                s.Buttons.SecondaryHold = MouseAction.QuickPaste;
+        }, save: true, nameof(AppSettings.QuickPasteMenuDefaultApplied));
         _ctx.Settings.Update(s => { s.AudioSource = AudioSource.MouseMic; s.HasCompletedOnboarding = true; }, save: false);
         var text = new System.Text.StringBuilder();
         _ctx.Coordinator.TextSink = t =>
@@ -295,6 +322,112 @@ public partial class App : Application
             await Task.Delay(800);
             if (outPath.Length > 0)
                 await File.WriteAllTextAsync(outPath, text.ToString());
+            Shutdown();
+        }), DispatcherPriority.ApplicationIdle);
+    }
+
+    private static string Shorten(string text, int max = 90)
+    {
+        var line = string.Join(' ', text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries));
+        return line.Length <= max ? line : line[..max].TrimEnd() + "…";
+    }
+
+    private static string RelativeTime(DateTimeOffset moment)
+    {
+        var ago = DateTimeOffset.Now - moment;
+        if (ago.TotalMinutes < 1)
+            return "только что";
+        if (ago.TotalMinutes < 60)
+            return $"{(int)ago.TotalMinutes} мин";
+        if (moment.Date == DateTimeOffset.Now.Date)
+            return moment.ToString("HH:mm");
+        if (moment.Date == DateTimeOffset.Now.Date.AddDays(-1))
+            return "вчера " + moment.ToString("HH:mm");
+        return moment.ToString("dd.MM");
+    }
+
+    /// <summary>The latest phrases for the quick menu: up to five distinct recent dictations, then the clipboard text.</summary>
+    private List<QuickMenuEntry> QuickEntries()
+    {
+        var list = new List<QuickMenuEntry>();
+        string? last = null;
+        try
+        {
+            foreach (var meta in _ctx.History.Query())
+            {
+                var text = meta.DisplayText.Trim();
+                if (text.Length == 0 || text == last)
+                    continue;
+                last = text;
+                var app = string.IsNullOrEmpty(meta.TargetAppId) ? "" : " · " + meta.TargetAppId;
+                list.Add(new QuickMenuEntry(Shorten(text), text, RelativeTime(meta.StartedAt) + app));
+                if (list.Count == 5)
+                    break;
+            }
+            if (System.Windows.Clipboard.ContainsText() && System.Windows.Clipboard.GetText() is { Length: > 0 } clip && clip.Trim() != last)
+                list.Add(new QuickMenuEntry(Shorten(clip), clip, "буфер обмена"));
+        }
+        catch (Exception e)
+        {
+            AppLog.Warn("quick menu entries: " + e.Message);
+        }
+        return list;
+    }
+
+    private void OpenQuickMenu()
+    {
+        try
+        {
+            _quickMenu?.Show(QuickEntries());
+        }
+        catch (Exception e)
+        {
+            AppLog.Error("quick menu", e);
+        }
+    }
+
+    /// <summary>Shows the quick menu with the real history (sample lines when there is none); with --pick N chooses an entry
+    /// and writes the inserted text to --out. Nothing is inserted into real windows.</summary>
+    private void StartQuickMenuDemo(string[] args)
+    {
+        _ctx.Settings.Update(s => s.HasCompletedOnboarding = true, save: false);
+        var written = new TaskCompletionSource<string>();
+        _quickMenu!.InsertOverride = (text, _) =>
+        {
+            written.TrySetResult(text);
+            return InsertOutcome.Inserted;
+        };
+        Dispatcher.BeginInvoke(new Action(async () =>
+        {
+            // Sample lines only: the demo must not read the user's real history or clipboard.
+            var entries = new List<QuickMenuEntry>
+            {
+                new("Во-первых, нарисованное сообщение почему-то не попало в строку", "Во-первых, нарисованное сообщение почему-то не попало в строку", "только что · ZCode"),
+                new("Давай добавим функцию открыть красиво, там, где история запросов", "Давай добавим функцию открыть красиво, там, где история запросов", "3 мин · ZCode"),
+                new("Создай на основе этого репозиторий в гитхабе. Сделай его, как форк изначального Jot", "Создай на основе этого репозиторий в гитхабе. Сделай его, как форк изначального Jot", "вчера 17:45 · msedge"),
+                new("Проверь, пожалуйста, журнал", "Проверь, пожалуйста, журнал", "вчера 16:20 · Notepad"),
+            };
+            _quickMenu.Show(entries);
+            if (args.Contains("--pick"))
+            {
+                var pick = int.TryParse(args[Array.IndexOf(args, "--pick") + 1], out var n) ? Math.Clamp(n, 1, entries.Count) : 1;
+                await Task.Delay(1500);
+                _quickMenu.HandleKey((ushort)(0x30 + pick));
+                var done = await Task.WhenAny(written.Task, Task.Delay(5000));
+                if (done == written.Task)
+                {
+                    var text = written.Task.Result;
+                    if (args.Contains("--out"))
+                        await File.WriteAllTextAsync(args[Array.IndexOf(args, "--out") + 1], text);
+                }
+                else
+                {
+                    AppLog.Warn("quick menu demo: nothing was chosen");
+                }
+                Shutdown();
+                return;
+            }
+            await Task.Delay(6000);
             Shutdown();
         }), DispatcherPriority.ApplicationIdle);
     }
@@ -322,6 +455,7 @@ public partial class App : Application
         menu.Items.Add(_handsFreeItem);
         menu.Items.Add(new MenuItem { Header = "Вставить последнюю фразу", Command = new RelayCommand(() => _ = ctx.Coordinator.PasteLastAsync()) });
         menu.Items.Add(new MenuItem { Header = "История…", Command = new RelayCommand(() => ctx.OpenPage("history")) });
+        menu.Items.Add(new MenuItem { Header = "Последние фразы…", Command = new RelayCommand(OpenQuickMenu) });
         menu.Items.Add(new Separator());
         var language = new MenuItem { Header = "Язык" };
         _ruItem = new MenuItem { Header = "Русский", IsCheckable = true, Command = new RelayCommand(() => SetLanguage("RU_RU")) };
@@ -474,6 +608,7 @@ public partial class App : Application
             _ctx?.Tray.Dispose();
             _ctx?.Mouse.Dispose();
             _keyboardHook?.Dispose();
+            _quickMenu?.Close();
             _microphoneWatcher?.Dispose();
             (_ctx?.Foreground as ForegroundTracker)?.Dispose();
             _main?.Close();

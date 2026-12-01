@@ -77,6 +77,7 @@ public static class Pages
 
         var search = Ui.TextBox("", _ => { }, 340);
         search.ToolTip = "Поиск по тексту и приложениям";
+        search.HorizontalAlignment = HorizontalAlignment.Left;
         var list = Ui.List(300);
         list.SelectionMode = SelectionMode.Single;
         var detail = new TextBox
@@ -182,8 +183,10 @@ public static class Pages
                 list.Items.Add(new ListBoxItem { Content = Ui.Text("Пока ничего нет — зажмите голосовую кнопку и скажите что-нибудь.", JotUI.Body), IsEnabled = false });
         }
         search.TextChanged += (_, _) => Refresh();
-        ctx.History.Changed += Refresh;
-        stack.Unloaded += (_, _) => ctx.History.Changed -= Refresh;
+        // The coordinator writes history from its own thread: the page refreshes on the UI thread.
+        void RefreshOnUi() => Application.Current.Dispatcher.BeginInvoke(Refresh);
+        ctx.History.Changed += RefreshOnUi;
+        stack.Unloaded += (_, _) => ctx.History.Changed -= RefreshOnUi;
         Refresh();
         return Ui.Page("История", stack);
     }
@@ -195,6 +198,7 @@ public static class Pages
         var store = ctx.Dictionary;
         var search = Ui.TextBox("", _ => { }, 320);
         search.ToolTip = "Поиск по термину или написанию";
+        search.HorizontalAlignment = HorizontalAlignment.Left;
         var list = Ui.List(300);
         var term = Ui.TextBox("", _ => { }, 280);
         var misspelling = Ui.TextBox("", _ => { }, 280);
@@ -263,8 +267,9 @@ public static class Pages
                 list.Items.Add(new ListBoxItem { Content = Ui.Text("Словарь пуст. Добавьте имена, термины и сокращения, которые должны писаться точно.", JotUI.Body), IsEnabled = false });
         }
         search.TextChanged += (_, _) => Refresh();
-        store.Changed += Refresh;
-        stack.Unloaded += (_, _) => store.Changed -= Refresh;
+        void RefreshOnUi() => Application.Current.Dispatcher.BeginInvoke(Refresh);
+        store.Changed += RefreshOnUi;
+        stack.Unloaded += (_, _) => store.Changed -= RefreshOnUi;
         Refresh();
         return Ui.Page("Словарь", stack, Ui.Subtitle("Имена и термины, которые должны писаться точно."));
     }
@@ -359,7 +364,7 @@ public static class Pages
             Map("Кнопка «Поиск» — щелчок", b => b.SecondaryClick, (s, a) => s.Buttons.SecondaryClick = a, "Buttons"),
             Map("Кнопка «Поиск» — двойной щелчок", b => b.SecondaryDoubleClick, (s, a) => s.Buttons.SecondaryDoubleClick = a, "Buttons"),
             Map("Кнопка «Поиск» — удержание", b => b.SecondaryHold, (s, a) => s.Buttons.SecondaryHold = a, "Buttons"),
-            Ui.Subtitle("Язык распознавания переключается из меню значка в трее — облако не определяет его само."));
+            Ui.Subtitle("Удержание кнопки «Поиск» открывает меню последних фраз: номер, клик или выбор мышью вставляет фразу в окно, где вы работали. Язык распознавания переключается из меню значка в трее — облако не определяет его сам."));
 
         RefreshMouse();
         var body = Ui.Stack(mouseCard, toggles, mapping, Ui.Card("Проверка кнопок", test, pills, last), Ui.Card("Монитор пакетов", monitor));

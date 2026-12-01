@@ -70,6 +70,19 @@ public static class Screens
         return FromMonitor(monitor);
     }
 
+    public record struct Point(int X, int Y);
+
+    public static Point Cursor
+    {
+        get
+        {
+            if (!OperatingSystem.IsWindows())
+                return new Point(0, 0);
+            Native.GetCursorPos(out var point);
+            return new Point(point.X, point.Y);
+        }
+    }
+
     public static ScreenArea ForCursor()
     {
         if (!OperatingSystem.IsWindows())

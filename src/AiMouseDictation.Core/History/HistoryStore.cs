@@ -78,13 +78,28 @@ public sealed class HistoryStore
             }
             _loaded = true;
         }
-        Changed?.Invoke();
+        RaiseChanged();
     }
 
     private void EnsureLoaded()
     {
         if (!_loaded)
             Load();
+    }
+
+    private void RaiseChanged()
+    {
+        foreach (var handler in Changed?.GetInvocationList() ?? [])
+        {
+            try
+            {
+                ((Action)handler)();
+            }
+            catch (Exception e)
+            {
+                AppLog.Warn($"history listener: {e.Message}");
+            }
+        }
     }
 
     public void Upsert(SessionMeta meta)
@@ -98,7 +113,7 @@ public sealed class HistoryStore
             _byId[meta.Id] = meta;
         if (meta.Folder is not null)
             JsonFile.Save(Path.Combine(meta.Folder, "meta.json"), meta);
-        Changed?.Invoke();
+        RaiseChanged();
     }
 
     public void Discard(Guid id)
@@ -110,7 +125,7 @@ public sealed class HistoryStore
                 return;
             TryDeleteFolder(meta.Folder);
         }
-        Changed?.Invoke();
+        RaiseChanged();
     }
 
     public void DeleteAll()
@@ -122,7 +137,7 @@ public sealed class HistoryStore
                 TryDeleteFolder(meta.Folder);
             _byId.Clear();
         }
-        Changed?.Invoke();
+        RaiseChanged();
     }
 
     private static void TryDeleteFolder(string? folder)

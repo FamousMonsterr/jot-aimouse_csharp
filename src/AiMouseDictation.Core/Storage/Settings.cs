@@ -20,6 +20,7 @@ public enum MouseAction
     [System.ComponentModel.Description("Вставить последнюю фразу")] PasteLast,
     [System.ComponentModel.Description("Копировать выделение (Ctrl+C)")] CopySelection,
     [System.ComponentModel.Description("Отменить диктовку")] Cancel,
+    [System.ComponentModel.Description("Меню последних фраз (вставка)")] QuickPaste,
 }
 
 public static class MouseActionExtensions
@@ -39,7 +40,7 @@ public sealed class ButtonBindings
     public MouseAction PrimaryHold { get; set; } = MouseAction.DictateHold;
     public MouseAction SecondaryClick { get; set; } = MouseAction.Disabled;
     public MouseAction SecondaryDoubleClick { get; set; } = MouseAction.Disabled;
-    public MouseAction SecondaryHold { get; set; } = MouseAction.Disabled;
+    public MouseAction SecondaryHold { get; set; } = MouseAction.QuickPaste;
     public MouseAction Ai { get; set; } = MouseAction.PressEnter;
     public MouseAction Side1 { get; set; } = MouseAction.PasteLast;
     public MouseAction Side2 { get; set; } = MouseAction.PasteLast;
@@ -103,6 +104,8 @@ public sealed class AppSettings
     public int DoubleClickMs { get; set; } = 500;
     /// <summary>Test mode for the Button Checker: buttons are reported but do nothing.</summary>
     public bool ButtonTestMode { get; set; }
+    /// <summary>One-time switch of the Search button from «nothing» to the quick menu for installs that predate it.</summary>
+    public bool QuickPasteMenuDefaultApplied { get; set; }
 
     // Keyboard hotkey
     public bool KeyboardHotkeyEnabled { get; set; } = false;
@@ -141,6 +144,21 @@ public sealed class SettingsStore
     public AppSettings Value { get; private set; }
     public event Action<string>? Changed;
 
+    private void RaiseChanged(string name)
+    {
+        foreach (var handler in Changed?.GetInvocationList() ?? [])
+        {
+            try
+            {
+                ((Action<string>)handler)(name);
+            }
+            catch (Exception e)
+            {
+                AppLog.Warn($"settings listener: {e.Message}");
+            }
+        }
+    }
+
     /// <summary>Applies a change under the lock, saves and notifies. <paramref name="name"/> names the property for listeners.</summary>
     public void Update(Action<AppSettings> change, bool save = true, string name = "")
     {
@@ -150,7 +168,7 @@ public sealed class SettingsStore
             if (save)
                 JsonFile.Save(_path, Value);
         }
-        Changed?.Invoke(name);
+        RaiseChanged(name);
     }
 
     public void Save()

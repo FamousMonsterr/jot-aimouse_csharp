@@ -330,7 +330,8 @@ internal sealed class GeminiLiveSession(string url, string key, string model, bo
 
     private async Task SendJsonAsync(object payload, CancellationToken ct)
     {
-        await _ws.SendAsync(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(payload)), WebSocketMessageType.Text, true, ct);
+        await _ws.SendAsync(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(payload)), WebSocketMessageType.Text, true, ct)
+            .WaitAsync(TimeSpan.FromSeconds(8), ct);
     }
 
     private async Task ReadLoopAsync(CancellationToken ct)

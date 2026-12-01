@@ -75,7 +75,10 @@ public sealed class DictationCoordinator : IAsyncDisposable
     private readonly CoordinatorServices _services;
     private readonly Channel<Work> _queue = Channel.CreateUnbounded<Work>();
     private readonly CancellationTokenSource _cts = new();
-    private readonly Task _loop;
+    private Task _loop;
+    private long _lastActivityTicks = DateTime.UtcNow.Ticks;
+    private readonly System.Threading.Timer _watchdog;
+    private static readonly TimeSpan StallLimit = TimeSpan.FromSeconds(12);
     private Session? _session;
     private volatile DictationState _state = DictationState.Idle;
     private string? _lastResult;
@@ -88,6 +91,20 @@ public sealed class DictationCoordinator : IAsyncDisposable
     {
         _services = services;
         _loop = Task.Run(LoopAsync);
+        // If the loop makes no progress for a while during a session (a network call is hanging), abort the live
+        // connection: that releases the blocked send and the session finishes with what was captured.
+        _watchdog = new System.Threading.Timer(_ =>
+        {
+            var session = _session;
+            if (session is null || session.Live is null || _loop.IsCompleted)
+                return;
+            var idle = TimeSpan.FromTicks(DateTime.UtcNow.Ticks - Interlocked.Read(ref _lastActivityTicks));
+            if (idle <= StallLimit)
+                return;
+            AppLog.Warn($"session loop stalled for {idle.TotalSeconds:0} s; aborting the live connection");
+            session.LiveActive = false;
+            session.Live.Abort();
+        }, null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(2));
     }
 
     public DictationState State => _state;
@@ -115,6 +132,14 @@ public sealed class DictationCoordinator : IAsyncDisposable
     /// <summary>Queues a key intent. Returns false when a session is already running and the intent is «begin».</summary>
     public bool Handle(HotkeyIntent intent, SessionLanguage? language = null)
     {
+        if (_loop.IsCompleted || _loop.IsFaulted)
+        {
+            // The loop died unexpectedly: forget the stale session and start a fresh loop.
+            AppLog.Warn("session loop was dead; restarting it");
+            _session = null;
+            _state = DictationState.Idle;
+            _loop = Task.Run(LoopAsync);
+        }
         if (intent == HotkeyIntent.Begin && _state.IsActive)
             return false;
         return _queue.Writer.TryWrite(new Work(WorkKind.Intent, intent, language));
@@ -165,6 +190,7 @@ public sealed class DictationCoordinator : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         await StopAsync();
+        _watchdog.Dispose();
         _cts.Cancel();
         _queue.Writer.TryComplete();
         try { await _loop.WaitAsync(TimeSpan.FromSeconds(5)); } catch { }
@@ -178,6 +204,7 @@ public sealed class DictationCoordinator : IAsyncDisposable
         {
             await foreach (var work in _queue.Reader.ReadAllAsync(_cts.Token))
             {
+                Interlocked.Exchange(ref _lastActivityTicks, DateTime.UtcNow.Ticks);
                 try
                 {
                     switch (work.Kind)
@@ -205,7 +232,16 @@ public sealed class DictationCoordinator : IAsyncDisposable
                 catch (Exception e)
                 {
                     AppLog.Error("session loop", e);
-                    await FailSessionAsync(FailureKind.Unknown, e.Message, keepRow: true);
+                    try
+                    {
+                        await FailSessionAsync(FailureKind.Unknown, e.Message, keepRow: true);
+                    }
+                    catch (Exception inner)
+                    {
+                        AppLog.Error("session cleanup failed", inner);
+                        _session = null;
+                        _state = DictationState.Idle;
+                    }
                 }
             }
         }
@@ -629,6 +665,8 @@ public sealed class DictationCoordinator : IAsyncDisposable
                 Apply(SessionEvent.InsertionBlockedSecure);
                 break;
         }
+        s.Meta.AudioDurationSeconds = duration;
+        SaveMeta(s);                     // the transcript and the outcome belong to the record from now on
         await FinishAsync(s, discardRow: false);
     }
 

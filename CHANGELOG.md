@@ -1,5 +1,12 @@
 # Changelog
 
+## win-v0.1.1 — 2026-12-01
+
+* **Fixed:** a finished dictation was not saved into History (the record stayed «recorded» without text, so History stayed empty and the next launch re-transcribed old recordings).
+* **Fixed:** starting a dictation while the History window was open crashed the dictation loop (the page was refreshed from a worker thread); notifications are now marshalled and the loop restarts if it ever dies.
+* **New:** quick menu of the latest phrases on a long press of the Search button — up to five recent dictations as one-line entries plus the clipboard text; choose with a number, a click or the pointer to insert into the window you were working in; Esc or a click elsewhere closes it. Also in the tray menu («Последние фразы…»). The Search button gets this action once automatically if it was set to «nothing».
+* Demo/test instances (`--demo-*`, `--gallery`, `--settings`) can run next to the real app.
+
 ## win-v0.1.0 — 2026-12-01
 
 First public build of the Windows port.
