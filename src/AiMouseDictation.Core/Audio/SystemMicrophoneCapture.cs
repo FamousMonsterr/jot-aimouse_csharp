@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using NAudio.CoreAudioApi;
 using NAudio.CoreAudioApi.Interfaces;
 using NAudio.Wave;
+using static AiMouseDictation.Core.Localization.Text;
 
 namespace AiMouseDictation.Core.Audio;
 
@@ -51,7 +52,7 @@ public sealed class SystemMicrophoneCapture : IAudioCapture
     public Task StartAsync(CancellationToken ct)
     {
         if (!OperatingSystem.IsWindows())
-            throw new CaptureException(FailureKind.NoMicrophone, "Микрофон компьютера доступен только в Windows");
+            throw new CaptureException(FailureKind.NoMicrophone, T("Микрофон компьютера доступен только в Windows"));
         MMDevice target;
         try
         {
@@ -62,7 +63,7 @@ public sealed class SystemMicrophoneCapture : IAudioCapture
         }
         catch (Exception e)
         {
-            throw new CaptureException(FailureKind.NoMicrophone, "Микрофон не найден — подключите его или выберите другой в настройках", e);
+            throw new CaptureException(FailureKind.NoMicrophone, T("Микрофон не найден — подключите его или выберите другой в настройках"), e);
         }
         try
         {
@@ -71,14 +72,14 @@ public sealed class SystemMicrophoneCapture : IAudioCapture
             _capture.RecordingStopped += (_, args) =>
             {
                 if (!_stopped)
-                    EngineDied?.Invoke(args.Exception is null ? "Микрофон отключился" : "Микрофон отключился (" + args.Exception.Message + ")");
+                    EngineDied?.Invoke(args.Exception is null ? T("Микрофон отключился") : T("Микрофон отключился (") + args.Exception.Message + ")");
             };
             _stopped = false;
             _capture.StartRecording();
         }
         catch (Exception e)
         {
-            throw new CaptureException(FailureKind.Audio, "Микрофон не запустился — попробуйте ещё раз", e);
+            throw new CaptureException(FailureKind.Audio, T("Микрофон не запустился — попробуйте ещё раз"), e);
         }
         return Task.CompletedTask;
     }
@@ -244,7 +245,7 @@ public sealed class SystemMicrophoneCapture : IAudioCapture
             if (defaultDeviceId == _lastDefault)
                 return;
             _lastDefault = defaultDeviceId;
-            string name = "другой микрофон";
+            string name = T("другой микрофон");
             try
             {
                 using var device = _enumerator.GetDevice(defaultDeviceId);

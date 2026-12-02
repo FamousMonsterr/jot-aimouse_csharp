@@ -3,6 +3,7 @@ using AiMouseDictation.Core;
 using System.Net.Http;
 using System.Windows;
 using AiMouseDictation.Core.Updates;
+using static AiMouseDictation.Core.Localization.Text;
 
 namespace AiMouseDictation.App.Updates;
 
@@ -42,29 +43,29 @@ public sealed class UpdateCoordinator(UpdateService service, Action beforeRestar
     {
         if (Status is UpdateStatus.Checking or UpdateStatus.Downloading or UpdateStatus.ReadyToInstall)
             return;
-        Set(UpdateStatus.Checking, automatic ? "" : "Проверяю…");
+        Set(UpdateStatus.Checking, automatic ? "" : T("Проверяю…"));
         try
         {
             var release = await service.CheckAsync(ct);
             if (release is null)
             {
-                Set(UpdateStatus.UpToDate, "Релиз для Windows не найден — проверьте страницу проекта.");
+                Set(UpdateStatus.UpToDate, T("Релиз для Windows не найден — проверьте страницу проекта."));
                 return;
             }
             if (!service.IsNewer(release))
             {
                 Release = release;
-                Set(UpdateStatus.UpToDate, $"У вас последняя версия ({release.Tag}).");
+                Set(UpdateStatus.UpToDate, T("У вас последняя версия ({0}).", release.Tag));
                 return;
             }
             Release = release;
-            Set(UpdateStatus.Available, $"Доступна версия {release.Version} ({release.Tag}).");
+            Set(UpdateStatus.Available, T("Доступна версия {0} ({1}).", release.Version, release.Tag));
             AppLog.Info($"update available: {release.Tag} (running {Service.CurrentVersion})");
         }
         catch (Exception e) when (e is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException or InvalidOperationException)
         {
             AppLog.Warn($"update check failed: {e.Message}");
-            Set(UpdateStatus.Failed, "Не удалось проверить обновления: " + (e.InnerException?.Message ?? e.Message));
+            Set(UpdateStatus.Failed, T("Не удалось проверить обновления: ") + (e.InnerException?.Message ?? e.Message));
         }
     }
 
@@ -72,7 +73,7 @@ public sealed class UpdateCoordinator(UpdateService service, Action beforeRestar
     {
         if (Release is null)
             return;
-        Set(UpdateStatus.Downloading, "Скачиваю…");
+        Set(UpdateStatus.Downloading, T("Скачиваю…"));
         Progress = 0;
         try
         {
@@ -83,13 +84,13 @@ public sealed class UpdateCoordinator(UpdateService service, Action beforeRestar
             }), ct);
             // A copy in Program Files is updated by the setup: Windows will ask for permission.
             Set(UpdateStatus.ReadyToInstall, Path.GetFileName(DownloadedPath).StartsWith(UpdateService.SetupAssetPrefix, StringComparison.Ordinal)
-                ? "Скачано. Обновление выполнит установщик — Windows запросит разрешение."
-                : "Скачано. Перезапустите программу, чтобы применить обновление.");
+                ? T("Скачано. Обновление выполнит установщик — Windows запросит разрешение.")
+                : T("Скачано. Перезапустите программу, чтобы применить обновление."));
         }
         catch (Exception e) when (e is HttpRequestException or TaskCanceledException or InvalidDataException or IOException or InvalidOperationException)
         {
             AppLog.Warn($"update download failed: {e.Message}");
-            Set(UpdateStatus.Failed, "Не удалось скачать обновление: " + e.Message);
+            Set(UpdateStatus.Failed, T("Не удалось скачать обновление: ") + e.Message);
         }
     }
 
@@ -101,7 +102,7 @@ public sealed class UpdateCoordinator(UpdateService service, Action beforeRestar
         if (Release is { } release && release.Version < FirstSelfInstallingVersion)
         {
             // A release older than the updater cannot install itself: it would just start as a second copy.
-            Set(UpdateStatus.Failed, $"Версию {release.Version} нужно установить вручную: скачайте файл по ссылке «Открыть страницу релиза» и замените им программу.");
+            Set(UpdateStatus.Failed, T("Версию {0} нужно установить вручную: скачайте файл по ссылке «Открыть страницу релиза» и замените им программу.", release.Version));
             return false;
         }
         try
@@ -122,7 +123,7 @@ public sealed class UpdateCoordinator(UpdateService service, Action beforeRestar
         catch (Exception e)
         {
             AppLog.Error("update install failed", e);
-            Set(UpdateStatus.Failed, "Не удалось запустить обновление: " + e.Message);
+            Set(UpdateStatus.Failed, T("Не удалось запустить обновление: ") + e.Message);
             return false;
         }
     }

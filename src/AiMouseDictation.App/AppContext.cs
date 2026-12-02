@@ -9,6 +9,7 @@ using AiMouseDictation.Core.Sessions;
 using AiMouseDictation.Core.Storage;
 using AiMouseDictation.Core;
 using System.Windows;
+using static AiMouseDictation.Core.Localization.Text;
 
 namespace AiMouseDictation.App;
 
@@ -65,13 +66,13 @@ public sealed class AppContext(
             var coordinator = Coordinator;
             var mouse = Mouse;
             if (coordinator.State.Kind == DictationStateKind.Recording && coordinator.State.Locked)
-                return "Идёт диктовка без рук — щёлкните кнопку ещё раз, чтобы вставить текст";
+                return T("Идёт диктовка без рук — щёлкните кнопку ещё раз, чтобы вставить текст");
             if (!mouse.IsConnected)
-                return "Готово — подключите мышь (USB-приёмник), чтобы диктовать";
+                return T("Готово — подключите мышь (USB-приёмник), чтобы диктовать");
             var click = settings.Read(s => s.Buttons.PrimaryClick);
-            var hold = click == MouseAction.ToggleHandsFree ? "щёлкните" : "удерживайте";
+            var hold = click == MouseAction.ToggleHandsFree ? T("щёлкните") : T("удерживайте");
             var battery = mouse.BatteryGuess is { } b && b is > 0 and <= 100 ? $" ({b}%)" : "";
-            return $"Готово — {hold} голосовую кнопку{battery}";
+            return T("Готово — {0} голосовую кнопку{1}", hold, battery);
         }
     }
 }

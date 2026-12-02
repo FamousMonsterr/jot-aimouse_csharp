@@ -4,6 +4,7 @@ using System.IO;
 using AiMouseDictation.App.Design;
 using AiMouseDictation.Core;
 using AiMouseDictation.Core.Dictionary;
+using AiMouseDictation.Core.Localization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
@@ -17,6 +18,7 @@ using AiMouseDictation.Core.Updates;
 using AiMouseDictation.App.Windows;
 using AiMouseDictation.Core.Audio;
 using AiMouseDictation.Core.Engines;
+using AiMouseDictation.Core.Engines.MicLink;
 using AiMouseDictation.Core.History;
 using AiMouseDictation.Core.Input;
 using AiMouseDictation.Core.Mouse;
@@ -24,6 +26,7 @@ using AiMouseDictation.Core.Platform;
 using AiMouseDictation.Core.Sessions;
 using AiMouseDictation.Core.Storage;
 using Hardcodet.Wpf.TaskbarNotification;
+using static AiMouseDictation.Core.Localization.Text;
 
 namespace AiMouseDictation.App;
 
@@ -38,8 +41,7 @@ public partial class App : Application
     private QuickMenuController? _quickMenu;
     private MenuItem _statusItem = null!;
     private MenuItem _handsFreeItem = null!;
-    private MenuItem _ruItem = null!;
-    private MenuItem _enItem = null!;
+    private readonly Dictionary<string, MenuItem> _languageItems = [];
     private MenuItem _autostartItem = null!;
     private bool _allowExit;
     private byte[]? _demoPcm;
@@ -59,9 +61,30 @@ public partial class App : Application
             return;
         }
 
-        var paths = new AppPaths();
+        // `--shots` (the README screenshots): a throwaway data folder, so the sample history never reaches the user's own.
+        var shots = args.Contains("--shots");
+        var paths = new AppPaths(shots ? Path.Combine(Path.GetTempPath(), "AiMouseDictation-shots") : null);
+        if (shots && Directory.Exists(paths.Root))
+            Directory.Delete(paths.Root, true);
         AppLog.Init(paths.LogFile);
         AppLog.Info($"start {Environment.ProcessPath} ({string.Join(' ', args)})");
+        // The interface language: `--lang en|ru` wins; otherwise the setting, once it is loaded; otherwise the Windows language.
+        var forcedLanguage = ArgValue(args, "--lang");
+        Text.Initialize(forcedLanguage);
+        if (ArgValue(args, "--focus-check") is { } focusOut)
+        {
+            // The paste check against the window in front, three times with timings, into a file (tests).
+            var lines = new List<string> { FocusedInput.Describe() };
+            for (var i = 0; i < 3; i++)
+            {
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                var verdict = FocusedInput.CanTakeText();
+                lines.Add($"{clock.ElapsedMilliseconds,5} ms -> {verdict?.ToString() ?? "null"}");
+            }
+            File.WriteAllLines(focusOut, lines);
+            Shutdown();
+            return;
+        }
         paths.SoundsDir = ResolveSoundsDir();
         UnpackSounds(paths.SoundsDir);
 
@@ -76,26 +99,36 @@ public partial class App : Application
             Environment.Exit(signalled ? 0 : 1);           // nothing has been created yet at this point
         }
 
-        var demoRun = args.Any(a => a.StartsWith("--demo", StringComparison.Ordinal) || a == "--gallery" || a.StartsWith("--settings", StringComparison.Ordinal));
+        var demoRun = args.Any(a => a.StartsWith("--demo", StringComparison.Ordinal) || a == "--gallery" || a == "--shots" || a.StartsWith("--settings", StringComparison.Ordinal));
         if (!SingleInstance.TryAcquire(demoRun ? $@"Local\AiMouseDictation.Tray.Test.{Environment.ProcessId}" : null))
         {
             // Started again while already running: open the window of the running copy instead of adding a second icon.
             if (!SingleInstance.ActivateRunning())
-                MessageBox.Show("Диктовка AiMouse уже запущена — её значок есть в трее.", "Диктовка AiMouse", MessageBoxButton.OK, MessageBoxImage.Information);
+                MessageBox.Show(T("Диктовка AiMouse уже запущена — её значок есть в трее."), T("Диктовка AiMouse"), MessageBoxButton.OK, MessageBoxImage.Information);
             Shutdown();
             return;
         }
 
         Theme.Initialize();
         var settings = new SettingsStore(paths.SettingsFile);
+        Text.Initialize(forcedLanguage ?? settings.Read(s => s.UiLanguage));
         var history = new HistoryStore(paths);
         history.Load();
+        if (shots)
+            foreach (var sample in SampleData.History())
+                history.Upsert(sample);
         var purged = history.PurgeAudio(settings.Read(s => s.AudioRetentionDays));
         if (purged > 0)
             AppLog.Info($"retention: removed {purged} audio files");
 
         var tracker = new ForegroundTracker();
         tracker.Install();
+        // Before a paste: is an input field focused in the window in front? (Installed by the app: UI Automation
+        // lives in the WPF framework.)
+        InsertionCoordinator.FocusCheck = FocusedInput.CanTakeText;
+        // The field the user last worked in, per window: the focus goes back there before a paste when nothing text-capable has it.
+        FocusedInput.StartTracking();
+        InsertionCoordinator.FocusRestore = FocusedInput.TryFocusLastTextField;
         var insertion = new InsertionCoordinator(() => settings.Read(s => s.Insertion));
         var hub = new MouseHub();
         var engines = new EngineFactory(settings, paths);
@@ -138,7 +171,7 @@ public partial class App : Application
 
         // Computer microphone: the default device may change while recording (the session keeps going).
         var microphoneWatcher = new SystemMicrophoneCapture.DefaultDeviceWatcher();
-        microphoneWatcher.DefaultChanged += name => coordinator.RaiseNotice("Микрофон сменился — запись продолжается", TimeSpan.FromSeconds(3));
+        microphoneWatcher.DefaultChanged += name => coordinator.RaiseNotice(T("Микрофон сменился — запись продолжается"), TimeSpan.FromSeconds(3));
         _microphoneWatcher = microphoneWatcher;
         var sounds = new EarconPlayer(paths.SoundsDir, () => settings.Read(s => s.SoundsEnabled));
         var pill = new PillController(coordinator, settings, sounds);
@@ -182,14 +215,15 @@ public partial class App : Application
                 _onboarding.Activate();
                 return;
             }
-            _onboarding = new OnboardingWindow(ctx);
+            _onboarding = new OnboardingWindow(ctx, _onboardingStartStep);
             _onboarding.Closed += (_, _) => _onboarding = null;
             _onboarding.Show();
             _onboarding.Activate();
         });
 
         BuildTrayMenu(ctx);
-        formatter.AutoDegraded += () => coordinator.RaiseNotice("Подстройка тона выключена — вторая модель стала ошибаться. Умное распознавание продолжает работать.", TimeSpan.FromSeconds(5));
+        ctx.Tray.Icon.TrayBalloonTipClicked += (_, _) => ctx.OpenPage("about");
+        formatter.AutoDegraded += () => coordinator.RaiseNotice(T("Подстройка тона выключена — вторая модель стала ошибаться. Умное распознавание продолжает работать."), TimeSpan.FromSeconds(5));
         pill.TrayChanged += visual =>
         {
             tray.SetVisual(visual);
@@ -207,6 +241,8 @@ public partial class App : Application
             if (!demoRun)
                 router.TestMode = settings.Read(s => s.ButtonTestMode);
             pill.SettingsChanged(name);
+            if (name == nameof(AppSettings.UiLanguage))
+                ApplyLanguage();               // the open windows are rebuilt in the new language
             RefreshStatus();
         });
         coordinator.StateChanged += (_, state) => Dispatcher.BeginInvoke(() =>
@@ -219,6 +255,14 @@ public partial class App : Application
         if (args.Contains("--gallery"))
         {
             _ = new Gallery(ctx).RunAsync();
+            return;
+        }
+        if (ArgValue(args, "--render") is { } renderDir && ArgValue(args, "--settings") is null && !args.Contains("--onboarding"))
+        {
+            // The images of the README that need no window chrome: the pill in every state, the quick menu.
+            // (With `--settings` or `--onboarding`, `--render` draws that window instead: below, in the screenshot session.)
+            Screenshots.Render(renderDir);
+            Shutdown();
             return;
         }
         if (args.Contains("--demo-wav"))
@@ -271,12 +315,103 @@ public partial class App : Application
         updateTimer.Tick += (_, _) => _ = updates.CheckAsync(automatic: true);
         updateTimer.Start();
         _ = Task.Delay(TimeSpan.FromSeconds(20)).ContinueWith(_ => updates.CheckAsync(automatic: true), TaskScheduler.Default);
-        if (!settings.Read(s => s.HasCompletedOnboarding) || args.Contains("--onboarding"))
+        if (shots)
+        {
+            // A screenshot session shows the window the caller asked for and closes by itself after `--hold` milliseconds.
+            _ctx.Settings.Update(s =>
+            {
+                s.HasCompletedOnboarding = true;
+                s.MicLinkLanguage = Text.IsEnglish ? "EN_US" : "RU_RU";       // the dictation language of the pictures follows the interface one
+            }, save: false);
+            if (ArgValue(args, "--focus-restore-probe") is { } probeOut)
+            {
+                // A test asks for it: after `--probe-delay` milliseconds put the focus back into the last input field of the
+                // window in front and write the outcome to the file. Nothing is pasted.
+                Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(async () =>
+                {
+                    await Task.Delay(int.TryParse(ArgValue(args, "--probe-delay"), out var probeDelay) ? probeDelay : 3000);
+                    var restored = FocusedInput.TryFocusLastTextField();
+                    var outcome = args.Contains("--probe-paste") ? _ctx.Insertion.InsertIntoForeground("Focus restore check 42") : (InsertOutcome?)null;
+                    File.WriteAllLines(probeOut, [restored.ToString(), FocusedInput.Describe(), outcome?.ToString() ?? ""]);
+                    Shutdown();
+                }));
+                return;
+            }
+            _onboardingStartStep = int.TryParse(ArgValue(args, "--onboarding"), out var step) ? step : 0;
+            if (args.Contains("--onboarding"))
+                ctx.ShowOnboarding();
+            else if (ArgValue(args, "--settings") is { } page)
+                ctx.OpenPage(page);
+            if (ArgValue(args, "--render") is { } windowDir)
+            {
+                // The window drawn by WPF itself, then the app closes. The window may stay covered by a maximized app in front the
+                // whole time — then the screen (and PrintWindow) never shows its contents, and the picture would be blank.
+                var name = args.Contains("--onboarding") ? (_onboardingStartStep == 0 ? "setup-intro" : "setup-mouse") : ArgValue(args, "--settings") ?? "general";
+                var file = Path.Combine(windowDir, name + ".png");
+                // The window is opened a moment later (the handlers above go through the dispatcher): look for it when they are done.
+                Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+                {
+                    var shot = _onboarding is { } onboarding ? (Window)onboarding : _main;
+                    if (shot is null)
+                    {
+                        AppLog.Warn($"screenshot: no window was opened for {name}");
+                        Shutdown();
+                        return;
+                    }
+                    void Draw()
+                    {
+                        try
+                        {
+                            Screenshots.RenderWindow(shot, file);
+                            AppLog.Info($"screenshot: drew {file}");
+                        }
+                        catch (Exception e)
+                        {
+                            AppLog.Error($"screenshot: could not draw {file}", e);
+                        }
+                        Shutdown();
+                    }
+                    // `Loaded`, not `ContentRendered`: a window covered by others is laid out at once but may wait long for its first
+                    // paint, and the picture comes from WPF's own renderer anyway.
+                    if (shot.IsLoaded)
+                        Draw();
+                    else
+                        shot.Loaded += (_, _) => Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(Draw));
+                }));
+                return;
+            }
+            Dispatcher.BeginInvoke(new Action(async () =>
+            {
+                await Task.Delay(int.TryParse(ArgValue(args, "--hold"), out var hold) ? hold : 6000);
+                Shutdown();
+            }), DispatcherPriority.ApplicationIdle);
+        }
+        else if (!settings.Read(s => s.HasCompletedOnboarding) || args.Contains("--onboarding"))
             ctx.ShowOnboarding();
         else if (args.Contains("--settings"))
         {
             var page = Array.IndexOf(args, "--settings");
             ctx.OpenPage(page + 1 < args.Length && !args[page + 1].StartsWith("--") ? args[page + 1] : "general");
+        }
+    }
+
+    /// <summary>The value of `--name value` in the command line, or null.</summary>
+    private static string? ArgValue(string[] args, string name)
+    {
+        var index = Array.IndexOf(args, name);
+        return index >= 0 && index + 1 < args.Length && !args[index + 1].StartsWith("--", StringComparison.Ordinal) ? args[index + 1] : null;
+    }
+
+    /// <summary>Switches the interface language at once: the tray menu is rebuilt and the main window reopens on its page.</summary>
+    private void ApplyLanguage()
+    {
+        Text.Initialize(_ctx.Settings.Read(s => s.UiLanguage));
+        BuildTrayMenu(_ctx);
+        if (_main is { } main)
+        {
+            var page = main.CurrentPage;
+            main.Close();                      // Closed sets _main to null
+            _ctx.OpenPage(page);
         }
     }
 
@@ -390,13 +525,13 @@ public partial class App : Application
     {
         var ago = DateTimeOffset.Now - moment;
         if (ago.TotalMinutes < 1)
-            return "только что";
+            return T("только что");
         if (ago.TotalMinutes < 60)
-            return $"{(int)ago.TotalMinutes} мин";
+            return T("{0} мин", (int)ago.TotalMinutes);
         if (moment.Date == DateTimeOffset.Now.Date)
             return moment.ToString("HH:mm");
         if (moment.Date == DateTimeOffset.Now.Date.AddDays(-1))
-            return "вчера " + moment.ToString("HH:mm");
+            return T("вчера {0}", moment.ToString("HH:mm"));
         return moment.ToString("dd.MM");
     }
 
@@ -419,7 +554,7 @@ public partial class App : Application
                     break;
             }
             if (System.Windows.Clipboard.ContainsText() && System.Windows.Clipboard.GetText() is { Length: > 0 } clip && clip.Trim() != last)
-                list.Add(new QuickMenuEntry(Shorten(clip), clip, "буфер обмена"));
+                list.Add(new QuickMenuEntry(Shorten(clip), clip, T("буфер обмена")));
         }
         catch (Exception e)
         {
@@ -454,13 +589,7 @@ public partial class App : Application
         Dispatcher.BeginInvoke(new Action(async () =>
         {
             // Sample lines only: the demo must not read the user's real history or clipboard.
-            var entries = new List<QuickMenuEntry>
-            {
-                new("Во-первых, нарисованное сообщение почему-то не попало в строку", "Во-первых, нарисованное сообщение почему-то не попало в строку", "только что · ZCode"),
-                new("Давай добавим функцию открыть красиво, там, где история запросов", "Давай добавим функцию открыть красиво, там, где история запросов", "3 мин · ZCode"),
-                new("Создай на основе этого репозиторий в гитхабе. Сделай его, как форк изначального Jot", "Создай на основе этого репозиторий в гитхабе. Сделай его, как форк изначального Jot", "вчера 17:45 · msedge"),
-                new("Проверь, пожалуйста, журнал", "Проверь, пожалуйста, журнал", "вчера 16:20 · Notepad"),
-            };
+            var entries = SampleData.QuickMenu();
             _quickMenu.Show(entries);
             if (args.Contains("--pick"))
             {
@@ -493,8 +622,8 @@ public partial class App : Application
         if (DateTime.UtcNow - _lastErrorBox > TimeSpan.FromMinutes(1))
         {
             _lastErrorBox = DateTime.UtcNow;
-            MessageBox.Show("Произошла ошибка: " + e.Exception.Message + Environment.NewLine + "Подробности в журнале: " + _ctx?.Paths.LogFile,
-                "Диктовка AiMouse", MessageBoxButton.OK, MessageBoxImage.Error);
+            MessageBox.Show(T("Произошла ошибка: ") + e.Exception.Message + Environment.NewLine + T("Подробности в журнале: ") + _ctx?.Paths.LogFile,
+                T("Диктовка AiMouse"), MessageBoxButton.OK, MessageBoxImage.Error);
         }
         e.Handled = true;
     }
@@ -506,35 +635,41 @@ public partial class App : Application
         menu.Items.Add(_statusItem);
         _updateItem = new MenuItem
         {
-            Header = "Обновить…",
+            Header = T("Обновить…"),
             Visibility = Visibility.Collapsed,
             FontWeight = FontWeights.SemiBold,
             Command = new RelayCommand(() => ctx.OpenPage("about")),
         };
         menu.Items.Add(_updateItem);
         menu.Items.Add(new Separator());
-        _handsFreeItem = new MenuItem { Header = "Диктовка без рук", Command = new RelayCommand(() => ctx.Coordinator.ToggleHandsFree()) };
+        _handsFreeItem = new MenuItem { Header = T("Диктовка без рук"), Command = new RelayCommand(() => ctx.Coordinator.ToggleHandsFree()) };
         menu.Items.Add(_handsFreeItem);
-        menu.Items.Add(new MenuItem { Header = "Вставить последнюю фразу", Command = new RelayCommand(() => _ = ctx.Coordinator.PasteLastAsync()) });
-        menu.Items.Add(new MenuItem { Header = "История…", Command = new RelayCommand(() => ctx.OpenPage("history")) });
-        menu.Items.Add(new MenuItem { Header = "Последние фразы…", Command = new RelayCommand(OpenQuickMenu) });
+        menu.Items.Add(new MenuItem { Header = T("Вставить последнюю фразу"), Command = new RelayCommand(() => _ = ctx.Coordinator.PasteLastAsync()) });
+        menu.Items.Add(new MenuItem { Header = T("История…"), Command = new RelayCommand(() => ctx.OpenPage("history")) });
+        menu.Items.Add(new MenuItem { Header = T("Последние фразы…"), Command = new RelayCommand(OpenQuickMenu) });
         menu.Items.Add(new Separator());
-        var language = new MenuItem { Header = "Язык" };
-        _ruItem = new MenuItem { Header = "Русский", IsCheckable = true, Command = new RelayCommand(() => SetLanguage("RU_RU")) };
-        _enItem = new MenuItem { Header = "English", IsCheckable = true, Command = new RelayCommand(() => SetLanguage("EN_US")) };
-        language.Items.Add(_ruItem);
-        language.Items.Add(_enItem);
+        var language = new MenuItem { Header = T("Язык") };
+        _languageItems.Clear();
+        var place = 0;
+        foreach (var code in MicLinkOptions.LanguagesInUserOrder)
+        {
+            if (place++ == 3)
+                language.Items.Add(new Separator());             // the three most used, then all the other languages of the model
+            var item = new MenuItem { Header = T(MicLinkOptions.LanguageName(code)), IsCheckable = true, Command = new RelayCommand(() => SetLanguage(code)) };
+            _languageItems[code] = item;
+            language.Items.Add(item);
+        }
         menu.Items.Add(language);
         menu.Items.Add(BuildMicrophoneMenu(ctx));
         menu.Items.Add(new Separator());
-        menu.Items.Add(new MenuItem { Header = "Мышь и кнопки…", Command = new RelayCommand(() => ctx.OpenPage("mouse")) });
-        menu.Items.Add(new MenuItem { Header = "Мастер настройки…", Command = new RelayCommand(ctx.ShowOnboarding) });
-        menu.Items.Add(new MenuItem { Header = "Настройки…", Command = new RelayCommand(() => ctx.OpenPage("general")) });
-        menu.Items.Add(new MenuItem { Header = "О программе", Command = new RelayCommand(() => ctx.OpenPage("about")) });
+        menu.Items.Add(new MenuItem { Header = T("Мышь и кнопки…"), Command = new RelayCommand(() => ctx.OpenPage("mouse")) });
+        menu.Items.Add(new MenuItem { Header = T("Мастер настройки…"), Command = new RelayCommand(ctx.ShowOnboarding) });
+        menu.Items.Add(new MenuItem { Header = T("Настройки…"), Command = new RelayCommand(() => ctx.OpenPage("general")) });
+        menu.Items.Add(new MenuItem { Header = T("О программе"), Command = new RelayCommand(() => ctx.OpenPage("about")) });
         menu.Items.Add(new Separator());
         _autostartItem = new MenuItem
         {
-            Header = "Запускать с Windows",
+            Header = T("Запускать с Windows"),
             IsCheckable = true,
             Command = new RelayCommand(() =>
             {
@@ -545,9 +680,8 @@ public partial class App : Application
             }),
         };
         menu.Items.Add(_autostartItem);
-        menu.Items.Add(new MenuItem { Header = "Выход", Command = new RelayCommand(ExitApp) });
+        menu.Items.Add(new MenuItem { Header = T("Выход"), Command = new RelayCommand(ExitApp) });
         menu.Opened += (_, _) => RefreshStatus();
-        ctx.Tray.Icon.TrayBalloonTipClicked += (_, _) => ctx.OpenPage("about");
         ctx.Tray.Icon.ContextMenu = menu;
         ctx.Tray.Icon.MenuActivation = PopupActivationMode.All;      // left or right click opens the menu (as Jot's status item)
         RefreshStatus();
@@ -557,7 +691,7 @@ public partial class App : Application
     /// Selecting one switches the audio source to the computer microphone and pins the device.</summary>
     private MenuItem BuildMicrophoneMenu(AppContext ctx)
     {
-        var microphone = new MenuItem { Header = "Микрофон" };
+        var microphone = new MenuItem { Header = T("Микрофон") };
         microphone.SubmenuOpened += (_, _) =>
         {
             microphone.Items.Clear();
@@ -572,7 +706,7 @@ public partial class App : Application
                 devices = [];
             }
             if (devices.Count == 0)
-                microphone.Items.Add(new MenuItem { Header = "Микрофоны не найдены", IsEnabled = false });
+                microphone.Items.Add(new MenuItem { Header = T("Микрофоны не найдены"), IsEnabled = false });
             var source = ctx.Settings.Read(s => s.AudioSource);
             var pinned = ctx.Settings.Read(s => s.SystemMicrophoneId);
             foreach (var device in devices)
@@ -594,17 +728,18 @@ public partial class App : Application
             microphone.Items.Add(new Separator());
             microphone.Items.Add(new MenuItem
             {
-                Header = "Микрофон мыши AiMouse",
+                Header = T("Микрофон мыши AiMouse"),
                 IsCheckable = true,
                 IsChecked = source == AudioSource.MouseMic,
                 Command = new RelayCommand(() => ctx.Settings.Update(s => s.AudioSource = AudioSource.MouseMic, save: true, nameof(AppSettings.AudioSource))),
             });
-            microphone.Items.Add(new MenuItem { Header = "Выбирает микрофон для приложения", IsEnabled = false });
+            microphone.Items.Add(new MenuItem { Header = T("Выбирает микрофон для приложения"), IsEnabled = false });
         };
         return microphone;
     }
 
     private MenuItem _updateItem = null!;
+    private int _onboardingStartStep;
 
     /// <summary>A newer release appeared: a balloon once, a tray item, and the About page card.</summary>
     private void OnUpdatesChanged(UpdateCoordinator updates)
@@ -614,15 +749,15 @@ public partial class App : Application
             var available = updates.Status == UpdateStatus.Available && updates.Release is not null;
             _updateItem.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
             if (available)
-                _updateItem.Header = $"Обновить до версии {updates.Release!.Version}…";
+                _updateItem.Header = T("Обновить до версии {0}…", updates.Release!.Version);
         }
         if (updates.Status == UpdateStatus.Available && updates.Release is not null && !updates.Announced)
         {
             updates.Announced = true;
             try
             {
-                _ctx.Tray.Icon.ShowBalloonTip($"Диктовка AiMouse — версия {updates.Release.Version}",
-                    "Доступно обновление. Скачать и установить: «О программе» → «Скачать и обновить».", BalloonIcon.Info);
+                _ctx.Tray.Icon.ShowBalloonTip(T("Диктовка AiMouse — версия {0}", updates.Release.Version),
+                    T("Доступно обновление. Скачать и установить: «О программе» → «Скачать и обновить»."), BalloonIcon.Info);
             }
             catch (Exception e)
             {
@@ -634,11 +769,11 @@ public partial class App : Application
     private void CoordinatorNotice(RetryReport report)
     {
         if (report.Ready == 1)
-            _ctx.Coordinator.RaiseNotice("Записанная диктовка распознана — она в истории", TimeSpan.FromSeconds(4), NoticeSound.Success);
+            _ctx.Coordinator.RaiseNotice(T("Записанная диктовка распознана — она в истории"), TimeSpan.FromSeconds(4), NoticeSound.Success);
         else if (report.Ready > 1)
-            _ctx.Coordinator.RaiseNotice($"Распознаны {report.Ready} отложенные записи — они в истории", TimeSpan.FromSeconds(4), NoticeSound.Success);
+            _ctx.Coordinator.RaiseNotice(T("Распознаны {0} отложенные записи — они в истории", report.Ready), TimeSpan.FromSeconds(4), NoticeSound.Success);
         else if (report.Stopped == RetryStop.Blocked)
-            _ctx.Coordinator.RaiseNotice("Записи ждут — исправьте ключ API в настройках", TimeSpan.FromSeconds(5));
+            _ctx.Coordinator.RaiseNotice(T("Записи ждут — исправьте ключ API в настройках"), TimeSpan.FromSeconds(5));
     }
 
     /// <summary>Recovers sessions interrupted by a crash, then starts the retry queue (as Jot does at launch).</summary>
@@ -648,7 +783,7 @@ public partial class App : Application
         {
             var recovered = await RecoveryScanner.ScanAsync(_ctx.History, _ctx.Paths, _ctx.Engines.Create, () => _ctx.Dictionary.SanitizedVocabulary());
             if (recovered is not null)
-                _ctx.Coordinator.RaiseNotice("Ваша последняя диктовка восстановлена — она в истории", TimeSpan.FromSeconds(4), NoticeSound.Success);
+                _ctx.Coordinator.RaiseNotice(T("Ваша последняя диктовка восстановлена — она в истории"), TimeSpan.FromSeconds(4), NoticeSound.Success);
             retry.Start();
         }
         catch (Exception e)
@@ -669,15 +804,15 @@ public partial class App : Application
             return;
         _statusItem.Header = _ctx.StatusLine;
         var recording = _ctx.Coordinator.State.Kind is DictationStateKind.Warming or DictationStateKind.Recording;
-        _handsFreeItem.Header = recording ? "Остановить и вставить текст" : "Диктовка без рук";
+        _handsFreeItem.Header = recording ? T("Остановить и вставить текст") : T("Диктовка без рук");
         var language = _ctx.Settings.Read(s => s.MicLinkLanguage);
-        _ruItem.IsChecked = language == "RU_RU";
-        _enItem.IsChecked = language == "EN_US";
+        foreach (var (code, item) in _languageItems)
+            item.IsChecked = code == language;
         _autostartItem.IsChecked = Autostart.IsEnabled;
         // A test copy keeps its label: with the normal text two identical icons sat in the tray (the user's and mine).
         _ctx.Tray.ToolTip = _ctx.Tray.TestMode
-            ? $"Диктовка AiMouse {UpdateService.RunningVersion} — тестовая копия"
-            : $"Диктовка AiMouse {UpdateService.RunningVersion} — " + (language == "RU_RU" ? "русский" : language == "EN_US" ? "English" : "");
+            ? T("Диктовка AiMouse {0} — тестовая копия", UpdateService.RunningVersion)
+            : T("Диктовка AiMouse {0} — {1}", UpdateService.RunningVersion, T(MicLinkOptions.LanguageName(language)));
     }
 
     private async void ExitApp()

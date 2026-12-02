@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32;
+using static AiMouseDictation.Core.Localization.Text;
 
 namespace AiMouseDictation.Core.Platform;
 
@@ -116,7 +117,7 @@ public static class CredentialStore
                 UserName = "AiMouseDictation",
             };
             if (!CredWriteW(ref credential, 0))
-                throw new Win32Exception(Marshal.GetLastWin32Error(), "Не удалось сохранить ключ в диспетчере учётных данных");
+                throw new Win32Exception(Marshal.GetLastWin32Error(), T("Не удалось сохранить ключ в диспетчере учётных данных"));
         }
         finally
         {

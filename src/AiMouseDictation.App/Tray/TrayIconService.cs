@@ -5,6 +5,7 @@ using System.Windows.Media;
 using System.Windows.Threading;
 using AiMouseDictation.App.Design;
 using Hardcodet.Wpf.TaskbarNotification;
+using static AiMouseDictation.Core.Localization.Text;
 
 namespace AiMouseDictation.App.Tray;
 
@@ -40,7 +41,7 @@ public sealed class TrayIconService : IDisposable
 
     public TrayIconService()
     {
-        Icon.ToolTipText = "Диктовка AiMouse";
+        Icon.ToolTipText = T("Диктовка AiMouse");
         _timer.Tick += (_, _) => Step();
         Theme.Changed += () => { _cache.Clear(); Apply(); };
         Apply();
@@ -60,7 +61,7 @@ public sealed class TrayIconService : IDisposable
         set
         {
             _testMode = value;
-            Icon.ToolTipText = value ? "Диктовка AiMouse — тестовая копия" : "Диктовка AiMouse";
+            Icon.ToolTipText = value ? T("Диктовка AiMouse — тестовая копия") : T("Диктовка AiMouse");
             Apply();
         }
     }

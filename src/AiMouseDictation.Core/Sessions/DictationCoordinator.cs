@@ -5,6 +5,7 @@ using AiMouseDictation.Core.History;
 using AiMouseDictation.Core.Input;
 using AiMouseDictation.Core.Mouse;
 using AiMouseDictation.Core.Storage;
+using static AiMouseDictation.Core.Localization.Text;
 
 namespace AiMouseDictation.Core.Sessions;
 
@@ -162,12 +163,12 @@ public sealed class DictationCoordinator : IAsyncDisposable
     {
         if (_lastResult is null)
         {
-            Notice("Пока нечего вставлять — сначала продиктуйте что-нибудь", TimeSpan.FromSeconds(2.5));
+            Notice(T("Пока нечего вставлять — сначала продиктуйте что-нибудь"), TimeSpan.FromSeconds(2.5));
             return;
         }
         var outcome = _services.Insertion.InsertIntoForeground(_lastResult);
         if (outcome != InsertOutcome.Inserted)
-            Notice("Скопировано — нажмите Ctrl+V", TimeSpan.FromSeconds(3));
+            Notice(T("Скопировано — щёлкните в поле ввода и нажмите Ctrl+V"), TimeSpan.FromSeconds(3));
     }
 
     public Task StopAsync()
@@ -217,7 +218,7 @@ public sealed class DictationCoordinator : IAsyncDisposable
                             break;
                         case WorkKind.Tag when work.Tag == "warn":
                             if (_state.Kind == DictationStateKind.Recording)
-                                Notice("Осталась минута — лимит 10 минут", TimeSpan.FromSeconds(3));
+                                Notice(T("Осталась минута — лимит 10 минут"), TimeSpan.FromSeconds(3));
                             break;
                         case WorkKind.Tag when work.Tag == "cap":
                             if (Apply(SessionEvent.Finalize))
@@ -314,7 +315,7 @@ public sealed class DictationCoordinator : IAsyncDisposable
         }
     }
 
-    private const string HoldToTalkHint = "Удерживайте кнопку, чтобы говорить · щёлкните для режима без рук";
+    private static string HoldToTalkHint => T("Удерживайте кнопку, чтобы говорить · щёлкните для режима без рук");
 
     private async Task HandlePcmAsync(ReadOnlyMemory<byte> pcm)
     {
@@ -398,7 +399,7 @@ public sealed class DictationCoordinator : IAsyncDisposable
             s.Capture.DeviceChanged += message => Notice(message, TimeSpan.FromSeconds(3));
             s.Capture.EngineDied += message =>
             {
-                Notice($"{message} — распознаю то, что успело записаться", TimeSpan.FromSeconds(4));
+                Notice(T("{0} — распознаю то, что успело записаться", message), TimeSpan.FromSeconds(4));
                 _queue.Writer.TryWrite(new Work(WorkKind.Intent, HotkeyIntent.Finalize));
             };
             await s.Capture.StartAsync(_cts.Token);
@@ -438,7 +439,7 @@ public sealed class DictationCoordinator : IAsyncDisposable
         {
             if (_services.SystemMicrophoneFactory is { } factory)
                 return factory();
-            throw new CaptureException(FailureKind.NoMicrophone, "Микрофон компьютера недоступен");
+            throw new CaptureException(FailureKind.NoMicrophone, T("Микрофон компьютера недоступен"));
         }
         return new MouseAudioCapture(_services.Mouse, settings.AiMouseLedSync, openMic: locked);
     }
@@ -564,14 +565,14 @@ public sealed class DictationCoordinator : IAsyncDisposable
                 }
                 catch (OperationCanceledException)
                 {
-                    liveError = new TranscribeException(TranscribeErrorKind.Timeout, "время ожидания истекло");
+                    liveError = new TranscribeException(TranscribeErrorKind.Timeout, T("время ожидания истекло"));
                 }
             }
         }
 
         if (transcript is null)
         {
-            var ex = liveError ?? new TranscribeException(TranscribeErrorKind.Network, "поток распознавания прервался");
+            var ex = liveError ?? new TranscribeException(TranscribeErrorKind.Network, T("поток распознавания прервался"));
             var recorded = s.Folder is not null && File.Exists(_services.Paths.AudioPath(s.Folder));
             // With the recording on disk a broken live stream is not lost: it goes to the retry queue.
             if (recorded && ex.Kind is TranscribeErrorKind.Network or TranscribeErrorKind.Timeout or TranscribeErrorKind.RateLimitedTransient)
@@ -723,30 +724,30 @@ public sealed class DictationCoordinator : IAsyncDisposable
         Apply(SessionEvent.SilenceOnly);
         s.Meta.Status = SessionStatus.Silent;
         s.Meta.AudioDurationSeconds = duration;
-        var text = "Речь не расслышана";
+        var text = T("Речь не расслышана");
         var seconds = 2.0;
         if (zeroFrames)
         {
             if (heldSeconds < BlipHoldThreshold)
             {
-                text = "Удерживайте кнопку, чтобы говорить";
+                text = T("Удерживайте кнопку, чтобы говорить");
                 seconds = 2.5;
             }
             else
             {
-                text = "Мышь не передала звук — проверьте, что приёмник подключён";
+                text = T("Мышь не передала звук — проверьте, что приёмник подключён");
                 seconds = 4.5;
             }
         }
         else if (s.Peak < SilencePeakThreshold)
         {
-            text = _consecutiveSilent >= 2 ? "Речь не расслышана — говорите ближе к микрофону" : "Речь не расслышана";
+            text = _consecutiveSilent >= 2 ? T("Речь не расслышана — говорите ближе к микрофону") : T("Речь не расслышана");
             seconds = _consecutiveSilent >= 2 ? 5 : 2;
         }
         else
         {
             // Audio was there but nothing came back: softer than Jot's error chip.
-            text = "Не удалось распознать речь";
+            text = T("Не удалось распознать речь");
             seconds = 3;
         }
         await FinishAsync(s, discardRow: true, new Notice(text, TimeSpan.FromSeconds(seconds)));

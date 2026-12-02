@@ -1,4 +1,5 @@
-# Compiles the installer with Inno Setup 6 -> publish\installer\AiMouseDictation-Setup-<version>.exe
+# Compiles the installer with Inno Setup 6 -> publish\installer\AiMouseDictation-Setup-x64.exe (the name never changes, so
+# the README can link to releases/latest/download; the version is inside the file).
 # (the single AiMouseDictation.exe stays the portable version). Inno Setup: winget install JRSoftware.InnoSetup
 # Usage: pwsh -NoProfile -File tools/build-installer.ps1 [-Version 0.1.9] [-Exe <AiMouseDictation.exe>]
 param([string]$Version = "", [string]$Exe = "")
@@ -24,4 +25,4 @@ Write-Host "installer version $Version (file version $numeric), exe $Exe"
 New-Item -ItemType Directory -Force -Path publish\installer | Out-Null
 & $iscc installer\AiMouseDictation.iss "/DVersion=$Version" "/DNumericVersion=$numeric" "/DExe=$Exe" /Qp
 if ($LASTEXITCODE -ne 0) { throw "ISCC failed ($LASTEXITCODE)" }
-Get-Item "publish\installer\AiMouseDictation-Setup-$Version.exe" | Select-Object Name, @{n = "MB"; e = { [math]::Round($_.Length / 1MB, 1) }}, LastWriteTime
+Get-Item "publish\installer\AiMouseDictation-Setup-x64.exe" | Select-Object Name, @{n = "MB"; e = { [math]::Round($_.Length / 1MB, 1) }}, LastWriteTime

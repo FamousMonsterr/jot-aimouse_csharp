@@ -2,6 +2,7 @@ using System.Net.NetworkInformation;
 using AiMouseDictation.Core.Engines;
 using AiMouseDictation.Core.Platform;
 using AiMouseDictation.Core.Storage;
+using static AiMouseDictation.Core.Localization.Text;
 
 namespace AiMouseDictation.Core.History;
 
@@ -84,7 +85,7 @@ public sealed class RetryQueue(HistoryStore history, AppPaths paths, Func<ITrans
         {
             meta.Status = SessionStatus.Failed;
             meta.ErrorCode = "audio_purged";
-            meta.ErrorMessage = "Звук удалён по сроку хранения";
+            meta.ErrorMessage = T("Звук удалён по сроку хранения");
             history.Upsert(meta);
             return (false, null);
         }
@@ -94,7 +95,7 @@ public sealed class RetryQueue(HistoryStore history, AppPaths paths, Func<ITrans
             var wav = await File.ReadAllBytesAsync(audio, ct);
             var result = await engine().TranscribeAsync(wav, duration, new SessionLanguage(meta.Language), vocabulary(), ct);
             if (string.IsNullOrWhiteSpace(result.Text))
-                throw new TranscribeException(TranscribeErrorKind.EmptyTranscript, "пустой ответ");
+                throw new TranscribeException(TranscribeErrorKind.EmptyTranscript, T("пустой ответ"));
             meta.RawTranscript = result.Text;
             meta.CleanedTranscript = null;
             meta.ModelId = result.ModelId;

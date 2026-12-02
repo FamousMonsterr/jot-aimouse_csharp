@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 using AiMouseDictation.Core.Platform;
 using AiMouseDictation.Core.Storage;
+using static AiMouseDictation.Core.Localization.Text;
 
 namespace AiMouseDictation.Core.Engines.Deepgram;
 
@@ -82,7 +83,7 @@ public sealed class DeepgramService(SettingsStore settings, AppKeyStore keys) : 
                 if (text.Trim().Length > 0 || wavBytes.Length / 2 < 0.6 * 16000)
                     return new TranscriptionResult(text.Trim(), $"deepgram/{settings.Read(s => s.DeepgramModel)}/{Language(language)}");
                 if (attempts >= 2)
-                    throw new TranscribeException(TranscribeErrorKind.EmptyTranscript, "пустой ответ");
+                    throw new TranscribeException(TranscribeErrorKind.EmptyTranscript, T("пустой ответ"));
                 await Task.Delay(300, ct);        // audio was there but nothing came back: one re-send
             }
             catch (TranscribeException ex) when (attempts < 3 && ex.Kind is TranscribeErrorKind.Network or TranscribeErrorKind.Timeout)
@@ -121,7 +122,7 @@ public sealed class DeepgramService(SettingsStore settings, AppKeyStore keys) : 
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            throw new TranscribeException(TranscribeErrorKind.Timeout, "время ожидания истекло");
+            throw new TranscribeException(TranscribeErrorKind.Timeout, T("время ожидания истекло"));
         }
         catch (HttpRequestException e)
         {
@@ -132,7 +133,7 @@ public sealed class DeepgramService(SettingsStore settings, AppKeyStore keys) : 
     private static TranscribeException MapException(Exception e) => e switch
     {
         HttpRequestException { StatusCode: { } status } => Map((int)status, ""),
-        HttpRequestException { InnerException: SocketException } => new TranscribeException(TranscribeErrorKind.Offline, "нет сети"),
+        HttpRequestException { InnerException: SocketException } => new TranscribeException(TranscribeErrorKind.Offline, T("нет сети")),
         WebSocketException => new TranscribeException(TranscribeErrorKind.Network, e.Message),
         HttpRequestException => new TranscribeException(TranscribeErrorKind.Network, e.Message),
         _ => new TranscribeException(TranscribeErrorKind.Network, e.Message),
@@ -140,11 +141,11 @@ public sealed class DeepgramService(SettingsStore settings, AppKeyStore keys) : 
 
     private static TranscribeException Map(int status, string body) => status switch
     {
-        400 => new TranscribeException(TranscribeErrorKind.BadRequest, Detail(body, "запрос отклонён")),
-        401 => new TranscribeException(TranscribeErrorKind.Auth, "ключ не подходит"),
-        402 => new TranscribeException(TranscribeErrorKind.RateLimitedDaily, "дневной лимит"),
-        403 or 404 => new TranscribeException(TranscribeErrorKind.ModelUnavailable, "модель недоступна"),
-        429 => new TranscribeException(TranscribeErrorKind.RateLimitedTransient, "слишком много запросов"),
+        400 => new TranscribeException(TranscribeErrorKind.BadRequest, Detail(body, T("запрос отклонён"))),
+        401 => new TranscribeException(TranscribeErrorKind.Auth, T("ключ не подходит")),
+        402 => new TranscribeException(TranscribeErrorKind.RateLimitedDaily, T("дневной лимит")),
+        403 or 404 => new TranscribeException(TranscribeErrorKind.ModelUnavailable, T("модель недоступна")),
+        429 => new TranscribeException(TranscribeErrorKind.RateLimitedTransient, T("слишком много запросов")),
         _ => new TranscribeException(TranscribeErrorKind.Network, $"HTTP {status}"),
     };
 
@@ -270,7 +271,7 @@ internal sealed class DeepgramLiveSession(string url, string key, SessionLanguag
     public async ValueTask FeedAsync(ReadOnlyMemory<byte> pcm16Le, CancellationToken ct)
     {
         if (_ws.State != WebSocketState.Open)
-            throw new TranscribeException(TranscribeErrorKind.Network, _error ?? "соединение закрыто");
+            throw new TranscribeException(TranscribeErrorKind.Network, _error ?? T("соединение закрыто"));
         await _ws.SendAsync(pcm16Le, WebSocketMessageType.Binary, true, ct).AsTask().WaitAsync(TimeSpan.FromSeconds(8), ct);
         Interlocked.Add(ref _accepted, pcm16Le.Length);
     }

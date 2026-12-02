@@ -1,9 +1,11 @@
 using System.Buffers.Binary;
+using System.Globalization;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using AiMouseDictation.Core.Audio;
+using static AiMouseDictation.Core.Localization.Text;
 
 namespace AiMouseDictation.Core.Engines.MicLink;
 
@@ -25,8 +27,44 @@ public sealed record MicLinkOptions(
 
     /// <summary>The endpoints to try, in order: the override if the caller pinned one, else the known nodes.</summary>
     public IReadOnlyList<string> Urls => Url is null ? Endpoints : [Url];
-    /// <summary>Languages verified to work with this model's key.</summary>
-    public static readonly IReadOnlyList<string> Languages = ["RU_RU", "EN_US"];
+    /// <summary>The languages the cloud takes for model 61, checked code by code against the cloud (2026-12-02). With these the
+    /// connection stays up and a spoken sentence comes back as text (30 of them tried with a sentence; Serbian and Thai are taken
+    /// by the cloud but had no sample to try). With every other code (PT_BR, ZH_CN, EN_GB, AR_SA, HI_IN, NB_NO…) the cloud closes the
+    /// connection at once, and Indonesian is taken but returns nothing. The three most used first, then the rest by name.</summary>
+    public static readonly IReadOnlyList<string> Languages =
+    [
+        "RU_RU", "EN_US", "UK_UA",
+        "BG_BG", "CA_ES", "ZH_TW", "HR_HR", "CS_CZ", "DA_DK", "NL_NL", "FIL_PH", "FI_FI", "FR_FR", "DE_DE", "EL_GR", "HE_IL", "HU_HU", "IT_IT",
+        "JA_JP", "KO_KR", "LT_LT", "MS_MY", "PL_PL", "PT_PT", "RO_RO", "SR_RS", "SK_SK", "ES_ES", "SV_SE", "TA_IN", "TH_TH", "TR_TR",
+    ];
+
+    /// <summary>The same languages in the order of the menu: the three most used, then the rest by their name in the interface language.</summary>
+    public static IReadOnlyList<string> LanguagesInUserOrder =>
+        [.. Languages.Take(3), .. Languages.Skip(3).OrderBy(LanguageName, StringComparer.Create(Culture, ignoreCase: true))];
+
+    /// <summary>The language as the user reads it, in the interface language. A code outside the list is shown as it is.</summary>
+    public static string LanguageName(string code) => code switch
+    {
+        "RU_RU" => T("Русский"), "EN_US" => T("Английский"), "UK_UA" => T("Украинский"), "BG_BG" => T("Болгарский"), "CA_ES" => T("Каталанский"),
+        "CS_CZ" => T("Чешский"), "DA_DK" => T("Датский"), "DE_DE" => T("Немецкий"), "EL_GR" => T("Греческий"), "ES_ES" => T("Испанский"),
+        "FI_FI" => T("Финский"), "FIL_PH" => T("Филиппинский"), "FR_FR" => T("Французский"), "HE_IL" => T("Иврит"), "HR_HR" => T("Хорватский"),
+        "HU_HU" => T("Венгерский"), "IT_IT" => T("Итальянский"), "JA_JP" => T("Японский"), "KO_KR" => T("Корейский"),
+        "LT_LT" => T("Литовский"), "MS_MY" => T("Малайский"), "NL_NL" => T("Нидерландский"), "PL_PL" => T("Польский"), "PT_PT" => T("Португальский"),
+        "RO_RO" => T("Румынский"), "SK_SK" => T("Словацкий"), "SR_RS" => T("Сербский"), "SV_SE" => T("Шведский"), "TA_IN" => T("Тамильский"),
+        "TH_TH" => T("Тайский"), "TR_TR" => T("Турецкий"), "ZH_TW" => T("Китайский"),
+        _ => code,
+    };
+
+    /// <summary>The language for a new installation: what the cloud has for the Windows interface language (the exact region
+    /// first, then any region of that language), else English.</summary>
+    public static string DefaultForCulture(CultureInfo culture)
+    {
+        var exact = culture.Name.Replace('-', '_').ToUpperInvariant();
+        if (Languages.Contains(exact))
+            return exact;
+        var two = culture.TwoLetterISOLanguageName.ToUpperInvariant();
+        return Languages.FirstOrDefault(code => code.StartsWith(two + "_", StringComparison.Ordinal)) ?? "EN_US";
+    }
 }
 
 /// <summary>The MicLink vendor cloud, used as model 61 (the only profile that allows Russian).
@@ -57,7 +95,7 @@ public sealed class MicLinkService(MicLinkOptions options) : ITranscriptionServi
                 await Task.Delay(20, ct);
             }
             var result = await session.FinishAsync(TimeSpan.FromSeconds(Math.Max(TimeoutPolicy.LiveFinal.TotalSeconds, durationSeconds / 4)), wavBytes.Length / 2, ct);
-            return result ?? throw new TranscribeException(TranscribeErrorKind.Network, "облако не вернуло ответ");
+            return result ?? throw new TranscribeException(TranscribeErrorKind.Network, T("облако не вернуло ответ"));
         }
         finally
         {
@@ -150,8 +188,8 @@ internal sealed class MicLinkLiveSession(MicLinkOptions options, string language
         }
         if (connectedSocket is null)
         {
-            _connected.TrySetException(last ?? new TranscribeException(TranscribeErrorKind.Network, "нет связи с облаком"));
-            throw last ?? new TranscribeException(TranscribeErrorKind.Network, "нет связи с облаком");
+            _connected.TrySetException(last ?? new TranscribeException(TranscribeErrorKind.Network, T("нет связи с облаком")));
+            throw last ?? new TranscribeException(TranscribeErrorKind.Network, T("нет связи с облаком"));
         }
         _ws = connectedSocket;
         try
@@ -181,7 +219,7 @@ internal sealed class MicLinkLiveSession(MicLinkOptions options, string language
         }
         catch (Exception e)
         {
-            _error ??= $"не удалось отправить звук ({e.Message})";
+            _error ??= T("не удалось отправить звук ({0})", e.Message);
             _done = true;
         }
     }
@@ -199,7 +237,7 @@ internal sealed class MicLinkLiveSession(MicLinkOptions options, string language
                 {
                     res = await _ws.ReceiveAsync(new ArraySegment<byte>(buffer), ct);
                     if (res.MessageType == WebSocketMessageType.Close)
-                        throw new TranscribeException(TranscribeErrorKind.Network, "соединение закрыто сервером");
+                        throw new TranscribeException(TranscribeErrorKind.Network, T("соединение закрыто сервером"));
                     sb.Append(Encoding.UTF8.GetString(buffer, 0, res.Count));
                 } while (!res.EndOfMessage);
                 if (res.MessageType == WebSocketMessageType.Text)
@@ -209,7 +247,7 @@ internal sealed class MicLinkLiveSession(MicLinkOptions options, string language
         catch (OperationCanceledException) { }
         catch (Exception e)
         {
-            _error ??= $"соединение закрыто ({e.Message})";
+            _error ??= T("соединение закрыто ({0})", e.Message);
             _done = true;
         }
     }
@@ -226,8 +264,8 @@ internal sealed class MicLinkLiveSession(MicLinkOptions options, string language
             var type = data.TryGetProperty("type", out var ty) && ty.ValueKind == JsonValueKind.String ? ty.GetString() : null;
             if (root.TryGetProperty("status", out var status) && status.ValueKind == JsonValueKind.Number && status.GetInt32() != 200)
             {
-                var message = root.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String ? m.GetString() : "ошибка";
-                _error = $"сервер: {message}";
+                var message = root.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String ? m.GetString() : T("ошибка");
+                _error = T("сервер: {0}", message);
             }
             switch (type)
             {
@@ -276,7 +314,7 @@ internal sealed class MicLinkLiveSession(MicLinkOptions options, string language
         }
         catch (TimeoutException)
         {
-            _error = "облако не принимает звук (отправка не завершилась за 8 с)";
+            _error = T("облако не принимает звук (отправка не завершилась за 8 с)");
             _done = true;
             try { _ws.Abort(); } catch { }
             throw new TranscribeException(TranscribeErrorKind.Network, _error);
@@ -315,7 +353,7 @@ internal sealed class MicLinkLiveSession(MicLinkOptions options, string language
         }
         catch (Exception e) when (e is WebSocketException or OperationCanceledException or ObjectDisposedException)
         {
-            _error ??= $"не удалось отправить звук ({e.Message})";
+            _error ??= T("не удалось отправить звук ({0})", e.Message);
             _done = true;
         }
         catch (TranscribeException)
@@ -337,7 +375,7 @@ internal sealed class MicLinkLiveSession(MicLinkOptions options, string language
         if (BacklogBytes > 0)
         {
             AppLog.Warn($"MicLink: {BacklogBytes / 32000.0:0.0} s of audio still unsent after {drain.TotalSeconds:0.0} s; the live result is unusable");
-            _error ??= "облако принимает звук слишком медленно";
+            _error ??= T("облако принимает звук слишком медленно");
             _done = true;
         }
         if (!_done && _error is null && _ws.State == WebSocketState.Open)
@@ -348,7 +386,7 @@ internal sealed class MicLinkLiveSession(MicLinkOptions options, string language
             }
             catch (Exception e) when (e is WebSocketException or OperationCanceledException)
             {
-                _error ??= $"не удалось завершить ({e.Message})";
+                _error ??= T("не удалось завершить ({0})", e.Message);
             }
         }
         if (_reader is not null)

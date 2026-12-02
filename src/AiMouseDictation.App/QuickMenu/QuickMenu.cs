@@ -11,6 +11,7 @@ using AiMouseDictation.App.Pill;
 using AiMouseDictation.Core.Input;
 using AiMouseDictation.Core.Platform;
 using AiMouseDictation.Core.Sessions;
+using static AiMouseDictation.Core.Localization.Text;
 
 namespace AiMouseDictation.App.QuickMenu;
 
@@ -77,16 +78,16 @@ public sealed class QuickMenuView : FrameworkElement
         var onSurfaceVariant = Theme.Pick(JotUI.OnSurfaceVariantPair);
         dc.DrawRoundedRectangle(new SolidColorBrush(Color.FromArgb(0xF7, surface.R, surface.G, surface.B)), null, panel, 16, 16);
 
-        var title = _items.Count == 0 ? "Пока нет фраз" : "Последние фразы";
+        var title = _items.Count == 0 ? T("Пока нет фраз") : T("Последние фразы");
         dc.DrawText(Format(title, JotUI.Label, onSurfaceVariant, FontWeights.Medium), new Point(panel.Left + 18, panel.Top + 14));
         if (_items.Count > 0)
         {
-            var hint = Format("номер или клик — вставить · Esc — закрыть", JotUI.LabelSmall, onSurfaceVariant, FontWeights.Normal);
+            var hint = Format(T("номер или клик — вставить · Esc — закрыть"), JotUI.LabelSmall, onSurfaceVariant, FontWeights.Normal);
             dc.DrawText(hint, new Point(panel.Right - 18 - hint.Width, panel.Top + 16));
         }
         if (_items.Count == 0)
         {
-            dc.DrawText(Format("Продиктуйте что-нибудь — фраза появится здесь, и её можно будет вставить снова.", JotUI.Body, onSurface, FontWeights.Normal), new Point(panel.Left + 18, panel.Top + 46));
+            dc.DrawText(Format(T("Продиктуйте что-нибудь — фраза появится здесь, и её можно будет вставить снова."), JotUI.Body, onSurface, FontWeights.Normal), new Point(panel.Left + 18, panel.Top + 46));
             return;
         }
         for (var i = 0; i < _items.Count; i++)

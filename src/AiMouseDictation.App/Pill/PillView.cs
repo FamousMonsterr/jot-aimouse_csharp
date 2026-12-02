@@ -5,6 +5,7 @@ using System.Windows.Media;
 using System.Windows.Threading;
 using AiMouseDictation.App.Design;
 using AiMouseDictation.Core;
+using static AiMouseDictation.Core.Localization.Text;
 
 namespace AiMouseDictation.App.Pill;
 
@@ -155,6 +156,23 @@ public sealed class PillView : FrameworkElement
         var now = DateTimeOffset.Now;
         var dt = _lastFrame is { } last ? Math.Clamp((now - last).TotalSeconds, 0.001, 0.1) : 1 / 30.0;
         _lastFrame = now;
+        Step(dt);
+    }
+
+    /// <summary>Brings the animation to its end at once, in fixed steps, and lets the waveform react to the level
+    /// as if time had passed (screenshots: a still has had no frames).</summary>
+    public void Settle(float level)
+    {
+        for (var i = 0; i < 150; i++)
+        {
+            Step(1.0 / 60);                  // 2.5 s of animation: every spring of the pill is at rest long before
+            _wave.Step(level, (DateTimeOffset.Now - _clock0).TotalSeconds + i / 60.0);
+        }
+        _shownAt = DateTimeOffset.Now - TimeSpan.FromSeconds(1);      // no error shake in a still
+    }
+
+    private void Step(double dt)
+    {
         var kind = _drawnKind;
         if (kind == PillKind.Hidden)
         {
@@ -297,7 +315,7 @@ public sealed class PillView : FrameworkElement
             dc.DrawGeometry(null, new Pen(Theme.Success, 2.5 * _successScale) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round }, geo);
             if (words)
             {
-                var label = Format($"{state.Words} слов", JotUI.LabelSmall, onSurfaceVariant);
+                var label = Format(Count(state.Words ?? 0, "слово", "слова", "слов", "word", "words"), JotUI.LabelSmall, onSurfaceVariant);
                 dc.DrawText(label, new Point((ActualWidth - label.Width) / 2, pillTop + PillHeight + JotUI.Xxs));
             }
             return;
@@ -328,7 +346,7 @@ public sealed class PillView : FrameworkElement
                 {
                     dc.PushClip(new RectangleGeometry(pill));
                     DrawMic(dc, x, cy, Fade(JotUI.GoogleBlue, alpha));
-                    var label = Format("Диктовать", JotUI.Label, Fade(onSurface, alpha), FontWeights.Medium);
+                    var label = Format(T("Диктовать"), JotUI.Label, Fade(onSurface, alpha), FontWeights.Medium);
                     dc.DrawText(label, new Point(x + 16, cy - label.Height / 2));
                     dc.Pop();
                 }
@@ -406,7 +424,7 @@ public sealed class PillView : FrameworkElement
         }
         else if (kind == PillKind.Processing && _model.Slow)
         {
-            var label = Format("Ещё считаю…", JotUI.Label, onSurfaceVariant);
+            var label = Format(T("Ещё считаю…"), JotUI.Label, onSurfaceVariant);
             dc.DrawText(label, new Point(cursor, centerY - label.Height / 2));
         }
         return;

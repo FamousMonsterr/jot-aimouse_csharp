@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using static AiMouseDictation.Core.Platform.Native;
+using static AiMouseDictation.Core.Localization.Text;
 
 namespace AiMouseDictation.Core.Hid;
 
@@ -120,7 +121,7 @@ public sealed class HidFile : IDisposable
             _handle = CreateFileW(info.Path, access, FILE_SHARE_READ | FILE_SHARE_WRITE, 0, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, 0);
         }
         if (_handle == INVALID_HANDLE)
-            throw new Win32Exception(Marshal.GetLastWin32Error(), "Не удалось открыть мышь: " + info.Path);
+            throw new Win32Exception(Marshal.GetLastWin32Error(), T("Не удалось открыть мышь: ") + info.Path);
         CanWrite = (access & GENERIC_WRITE) != 0;
         try
         {

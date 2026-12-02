@@ -4,6 +4,7 @@ using AiMouseDictation.App.Design;
 using AiMouseDictation.App.Sound;
 using AiMouseDictation.Core.Sessions;
 using AiMouseDictation.Core.Storage;
+using static AiMouseDictation.Core.Localization.Text;
 
 namespace AiMouseDictation.App.Pill;
 
@@ -14,26 +15,26 @@ public static class PillTexts
 {
     public static string Error(FailureKind kind) => kind switch
     {
-        FailureKind.NoAudio => "Микрофон мыши не прислал звук — попробуйте ещё раз",
-        FailureKind.NoMicrophone => "Микрофон не найден — подключите его или смените источник в настройках",
-        FailureKind.Audio => "Микрофон не запустился — попробуйте ещё раз",
-        FailureKind.Network => "Нет связи с облаком распознавания — сохранено в истории",
-        FailureKind.Auth => "Ключ API не подходит — проверьте настройки",
-        FailureKind.ModelAccess => "Модель недоступна для вашего ключа — проверьте настройки",
-        FailureKind.BadRequest => "Сервис отклонил запрос — сохранено в истории",
-        FailureKind.RateLimited => "Слишком много запросов — повторим позже",
-        FailureKind.QuotaExhausted => "Исчерпана квота по ключу — сохранено в истории",
-        FailureKind.Timeout => "Время ожидания истекло — сохранено в истории",
-        FailureKind.Validation => "Не удалось распознать",
-        FailureKind.SafetyBlocked => "Сервис отказался обработать эту фразу",
-        FailureKind.Storage => "Не удалось сохранить звук на диск",
-        FailureKind.Offline => "Нет сети — запись сохранена в истории",
-        _ => "Что-то пошло не так",
+        FailureKind.NoAudio => T("Микрофон мыши не прислал звук — попробуйте ещё раз"),
+        FailureKind.NoMicrophone => T("Микрофон не найден — подключите его или смените источник в настройках"),
+        FailureKind.Audio => T("Микрофон не запустился — попробуйте ещё раз"),
+        FailureKind.Network => T("Нет связи с облаком распознавания — сохранено в истории"),
+        FailureKind.Auth => T("Ключ API не подходит — проверьте настройки"),
+        FailureKind.ModelAccess => T("Модель недоступна для вашего ключа — проверьте настройки"),
+        FailureKind.BadRequest => T("Сервис отклонил запрос — сохранено в истории"),
+        FailureKind.RateLimited => T("Слишком много запросов — повторим позже"),
+        FailureKind.QuotaExhausted => T("Исчерпана квота по ключу — сохранено в истории"),
+        FailureKind.Timeout => T("Время ожидания истекло — сохранено в истории"),
+        FailureKind.Validation => T("Не удалось распознать"),
+        FailureKind.SafetyBlocked => T("Сервис отказался обработать эту фразу"),
+        FailureKind.Storage => T("Не удалось сохранить звук на диск"),
+        FailureKind.Offline => T("Нет сети — запись сохранена в истории"),
+        _ => T("Что-то пошло не так"),
     };
 
-    public static string CopiedToClipboard => "Скопировано — нажмите Ctrl+V";
-    public static string SwitchedApps => "Вы переключили окно — нажмите Ctrl+V";
-    public static string QueuedForRetry => "Нет сети — запись сохранена в истории и будет распознана позже";
+    public static string CopiedToClipboard => T("Скопировано — щёлкните в поле ввода и нажмите Ctrl+V");
+    public static string SwitchedApps => T("Вы переключили окно — нажмите Ctrl+V");
+    public static string QueuedForRetry => T("Нет сети — запись сохранена в истории и будет распознана позже");
 }
 
 /// <summary>Maps coordinator state to the pill, the tray icon and the earcons (Jot's DictationController).</summary>
@@ -120,7 +121,7 @@ public sealed class PillController(DictationCoordinator coordinator, SettingsSto
         null or "" => "",
         var l when l.StartsWith("RU") => "RU",
         var l when l.StartsWith("EN") => "EN",
-        var l => l.Length > 3 ? l[..3] : l,
+        var l => l.Split('_')[0],               // DE_DE -> DE, JA_JP -> JA
     };
 
     private void SetIdle()
@@ -277,7 +278,7 @@ public sealed class PillController(DictationCoordinator coordinator, SettingsSto
                 ScheduleDismiss(TimeSpan.FromSeconds(4), null);
                 break;
             case Outcome.HeldForSecureField:
-                ApplyState(new PillState(PillKind.Notice, Text: "Здесь нельзя вставить — сохранено в истории"), true);
+                ApplyState(new PillState(PillKind.Notice, Text: T("Здесь нельзя вставить — сохранено в истории")), true);
                 ScheduleDismiss(TimeSpan.FromSeconds(4), null);
                 break;
             default:

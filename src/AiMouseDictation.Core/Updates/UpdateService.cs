@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Win32;
+using static AiMouseDictation.Core.Localization.Text;
 
 namespace AiMouseDictation.Core.Updates;
 
@@ -35,7 +36,8 @@ public sealed class UpdateService(string repository, string currentVersion)
 {
     public const string Repository = "FamousMonsterr/jot-aimouse_csharp";
     public const string AssetName = "AiMouseDictation.exe";
-    /// <summary>The setup on releases is called AiMouseDictation-Setup-&lt;version&gt;.exe.</summary>
+    /// <summary>The setup on releases: AiMouseDictation-Setup-&lt;version&gt;.exe in older releases, AiMouseDictation-Setup-x64.exe now —
+    /// a fixed name, so that the download link of the README never changes. Both start with this prefix.</summary>
     public const string SetupAssetPrefix = "AiMouseDictation-Setup-";
     /// <summary>The setup's entry among the installed programs: AppId + "_is1", under HKLM (everyone) or HKCU (this user).</summary>
     public const string UninstallKeyName = "{8E0D5C2A-7B4F-4E6A-9C3D-1A2B3C4D5E6F}_is1";
@@ -143,9 +145,9 @@ public sealed class UpdateService(string repository, string currentVersion)
 
     public static string Describe(InstallMode mode) => mode switch
     {
-        InstallMode.PerMachine => "установлена для всех пользователей",
-        InstallMode.PerUser => "установлена",
-        _ => "портативная версия",
+        InstallMode.PerMachine => T("установлена для всех пользователей"),
+        InstallMode.PerUser => T("установлена"),
+        _ => T("портативная версия"),
     };
 
     /// <summary>True when the release is newer than the running build.</summary>
@@ -186,7 +188,7 @@ public sealed class UpdateService(string repository, string currentVersion)
         if (asset.Size > 0 && size != asset.Size)
         {
             File.Delete(path + ".part");
-            throw new InvalidDataException($"Скачан неполный файл ({size:N0} из {release.AssetSize:N0} байт)");
+            throw new InvalidDataException(T("Скачан неполный файл ({0:N0} из {1:N0} байт)", size, release.AssetSize));
         }
         if (asset.Sha256 is { } expected)
         {
@@ -195,7 +197,7 @@ public sealed class UpdateService(string repository, string currentVersion)
             if (!Convert.ToHexString(actual).Equals(expected, StringComparison.OrdinalIgnoreCase))
             {
                 File.Delete(path + ".part");
-                throw new InvalidDataException("Контрольная сумма скачанного файла не совпала");
+                throw new InvalidDataException(T("Контрольная сумма скачанного файла не совпала"));
             }
         }
         File.Move(path + ".part", path, overwrite: true);
@@ -218,7 +220,7 @@ public sealed class UpdateService(string repository, string currentVersion)
             info.Arguments = "/SILENT /NORESTART /ALLUSERS" + (startAfter ? "" : " /START=0");
         else
             info.Arguments = $"--apply-update \"{Environment.ProcessPath}\" {Environment.ProcessId}{(startAfter ? "" : " --no-start")}";
-        return Process.Start(info) ?? throw new InvalidOperationException("не удалось запустить обновлённый файл");
+        return Process.Start(info) ?? throw new InvalidOperationException(T("не удалось запустить обновлённый файл"));
     }
 
     /// <summary>Runs in the freshly downloaded exe: waits for the old process, replaces its file with this

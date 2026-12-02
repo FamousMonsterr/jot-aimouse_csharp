@@ -1,10 +1,12 @@
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Diagnostics;
+using System.Globalization;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using AiMouseDictation.Core;
 using AiMouseDictation.Core.Audio;
 using AiMouseDictation.Core.Dictionary;
@@ -14,6 +16,7 @@ using AiMouseDictation.Core.Formatting;
 using AiMouseDictation.Core.Hid;
 using AiMouseDictation.Core.History;
 using AiMouseDictation.Core.Input;
+using AiMouseDictation.Core.Localization;
 using AiMouseDictation.Core.Mouse;
 using AiMouseDictation.Core.Platform;
 using AiMouseDictation.Core.Sessions;
@@ -56,10 +59,21 @@ public static class Program
                 return await LatencyAsync(args.Length > 1 ? int.Parse(args[1]) : 60, args);
             case "insert":
                 return await InsertAsync(args.Length > 1 ? args[1] : "Проверка посимвольного ввода 42");
+            case "strings":
+                return StringsCheck() ? 0 : 1;
+            case "paste":
+                return await PasteAsync(live: false);
+            case "paste-live":
+                return await PasteAsync(live: true);
+            case "focus-restore":
+                return await FocusRestoreAsync(args.Length > 1 ? args[1] : Path.Combine(AppContext.BaseDirectory, "AiMouseDictation.exe"));
+            case "miclink-langs":
+                return await MicLinkLanguagesAsync(args.Length > 1 ? args[1] : "", args.Length > 2 ? args[2].Split(',') : ["EN_US"]);
             default:
                 await UnitAsync();
                 Check(IoPin(demo: false), "overlapped read: the report arrives in the buffer after the GC moved memory");
                 Check(SingleInstanceCheck(), "single instance: a second copy is refused while the first holds the mutex");
+                Check(StringsCheck(), "strings: every Russian text of the sources has its English, with the same holes, and nothing Russian is left outside Text");
                 Console.WriteLine($"unit checks: {_passed} passed, {_failed} failed");
                 return _failed == 0 ? 0 : 1;
         }
@@ -311,6 +325,16 @@ public static class Program
         var prompt = PromptV1.Build("привет", ["Kotlin"], [("котлин", "Kotlin")], PromptV1.Tone.Email);
         Check(prompt.Contains("Vocabulary — prefer these exact spellings") && prompt.Contains("\"котлин\" means \"Kotlin\"") && prompt.Contains("Tone: professional email") && prompt.EndsWith("RAW: привет\nCLEAN:"), "prompt: sections in order");
         Check(PromptV1.ToneFor("Code") == PromptV1.Tone.Code && PromptV1.ToneFor("OUTLOOK") == PromptV1.Tone.Email && PromptV1.ToneFor("Slack") == PromptV1.Tone.WorkChat && PromptV1.ToneFor(null) == PromptV1.Tone.Neutral, "prompt: tone by process name");
+        Text.Initialize("en");
+        Check(MicLinkOptions.Languages.Count == 32 && MicLinkOptions.Languages.Distinct().Count() == 32 && !MicLinkOptions.Languages.Contains("ID_ID") && MicLinkOptions.Languages.SequenceEqual(new[] { "RU_RU", "EN_US", "UK_UA" }.Concat(MicLinkOptions.Languages.Skip(3).OrderBy(MicLinkOptions.LanguageName, StringComparer.InvariantCulture))), "languages: the cloud's 32 languages, the three most used first, then by name");
+        var englishOrder = MicLinkOptions.LanguagesInUserOrder.ToArray();
+        Text.Initialize("ru");
+        var russianOrder = MicLinkOptions.LanguagesInUserOrder.ToArray();
+        Check(englishOrder.Take(3).SequenceEqual(["RU_RU", "EN_US", "UK_UA"]) && englishOrder[3] == "BG_BG" && englishOrder[4] == "CA_ES" && englishOrder[^1] == "TR_TR" && russianOrder[3] == "BG_BG" && russianOrder[4] == "HU_HU" && russianOrder[^1] == "JA_JP" && russianOrder.ToHashSet().SetEquals(MicLinkOptions.Languages), "languages: the menu lists the three most used first, the rest by name in the interface language");
+        Text.Initialize(null);
+        Check(Enum.GetValues<MouseAction>().All(a => a.Description() != a.ToString()), "mouse actions: every action is described in words, not by its member name");
+        Check(MicLinkOptions.Languages.All(c => MicLinkOptions.LanguageName(c) != c) && MicLinkOptions.Languages.Select(MicLinkOptions.LanguageName).Distinct().Count() == 32 && MicLinkOptions.LanguageName("XX_XX") == "XX_XX", "languages: every language has its own name, an unknown code is shown as it is");
+        Check(MicLinkOptions.DefaultForCulture(CultureInfo.GetCultureInfo("uk-UA")) == "UK_UA" && MicLinkOptions.DefaultForCulture(CultureInfo.GetCultureInfo("pt-BR")) == "PT_PT" && MicLinkOptions.DefaultForCulture(CultureInfo.GetCultureInfo("de-AT")) == "DE_DE" && MicLinkOptions.DefaultForCulture(CultureInfo.GetCultureInfo("ar-SA")) == "EN_US" && MicLinkOptions.DefaultForCulture(CultureInfo.GetCultureInfo("en-GB")) == "EN_US" && MicLinkOptions.DefaultForCulture(new CultureInfo("tr")) == "TR_TR", "languages: a new installation starts with the Windows language when the cloud has it, English elsewhere");
 
         // recovery + retry queue with a fake recognizer
         {
@@ -523,6 +547,12 @@ public static class Program
         }
 
         [StructLayout(LayoutKind.Sequential)]
+        internal struct LASTINPUTINFO
+        {
+            public uint cbSize, dwTime;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
         internal struct MSG
         {
             public nint Hwnd;
@@ -575,8 +605,28 @@ public static class Program
         [DllImport("user32.dll")] internal static extern bool PostMessageW(nint hwnd, uint msg, nint wparam, nint lparam);
         [DllImport("user32.dll")] internal static extern bool SetForegroundWindow(nint hwnd);
         [DllImport("user32.dll")] internal static extern nint SetFocus(nint hwnd);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] internal static extern bool SetWindowTextW(nint hwnd, string text);
         [DllImport("user32.dll")] internal static extern nint GetDesktopWindow();
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] internal static extern int GetWindowTextW(nint hwnd, StringBuilder text, int max);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] internal static extern nint SendMessageW(nint hwnd, uint msg, nint wparam, nint lparam);
+        [DllImport("user32.dll")] internal static extern nint GetForegroundWindow();
+        [DllImport("user32.dll")] internal static extern bool GetLastInputInfo(ref LASTINPUTINFO info);
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct GUITHREADINFO
+        {
+            public uint cbSize, flags;
+            public nint hwndActive, hwndFocus, hwndCapture, hwndMenuOwner, hwndMoveSize, hwndCaret;
+            public int left, top, right, bottom;
+        }
+        [DllImport("user32.dll")] internal static extern bool GetGUIThreadInfo(uint threadId, ref GUITHREADINFO info);
+        [DllImport("user32.dll")] internal static extern uint GetWindowThreadProcessId(nint hwnd, out uint processId);
+        [DllImport("user32.dll")] internal static extern nint GetOpenClipboardWindow();
+        internal delegate nint EditProcedure(nint hwnd, uint msg, nint wparam, nint lparam);
+        [DllImport("user32.dll", SetLastError = true)] internal static extern nint SetWindowLongPtrW(nint hwnd, int index, nint newLong);
+        [DllImport("user32.dll")] internal static extern nint CallWindowProcW(nint previous, nint hwnd, uint msg, nint wparam, nint lparam);
+        [DllImport("user32.dll", SetLastError = true)] internal static extern bool OpenClipboard(nint owner);
+        [DllImport("user32.dll")] internal static extern bool CloseClipboard();
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] internal static extern int GetClassNameW(nint hwnd, StringBuilder name, int max);
         [DllImport("user32.dll", SetLastError = true)] internal static extern uint SendInput(uint count, INPUT[] inputs, int size);
     }
 
@@ -790,6 +840,113 @@ public static class Program
     /// no mouse: a read is left pending, the GC is forced to move memory, the freed space is refilled, then the
     /// other end answers. The answer must come back inside the read buffer. With <paramref name="demo"/> the
     /// first round reads the way the mouse used to be read (a plain managed buffer) to show where the answer goes.</summary>
+    /// <summary>The two interface languages stay whole: every Russian text the sources pass to Text.T() (and every
+    /// Description attribute) has its English with the same numbered holes, no Russian text is left outside them,
+    /// and the English table has no stale entries. Reads the sources of the repository this build was made from.</summary>
+    private static bool StringsCheck()
+    {
+        var root = AppContext.BaseDirectory;
+        while (root is not null && !File.Exists(Path.Combine(root, "AiMouseDictation.slnx")))
+            root = Path.GetDirectoryName(root);
+        if (root is null)
+        {
+            Console.WriteLine("     sources not found next to this build: the texts were not checked");
+            return true;
+        }
+        var keys = new Dictionary<string, string>();                 // Russian text -> where it is used
+        var problems = new List<string>();
+        var cyrillic = new Regex(@"[\u0400-\u04FF]");
+        var keyPattern = new Regex(@"(?<![\w.])(?:T|Text\.T)\(\s*@?""((?:[^""\\]|\\.)*)""");
+        var description = new Regex(@"\[System\.ComponentModel\.Description\(""((?:[^""\\]|\\.)*)""\)\]");
+        var wrapped = new Regex(@"(?<![\w.])(?:T|Text\.T)\(\s*@?""(?:[^""\\]|\\.)*""\s*[,)]");
+        var counted = new Regex(@"(?<!\w)Count\((?:[^()""]|\([^()""]*\)|""(?:[^""\\]|\\.)*"")*\)");
+        var literal = new Regex(@"""((?:[^""\\]|\\.)*)""");
+        var hole = new Regex(@"\{(\d+)(?::[^}]*)?\}");
+        var english = AiMouseDictation.Core.Localization.EnglishTexts.Map;
+        var sources = Directory.EnumerateFiles(Path.Combine(root, "src"), "*.cs", SearchOption.AllDirectories)
+            .Where(p => !p.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}") && !p.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}"))
+            .ToList();
+        foreach (var path in sources)
+        {
+            var name = Path.GetFileName(path);
+            if (name == "EnglishTexts.cs")
+                continue;
+            var lines = File.ReadAllLines(path);
+            for (var i = 0; i < lines.Length; i++)
+            {
+                var line = lines[i];
+                if (line.TrimStart().StartsWith("//"))
+                    continue;
+                var where = $"{Path.GetRelativePath(root, path)}:{i + 1}";
+                foreach (Match m in keyPattern.Matches(line))
+                    keys[Unescape(m.Groups[1].Value)] = where;
+                if (name == "Text.cs")
+                    continue;
+                foreach (Match m in description.Matches(line))
+                    keys[Unescape(m.Groups[1].Value)] = where;
+                if (line.TrimStart().StartsWith("["))
+                    continue;
+                var rest = counted.Replace(wrapped.Replace(line, ""), "");
+                foreach (Match m in literal.Matches(rest))
+                {
+                    if (cyrillic.IsMatch(m.Groups[1].Value))
+                        problems.Add($"{where}: Russian text outside Text: {m.Groups[1].Value[..Math.Min(60, m.Groups[1].Value.Length)]}");
+                }
+            }
+        }
+        foreach (var (text, where) in keys.OrderBy(k => k.Key, StringComparer.Ordinal))
+        {
+            if (!cyrillic.IsMatch(text))
+                continue;
+            if (!english.TryGetValue(text, out var translation))
+            {
+                problems.Add($"{where}: no English for \"{text}\"");
+                continue;
+            }
+            var expected = hole.Matches(text).Select(m => m.Groups[1].Value).OrderBy(x => x, StringComparer.Ordinal).ToList();
+            var actual = hole.Matches(translation).Select(m => m.Groups[1].Value).OrderBy(x => x, StringComparer.Ordinal).ToList();
+            if (!expected.SequenceEqual(actual))
+                problems.Add($"{where}: the holes differ: \"{text}\" -> \"{translation}\"");
+            if (translation.Trim().Length == 0)
+                problems.Add($"{where}: empty English for \"{text}\"");
+        }
+        foreach (var stale in english.Keys.Where(k => !keys.ContainsKey(k)))
+            problems.Add($"EnglishTexts.cs: no source uses \"{stale}\" any more");
+        foreach (var problem in problems)
+            Console.WriteLine("     " + problem);
+        Console.WriteLine($"     {keys.Count} texts, {english.Count} English entries, {problems.Count} problems");
+        return problems.Count == 0;
+
+        static string Unescape(string literal) => literal.Replace(@"\\", @"\").Replace(@"\""", @"""");
+    }
+
+    /// <summary>Which `language` codes the MicLink cloud answers for model 61: replays a WAV once per code in real
+    /// time and prints what came back. Usage: Checks miclink-langs speech.wav EN_US,DE_DE,...</summary>
+    private static async Task<int> MicLinkLanguagesAsync(string path, string[] codes)
+    {
+        if (!File.Exists(path))
+        {
+            Console.WriteLine("WAV not found: " + path);
+            return 1;
+        }
+        var wav = WavReader.Read(path);
+        foreach (var code in codes)
+        {
+            var clock = Stopwatch.StartNew();
+            try
+            {
+                var service = new MicLinkService(new MicLinkOptions(DefaultLanguage: code));
+                var result = await service.TranscribeAsync(wav.Pcm16k, wav.Pcm16k.Length / 32000.0, SessionLanguage.Default, [], CancellationToken.None);
+                Console.WriteLine($"{code,-8} {clock.Elapsed.TotalSeconds,5:0.0}s  \"{result.Text}\"");
+            }
+            catch (Exception e)
+            {
+                Console.WriteLine($"{code,-8} {clock.Elapsed.TotalSeconds,5:0.0}s  {e.GetType().Name}: {e.Message}");
+            }
+        }
+        return 0;
+    }
+
     /// <summary>Owns the mutex on this thread, asks from another thread (as a second process would), then lets go.</summary>
     private static bool SingleInstanceCheck()
     {
@@ -1089,6 +1246,363 @@ public static class Program
         var ok = outcome == InsertOutcome.Inserted && got == text && sb.ToString() == got;
         Console.WriteLine(ok ? "RESULT: typing landed in the test window; text for another window was not typed" : "RESULT: FAILED");
         return ok ? 0 : 1;
+    }
+
+    private static string EditText(nint edit)
+    {
+        var builder = new StringBuilder(4096);
+        Native.GetWindowTextW(edit, builder, builder.Capacity);
+        return builder.ToString();
+    }
+
+    private static string TextOf(Clipboard.Snapshot? snapshot) => snapshot is null ? "<clipboard busy>" : Clipboard.TextOf(snapshot) ?? "";
+
+    /// <summary>Waits until the user has not touched keyboard or mouse for a few seconds (a test window may take the front then).</summary>
+    private static async Task WaitUntilIdleAsync(int idleMs = 3000, int limitMs = 90000)
+    {
+        var clock = Stopwatch.StartNew();
+        while (clock.ElapsedMilliseconds < limitMs)
+        {
+            var info = new Native.LASTINPUTINFO { cbSize = (uint)Marshal.SizeOf<Native.LASTINPUTINFO>() };
+            if (Native.GetLastInputInfo(ref info) && Environment.TickCount - info.dwTime >= idleMs)
+                return;
+            await Task.Delay(500);
+        }
+    }
+
+    private static nint FocusedHandle(nint window)
+    {
+        var info = new Native.GUITHREADINFO { cbSize = (uint)Marshal.SizeOf<Native.GUITHREADINFO>() };
+        return Native.GetGUIThreadInfo(Native.GetWindowThreadProcessId(window, out _), ref info) ? info.hwndFocus : 0;
+    }
+
+    /// <summary>The app's own focus restore and paste, with the real app and real windows of this process. The app (its screenshot
+    /// mode: a throwaway data folder) remembers which input field got the focus in the window in front; the field then loses the
+    /// focus, as in a chat after a message is sent; the app is asked (`--focus-restore-probe --probe-paste`) to put it back and
+    /// paste. Expected: the focus is back in that field and the text is in it — and for a window whose field never had the
+    /// focus, nothing happens: the text is only copied. The user's clipboard is put back in any case.</summary>
+    private static async Task<int> FocusRestoreAsync(string exe)
+    {
+        const uint WM_FOCUS_EDIT = 0x8001, WM_CLOSE = 0x0010;
+        if (!File.Exists(exe))
+        {
+            Console.WriteLine($"FAIL focus restore: no app at {exe}");
+            return 1;
+        }
+        static Task<(nint Window, nint Edit)> CreateAsync(string title)
+        {
+            var ready = new TaskCompletionSource<(nint, nint)>();
+            var thread = new Thread(() =>
+            {
+                var instance = Native.GetModuleHandleW(null);
+                nint edit = 0;
+                Native.WNDCLASSW cls = new()
+                {
+                    Style = 0,
+                    WndProc = (hwnd, msg, wparam, lparam) =>
+                    {
+                        if (msg == WM_FOCUS_EDIT)
+                        {
+                            Native.SetFocus(wparam == 0 ? hwnd : edit);
+                            return (nint)1;
+                        }
+                        return Native.DefWindowProcW(hwnd, msg, wparam, lparam);
+                    },
+                    Instance = instance,
+                    ClassName = "AiMouseFocusCheck" + title,
+                };
+                Native.RegisterClassW(ref cls);
+                var window = Native.CreateWindowExW(0, "AiMouseFocusCheck" + title, title, 0x10CF0000, 200, 200, 520, 160, 0, 0, instance, 0);
+                edit = Native.CreateWindowExW(0x200, "EDIT", "", 0x40210044 | 0x80, 10, 10, 480, 100, window, 0, instance, 0);
+                Native.ShowWindow(window, 5);
+                ready.SetResult((window, edit));
+                Native.MSG msg;
+                while (Native.GetMessageW(out msg, 0, 0, 0) > 0)
+                {
+                    Native.TranslateMessage(ref msg);
+                    Native.DispatchMessageW(ref msg);
+                }
+            }) { IsBackground = true };
+            thread.SetApartmentState(ApartmentState.STA);
+            thread.Start();
+            return ready.Task;
+        }
+        static async Task<string[]> ProbeAsync(string exe, nint window, bool focusTheField)
+        {
+            var probe = Path.Combine(Path.GetTempPath(), "AiMouseDictation-focus-probe-" + Guid.NewGuid().ToString("N")[..8] + ".txt");
+            using var app = Process.Start(new ProcessStartInfo(exe, $"--shots --lang en --focus-restore-probe \"{probe}\" --probe-delay 6000 --probe-paste") { UseShellExecute = false })!;
+            await Task.Delay(2500);                                          // the single-file app is up by now and listens to the focus
+            if (!Native.SetForegroundWindow(window))
+            {
+                // The foreground-lock rule: tapping Alt lets this process set the foreground window (the test window's own thread
+                // gets the Alt too, but it has no menu, so nothing is swallowed — checked below by the focus itself).
+                Native.INPUT alt = new() { type = 1 };
+                alt.u.ki.Vk = 0x12;
+                Native.INPUT altUp = alt;
+                altUp.u.ki.Flags = 2;
+                Native.SendInput(2, [alt, altUp], Marshal.SizeOf<Native.INPUT>());
+                _ = Native.SetForegroundWindow(window);
+            }
+            var front = DateTime.UtcNow.AddSeconds(5);
+            while (Native.GetForegroundWindow() != window && DateTime.UtcNow < front)
+                await Task.Delay(50);
+            if (Native.GetForegroundWindow() != window)
+                Console.WriteLine("     the test window did not come to the front");
+            await Task.Delay(300);
+            if (focusTheField)
+            {
+                Native.SendMessageW(window, WM_FOCUS_EDIT, 1, 0);           // the user types in the field: the app remembers it
+                await Task.Delay(1200);
+            }
+            Native.SendMessageW(window, WM_FOCUS_EDIT, 0, 0);               // the field loses the focus (a chat after a message is sent)
+            var until = DateTime.UtcNow.AddSeconds(20);
+            while (!File.Exists(probe) && DateTime.UtcNow < until)
+                await Task.Delay(100);
+            await Task.Delay(400);
+            var lines = File.Exists(probe) ? File.ReadAllLines(probe) : [];
+            if (File.Exists(probe))
+                File.Delete(probe);
+            return lines;
+        }
+
+        var failedBefore = _failed;
+        var clipboard = Clipboard.Take();                                   // the user's clipboard, put back at the end whatever happens
+        var clipboardText = TextOf(clipboard);
+        const string pasted = "Focus restore check 42";
+        // One window at a time: a second window of this process would take the activation away from the first.
+        var typed = await CreateAsync("AiMouse focus check: typed here");
+        string[] lines;
+        string text;
+        try
+        {
+            await WaitUntilIdleAsync();
+            lines = await ProbeAsync(exe, typed.Window, focusTheField: true);
+            await Task.Delay(1700);                                         // the app puts the clipboard back a second after the paste
+            text = EditText(typed.Edit);
+        }
+        finally
+        {
+            Native.PostMessageW(typed.Window, WM_CLOSE, 0, 0);
+        }
+        Check(lines.FirstOrDefault() == "True", $"focus restore: the app put the focus back into the field that was typed in (got {lines.FirstOrDefault() ?? "no answer"} {lines.ElementAtOrDefault(1)})");
+        Check(lines.ElementAtOrDefault(2) == "Inserted" && text == pasted, $"focus restore: the paste went into that field (got {lines.ElementAtOrDefault(2)}, '{text}')");
+        Check(TextOf(Clipboard.Take()) == clipboardText, "focus restore: the user's clipboard is back");
+        var untouched = await CreateAsync("AiMouse focus check: never typed");
+        try
+        {
+            lines = await ProbeAsync(exe, untouched.Window, focusTheField: false);
+            await Task.Delay(300);
+            text = EditText(untouched.Edit);
+            Clipboard.Set(clipboard);
+        }
+        finally
+        {
+            Native.PostMessageW(untouched.Window, WM_CLOSE, 0, 0);
+        }
+        Check(lines.FirstOrDefault() == "False" && lines.ElementAtOrDefault(2) == "FellBackToClipboard" && text == "", $"focus restore: a window whose field was never typed in gets nothing pasted, the text is only copied (got {lines.ElementAtOrDefault(2)}, '{text}')");
+        return _failed == failedBefore ? 0 : 1;
+    }
+
+    /// <summary>Paste through the real code into an edit box of this process (never anyone else's window). Without
+    /// `live`: the promised text is taken exactly when the edit box pastes (WM_PASTE), nobody taking it is seen, and
+    /// the user's clipboard comes back. With `live`: real Ctrl+V keystrokes into the test window in front — once with
+    /// no text field focused (only copied, nothing sent) and three times with the edit box focused (pasted, the user's
+    /// clipboard restored a second later). The app's look at the focus is driven by the test; the look itself was probed against
+    /// real windows. The user's clipboard is put back in any case.</summary>
+    private static async Task<int> PasteAsync(bool live)
+    {
+        const uint WM_PASTE = 0x0302, WM_CLOSE = 0x0010, WM_FOCUS_EDIT = 0x8001;
+        nint editBox = 0;
+        var created = new TaskCompletionSource<nint>();
+        // Who holds the clipboard open and when (sampled every 3 ms): a paste into a window that finds the clipboard taken fails silently.
+        var busy = new List<(DateTime From, DateTime To, string Who)>();
+        var samplerStop = new ManualResetEventSlim();
+        var sampler = new Thread(() =>
+        {
+            DateTime? from = null; var who = "";
+            while (!samplerStop.Wait(3))
+            {
+                string holder;
+                if (Native.OpenClipboard(0))
+                {
+                    Native.CloseClipboard();
+                    holder = "";
+                }
+                else
+                {
+                    var window = Native.GetOpenClipboardWindow();
+                    Native.GetWindowThreadProcessId(window, out var pid);
+                    holder = $"pid {pid} {(pid == 0 ? "(no window)" : System.Diagnostics.Process.GetProcessById((int)pid).ProcessName)} 0x{window:X}";
+                }
+                if (holder.Length > 0 && from is null) { from = DateTime.Now; who = holder; }
+                else if (holder.Length == 0 && from is not null) { busy.Add((from.Value, DateTime.Now, who)); from = null; }
+            }
+        }) { IsBackground = true, Priority = ThreadPriority.Highest };
+        if (live) sampler.Start();
+        var clock0 = DateTime.Now;
+        // What the edit box receives (keys and WM_PASTE), to tell a keystroke that never arrived from a paste that failed.
+        var editMessages = new List<string>();
+        var roundStarts = new List<(int Round, double At)>();
+        Native.EditProcedure? editProcedure = null;
+        var thread = new Thread(() =>
+        {
+            var instance = Native.GetModuleHandleW(null);
+            Native.WNDCLASSW cls = new()
+            {
+                Style = 0,
+                WndProc = (hwnd, msg, wparam, lparam) =>
+                {
+                    if (msg == WM_FOCUS_EDIT)
+                    {
+                        Native.SetFocus(editBox);
+                        return (nint)1;
+                    }
+                    return Native.DefWindowProcW(hwnd, msg, wparam, lparam);
+                },
+                Instance = instance,
+                ClassName = "AiMousePasteCheck",
+            };
+            Native.RegisterClassW(ref cls);
+            var window = Native.CreateWindowExW(0, "AiMousePasteCheck", "AiMouse paste check", 0x10CF0000, 200, 200, 520, 160, 0, 0, instance, 0);
+            editBox = Native.CreateWindowExW(0x200, "EDIT", "", 0x40210044 | 0x80, 10, 10, 480, 100, window, 0, instance, 0);
+            if (live)
+            {
+                nint previous = 0;
+                editProcedure = (hwnd, msg, wparam, lparam) =>
+                {
+                    if (msg is 0x100 or 0x101 or 0x302 or 0x7 or 0x8)          // WM_KEYDOWN, WM_KEYUP, WM_PASTE, WM_SETFOCUS, WM_KILLFOCUS
+                        editMessages.Add($"+{(DateTime.Now - clock0).TotalMilliseconds:F0} ms {(msg == 0x100 ? "key down" : msg == 0x101 ? "key up" : msg == 0x302 ? "WM_PASTE" : msg == 0x7 ? "set focus" : "kill focus")} 0x{wparam:X}");
+                    return Native.CallWindowProcW(previous, hwnd, msg, wparam, lparam);
+                };
+                previous = Native.SetWindowLongPtrW(editBox, -4, Marshal.GetFunctionPointerForDelegate(editProcedure));
+            }
+            if (live)
+            {
+                Native.ShowWindow(window, 5);
+                Native.UpdateWindow(window);
+                Native.SetFocus(window);                       // the window itself, not the edit box: no text field is focused
+            }
+            created.SetResult(window);
+            Native.MSG msg;
+            while (Native.GetMessageW(out msg, 0, 0, 0) > 0)
+            {
+                Native.TranslateMessage(ref msg);
+                Native.DispatchMessageW(ref msg);
+            }
+        }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        var testWindow = await created.Task;
+        var failedBefore = _failed;
+        var snapshot = Clipboard.Take();                     // the user's clipboard, put back at the end whatever happens
+        var snapshotText = TextOf(snapshot);
+        var insertion = new InsertionCoordinator(() => InsertionMode.Paste);
+        var observed = false;
+        AppLog.Init(Path.Combine(Path.GetTempPath(), "AiMouseDictation-paste-check.log"));
+        // The app's look at the focus (UI Automation) is driven by the test here; the look itself was probed against real windows.
+        var focusInAField = false;
+        InsertionCoordinator.FocusCheck = () => focusInAField;
+        string FocusOf(nint window)
+        {
+            var info = new Native.GUITHREADINFO { cbSize = (uint)Marshal.SizeOf<Native.GUITHREADINFO>() };
+            var thread = Native.GetWindowThreadProcessId(window, out _);
+            if (!Native.GetGUIThreadInfo(thread, ref info))
+                return $"unreadable (thread {thread}, error {Marshal.GetLastWin32Error()})";
+            if (info.hwndFocus == 0)
+                return "nowhere";
+            var name = new StringBuilder(64);
+            Native.GetClassNameW(info.hwndFocus, name, 64);
+            return $"0x{info.hwndFocus:X} {name}";
+        }
+        try
+        {
+            const string text = "Проверка вставки 42";
+            var promise = DeferredText.Put(text);
+            Check(promise is not null, "paste: text promised on the clipboard (owner window created)");
+            if (promise is not null)
+            {
+                observed = promise.WaitUntilRead(TimeSpan.FromMilliseconds(300));     // a clipboard manager reads every new clipboard at once
+                Console.WriteLine($"     a program reads new clipboards at once (the paste cannot be watched): {observed}");
+                Native.SendMessageW(editBox, WM_PASTE, 0, 0);
+                Check(EditText(editBox) == text, "paste: an edit box pastes the promised text (WM_PASTE)");
+                Check(promise.WaitUntilRead(TimeSpan.Zero), "paste: the paste was seen (WM_RENDERFORMAT)");
+                Check(TextOf(Clipboard.Take()) == text, "paste: the text stays readable after the first take");
+                Clipboard.Set(snapshot);
+                Check(TextOf(Clipboard.Take()) == snapshotText, "paste: the user's clipboard is restored");
+                Check(DeferredText.Put(text)!.WaitUntilRead(TimeSpan.FromMilliseconds(400)) == observed, "paste: with nothing pasting, the text is not taken");
+            }
+
+            if (live)
+            {
+                await WaitUntilIdleAsync();
+                if (!Native.SetForegroundWindow(testWindow))
+                {
+                    // The foreground-lock rule: tapping Alt lets this process set the foreground window (same trick as the Python tool).
+                    // Only when needed: an Alt tap leaves the window's thread in menu mode, which swallows the next key press.
+                    Native.INPUT alt = new() { type = 1 };
+                    alt.u.ki.Vk = 0x12;
+                    Native.INPUT altUp = alt;
+                    altUp.u.ki.Flags = 2;
+                    Native.SendInput(2, [alt, altUp], Marshal.SizeOf<Native.INPUT>());
+                    if (!Native.SetForegroundWindow(testWindow))
+                    {
+                        Console.WriteLine("FAIL could not bring the test window to the front (foreground lock)");
+                        _failed++;
+                        return 1;
+                    }
+                    Console.WriteLine("     the Alt tap was needed: the first Ctrl+V may be swallowed by menu mode");
+                }
+                await Task.Delay(200);
+                Native.SetWindowTextW(editBox, "");                      // the text of the WM_PASTE round above
+                Console.WriteLine($"     keyboard focus with the test window in front: {FocusOf(testWindow)} (the edit box is 0x{editBox:X}), clipboard sequence {Clipboard.Sequence}");
+                InsertOutcome Front() => Native.GetForegroundWindow() == testWindow ? InsertOutcome.Inserted : InsertOutcome.FrontmostChanged;
+                // 1. The look says no text field has the focus (as in the desktop chat app): no keystroke, the text is kept on the clipboard.
+                focusInAField = false;
+                var outcome = Front() == InsertOutcome.Inserted ? insertion.InsertIntoForeground(text) : InsertOutcome.FrontmostChanged;
+                await Task.Delay(100);
+                Check(outcome == InsertOutcome.FrontmostChanged || outcome == InsertOutcome.FellBackToClipboard, $"paste live: with no text field focused the text is only copied (got {outcome})");
+                Check(outcome == InsertOutcome.FrontmostChanged || EditText(editBox) == "", "paste live: nothing landed in the edit box");
+                Check(outcome == InsertOutcome.FrontmostChanged || TextOf(Clipboard.Take()) == text, "paste live: the text stays on the clipboard for a manual paste");
+                // 2. The focus is in the edit box: real Ctrl+V keystrokes, the user's clipboard back a second later — three times.
+                Clipboard.Set(snapshot);                       // the copy of round 1 off the clipboard: the snapshot below is the user's again
+                Native.SendMessageW(testWindow, WM_FOCUS_EDIT, 0, 0);
+                focusInAField = true;
+                await Task.Delay(200);
+                Console.WriteLine($"     keyboard focus after the switch: {FocusOf(testWindow)}");
+                for (var round = 1; round <= 3; round++)
+                {
+                    roundStarts.Add((round, (DateTime.Now - clock0).TotalMilliseconds));
+                    outcome = Front() == InsertOutcome.Inserted ? insertion.InsertIntoForeground(text) : InsertOutcome.FrontmostChanged;
+                    await Task.Delay(100);
+                    Check(outcome == InsertOutcome.Inserted && EditText(editBox) == text, $"paste live {round}: Ctrl+V with the edit box focused pastes the text (got {outcome}, '{EditText(editBox)}')");
+                    Native.SetWindowTextW(editBox, "");
+                    await Task.Delay(1600);
+                    var after = TextOf(Clipboard.Take());
+                    Check(after == snapshotText, $"paste live {round}: the user's clipboard is back a second later ({(after == text ? "still the pasted text" : "something else, " + after.Length + " chars")})");
+                }
+            }
+        }
+        finally
+        {
+            InsertionCoordinator.FocusCheck = null;
+            Clipboard.Set(snapshot);
+            Native.PostMessageW(testWindow, WM_CLOSE, 0, 0);
+        }
+        if (live)
+        {
+            samplerStop.Set();
+            await Task.Delay(50);
+            if (_failed != failedBefore)                       // what the edit box received and who held the clipboard, only when something failed
+            {
+                foreach (var (round, at) in roundStarts)
+                    Console.WriteLine($"     round {round} started at +{at:F0} ms");
+                foreach (var line in editMessages.Take(40))
+                    Console.WriteLine("     edit box: " + line);
+                foreach (var span in busy.Where(b => (b.To - b.From).TotalMilliseconds >= 1))
+                    Console.WriteLine($"     clipboard held +{(span.From - clock0).TotalMilliseconds:F0}..{(span.To - clock0).TotalMilliseconds:F0} ms by {span.Who}");
+            }
+        }
+        return _failed == failedBefore ? 0 : 1;
     }
 
     private static async Task<int> MicrophoneAsync(int seconds)

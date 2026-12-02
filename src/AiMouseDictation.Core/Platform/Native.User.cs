@@ -56,6 +56,38 @@ internal static partial class Native
         public INPUTUNION u;
     }
 
+    /// <summary>Where the keyboard focus of a thread is (GetGUIThreadInfo).</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct GUITHREADINFO
+    {
+        public uint cbSize, flags;
+        public nint hwndActive, hwndFocus, hwndCapture, hwndMenuOwner, hwndMoveSize, hwndCaret;
+        public RECT rcCaret;
+    }
+
+    internal delegate nint WindowProcedure(nint hwnd, uint message, nint wParam, nint lParam);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    internal struct WNDCLASS
+    {
+        public uint style;
+        public nint lpfnWndProc;
+        public int cbClsExtra, cbWndExtra;
+        public nint hInstance, hIcon, hCursor, hbrBackground;
+        public string? lpszMenuName;
+        public string lpszClassName;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct MSG
+    {
+        public nint hwnd;
+        public uint message;
+        public nint wParam, lParam;
+        public uint time;
+        public int x, y;
+    }
+
     [DllImport(User32)] internal static extern nint GetForegroundWindow();
     [DllImport(User32)] internal static extern uint GetWindowThreadProcessId(nint hwnd, out uint processId);
     [DllImport(User32)] internal static extern bool SetForegroundWindow(nint hwnd);
@@ -76,6 +108,15 @@ internal static partial class Native
     [DllImport(User32)] internal static extern uint EnumClipboardFormats(uint format);
     [DllImport(User32)] internal static extern uint GetClipboardSequenceNumber();
     [DllImport(User32)] internal static extern bool IsClipboardFormatAvailable(uint format);
+    [DllImport(User32)] internal static extern uint MapVirtualKeyW(uint code, uint mapType);
+    [DllImport(User32)] internal static extern bool GetGUIThreadInfo(uint threadId, ref GUITHREADINFO info);
+    [DllImport(User32, CharSet = CharSet.Unicode)] internal static extern ushort RegisterClassW(ref WNDCLASS windowClass);
+    [DllImport(User32, CharSet = CharSet.Unicode)] internal static extern nint CreateWindowExW(uint exStyle, string className, string windowName, uint style, int x, int y, int width, int height, nint parent, nint menu, nint instance, nint parameter);
+    [DllImport(User32)] internal static extern nint DefWindowProcW(nint hwnd, uint message, nint wParam, nint lParam);
+    [DllImport(User32)] internal static extern int GetMessageW(out MSG message, nint hwnd, uint min, uint max);
+    [DllImport(User32)] internal static extern bool TranslateMessage(ref MSG message);
+    [DllImport(User32)] internal static extern nint DispatchMessageW(ref MSG message);
+    [DllImport(Kernel32, CharSet = CharSet.Unicode)] internal static extern nint GetModuleHandleW(string? moduleName);
     [DllImport(User32)] internal static extern nint SetWinEventHook(uint min, uint max, nint module, WinEventDelegate proc, uint processId, uint threadId, uint flags);
     [DllImport(User32)] internal static extern bool UnhookWinEvent(nint hook);
     [DllImport(User32)] internal static extern bool IsIconic(nint hwnd);
@@ -103,10 +144,12 @@ internal static partial class Native
 /// <summary>Keyboard input via SendInput. Never touches the mouse; every keystroke carries our tag.</summary>
 public static class KeyboardInput
 {
+    /// <summary>A keystroke as the keyboard would send it: the virtual key and its scan code. Programs that read
+    /// the scan code (editors telling keys apart by it) ignore a key that has none.</summary>
     private static INPUT Key(ushort vk, uint flags) => new()
     {
         type = Native.INPUT_KEYBOARD,
-        u = new Native.INPUTUNION { ki = new Native.KEYBDINPUT { wVk = vk, wScan = 0, dwFlags = flags, time = 0, dwExtraInfo = Native.SyntheticTag } },
+        u = new Native.INPUTUNION { ki = new Native.KEYBDINPUT { wVk = vk, wScan = (ushort)Native.MapVirtualKeyW(vk, 0), dwFlags = flags, time = 0, dwExtraInfo = Native.SyntheticTag } },
     };
 
     private static INPUT UnicodeKey(ushort code, uint flags) => new()
@@ -165,10 +208,20 @@ public static class Clipboard
         public static readonly Snapshot Empty = new([]);
     }
 
-    public static Snapshot Take()
+    /// <summary>The clipboard as it is now. Null when it could not be opened (a program is reading it): nothing may be
+    /// restored then — an empty snapshot put back would wipe the user's clipboard.</summary>
+    public static Snapshot? Take()
     {
-        if (!OperatingSystem.IsWindows() || !Native.OpenClipboard(0))
-            return Snapshot.Empty;
+        if (!OperatingSystem.IsWindows())
+            return null;
+        for (var attempt = 0; ; attempt++)
+        {
+            if (Native.OpenClipboard(0))
+                break;
+            if (attempt == 19)
+                return null;
+            Thread.Sleep(25);
+        }
         try
         {
             var items = new List<(uint, byte[])>();
@@ -203,10 +256,28 @@ public static class Clipboard
         }
     }
 
-    /// <summary>Replaces the clipboard contents. Returns false when the clipboard could not be opened.</summary>
-    public static bool Set(Snapshot snapshot)
+    /// <summary>Waits until the clipboard can be opened. A program that is reading the clipboard (a clipboard manager that
+    /// takes every new entry at once) makes the next paste fail silently: the target's paste cannot open the clipboard.</summary>
+    public static bool WaitUntilFree(TimeSpan timeout)
     {
-        if (!OperatingSystem.IsWindows())
+        var until = DateTime.UtcNow + timeout;
+        while (true)
+        {
+            if (Native.OpenClipboard(0))
+            {
+                Native.CloseClipboard();
+                return true;
+            }
+            if (DateTime.UtcNow > until)
+                return false;
+            Thread.Sleep(10);
+        }
+    }
+
+    /// <summary>Replaces the clipboard contents. Returns false when the clipboard could not be opened.</summary>
+    public static bool Set(Snapshot? snapshot)
+    {
+        if (!OperatingSystem.IsWindows() || snapshot is null)
             return false;
         for (var attempt = 0; attempt < 10; attempt++)
         {
@@ -242,6 +313,23 @@ public static class Clipboard
         }
     }
 
+    /// <summary>Changes whenever the clipboard contents change (what RestoreAfter watches).</summary>
+    public static uint Sequence => Native.GetClipboardSequenceNumber();
+
+    /// <summary>The Unicode text of a snapshot (null when there is none or the clipboard could not be read).</summary>
+    public static string? TextOf(Snapshot? snapshot)
+    {
+        if (snapshot is null)
+            return null;
+        foreach (var (format, data) in snapshot.Items)
+        {
+            if (format != Native.CF_UNICODETEXT || data.Length < 2)
+                continue;
+            return Encoding.Unicode.GetString(data).TrimEnd(' ');
+        }
+        return null;
+    }
+
     public static Snapshot TextOnly(string text)
     {
         var bytes = Encoding.Unicode.GetBytes(text + "\0");
@@ -257,12 +345,19 @@ public static class Clipboard
         return true;
     }
 
-    public static void RestoreAfter(Snapshot snapshot, uint sequence, TimeSpan delay)
+    /// <summary>Puts the user's clipboard back — unless something else was copied in the meantime. The sequence number is only a
+    /// fast path: a reader alone changes it (asking for CF_TEXT of a Unicode clipboard makes the system synthesize it), so when it
+    /// differs the clipboard is read: as long as it still holds our text, nothing else was copied.</summary>
+    public static void RestoreAfter(Snapshot? snapshot, uint sequence, string text, TimeSpan delay)
     {
+        if (snapshot is null)
+            return;
         Task.Delay(delay).ContinueWith(_ =>
         {
-            if (Native.GetClipboardSequenceNumber() == sequence)
-                Set(snapshot);
+            var current = Native.GetClipboardSequenceNumber();
+            var ours = current == sequence || TextOf(Take()) == text;
+            var restored = ours && Set(snapshot);
+            AppLog.Info($"insert: clipboard restore: sequence {sequence} -> {current}, {(ours ? "still our text" : "something else was copied")}, restored={restored}");
         }, TaskScheduler.Default);
     }
 }

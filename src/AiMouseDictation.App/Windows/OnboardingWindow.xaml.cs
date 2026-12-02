@@ -8,6 +8,7 @@ using AiMouseDictation.Core.Mouse;
 using AiMouseDictation.Core.Platform;
 using AiMouseDictation.Core.Sessions;
 using AiMouseDictation.Core.Storage;
+using static AiMouseDictation.Core.Localization.Text;
 
 namespace AiMouseDictation.App.Windows;
 
@@ -17,13 +18,13 @@ public partial class OnboardingWindow : Window
 {
     private static readonly string[] Titles =
     [
-        "Говорите с мышью.",
-        "Можно без ключей.",
-        "Подключите мышь.",
-        "Скажите что-нибудь.",
-        "Ваша мышь — с диктовкой.",
-        "Попробуйте.",
-        "Всё готово.",
+        T("Говорите с мышью."),
+        T("Можно без ключей."),
+        T("Подключите мышь."),
+        T("Скажите что-нибудь."),
+        T("Ваша мышь — с диктовкой."),
+        T("Попробуйте."),
+        T("Всё готово."),
     ];
 
     private readonly AppContext _ctx;
@@ -32,14 +33,16 @@ public partial class OnboardingWindow : Window
     private bool _heard;
     private bool _mouseVerified;
 
-    public OnboardingWindow(AppContext ctx)
+    public OnboardingWindow(AppContext ctx, int startStep = 0)
     {
         _ctx = ctx;
         InitializeComponent();
+        Title = T("Настройка диктовки");
+        BackButton.Content = T("Назад");
         BackButton.Click += (_, _) => Move(-1);
         NextButton.Click += (_, _) => Move(1);
         Closed += (_, _) => CleanupStep();
-        Show(0);
+        Show(Math.Clamp(startStep, 0, Titles.Length - 1));
     }
 
     private void Move(int delta)
@@ -73,16 +76,16 @@ public partial class OnboardingWindow : Window
         }
         BackButton.IsEnabled = step > 0;
         NextButton.IsEnabled = true;
-        NextButton.Content = step == Titles.Length - 1 ? "Начать диктовать" : step == 0 ? "Настроить" : "Далее";
+        NextButton.Content = step == Titles.Length - 1 ? T("Начать диктовать") : step == 0 ? T("Настроить") : T("Далее");
         SubText.Text = step switch
         {
-            0 => "Зажмите голосовую кнопку мыши и говорите — готовый текст появится там, где курсор. Русский и английский.",
-            1 => "По умолчанию работает облако MicLink (модель 61): ключ не нужен. Deepgram и Gemini добавляют живой текст, десятки языков и исправление речи — по желанию.",
-            2 => "Вставьте USB-приёмник и включите мышь. Затем нажмите любую кнопку, чтобы проверить её.",
-            3 => "Зажмите голосовую кнопку и скажите что-нибудь обычным голосом.",
-            4 => "Так реагируют кнопки по умолчанию. Всё можно поменять в разделе «Мышь и кнопки».",
-            5 => "Скажите фразу, зажав голосовую кнопку. Текст появится в этом поле — никуда другого он не попадёт.",
-            _ => "Приложение живёт в трее. Диктовка всегда под рукой.",
+            0 => T("Зажмите голосовую кнопку мыши и говорите — готовый текст появится там, где курсор. Языки: русский, английский и ещё 30 — в меню значка в трее."),
+            1 => T("По умолчанию работает облако MicLink (модель 61): ключ не нужен. Deepgram и Gemini добавляют живой текст, десятки языков и исправление речи — по желанию."),
+            2 => T("Вставьте USB-приёмник и включите мышь. Затем нажмите любую кнопку, чтобы проверить её."),
+            3 => T("Зажмите голосовую кнопку и скажите что-нибудь обычным голосом."),
+            4 => T("Так реагируют кнопки по умолчанию. Всё можно поменять в разделе «Мышь и кнопки»."),
+            5 => T("Скажите фразу, зажав голосовую кнопку. Текст появится в этом поле — никуда другого он не попадёт."),
+            _ => T("Приложение живёт в трее. Диктовка всегда под рукой."),
         };
         Body.Content = step switch
         {
@@ -95,12 +98,12 @@ public partial class OnboardingWindow : Window
             _ => DoneStep(),
         };
         if (step == 2)
-            NextButton.Content = _ctx.Mouse.IsConnected ? "Далее" : "Пропустить";
+            NextButton.Content = _ctx.Mouse.IsConnected ? T("Далее") : T("Пропустить");
         if (step == 3)
-            NextButton.Content = "Продолжить";
+            NextButton.Content = T("Продолжить");
         if (step == 5)
         {
-            NextButton.Content = _heard ? "Далее" : "Пропустить";
+            NextButton.Content = _heard ? T("Далее") : T("Пропустить");
             NextButton.IsDefault = false;
         }
     }
@@ -129,23 +132,23 @@ public partial class OnboardingWindow : Window
     {
         var panel = Ui.Stack(
             Ui.Card(null,
-                Ui.Text("• Удерживайте голосовую кнопку, чтобы говорить; отпустите — текст вставится.", JotUI.BodyLarge, wrap: true),
-                Ui.Text("• Щёлкните её же — режим «без рук»: говорите, не удерживая; второй щелчок вставит текст.", JotUI.BodyLarge, wrap: true),
-                Ui.Text("• Внизу экрана появляется плашка: индикатор, волна звука и текст по мере речи.", JotUI.BodyLarge, wrap: true)),
-            Ui.Card("Проверка кнопок",
-                Ui.Text("Мышь не обнаружит себя сама — на следующем шаге вы нажмёте каждую кнопку, и приложение запомнит её коды.", JotUI.Body, wrap: true)));
+                Ui.Text(T("• Удерживайте голосовую кнопку, чтобы говорить; отпустите — текст вставится."), JotUI.BodyLarge, wrap: true),
+                Ui.Text(T("• Щёлкните её же — режим «без рук»: говорите, не удерживая; второй щелчок вставит текст."), JotUI.BodyLarge, wrap: true),
+                Ui.Text(T("• Внизу экрана появляется плашка: индикатор, волна звука и текст по мере речи."), JotUI.BodyLarge, wrap: true)),
+            Ui.Card(T("Проверка кнопок"),
+                Ui.Text(T("Мышь не обнаружит себя сама — на следующем шаге вы нажмёте каждую кнопку, и приложение запомнит её коды."), JotUI.Body, wrap: true)));
         return panel;
     }
 
     private UIElement Keys()
     {
-        var deepgram = Ui.Password("Ключ Deepgram (необязательно)");
-        var gemini = Ui.Password("Ключ Gemini (необязательно)");
+        var deepgram = Ui.Password(T("Ключ Deepgram (необязательно)"));
+        var gemini = Ui.Password(T("Ключ Gemini (необязательно)"));
         var status = Ui.Text("", JotUI.Label, wrap: true);
-        var card = Ui.Card("Ключи (необязательно)",
-            Ui.Subtitle("Облако MicLink уже работает. Ключи нужны только для движков Deepgram и Gemini; сохранить можно и позже в настройках."),
-            Ui.Horizontal(deepgram, Ui.Button("Сохранить Deepgram", () => { CredentialStore.Set(CredentialStore.DeepgramTarget, deepgram.Password); status.Text = "Ключ Deepgram сохранён."; })),
-            Ui.Horizontal(gemini, Ui.Button("Сохранить Gemini", () => { CredentialStore.Set(CredentialStore.GeminiTarget, gemini.Password); status.Text = "Ключ Gemini сохранён."; })),
+        var card = Ui.Card(T("Ключи (необязательно)"),
+            Ui.Subtitle(T("Облако MicLink уже работает. Ключи нужны только для движков Deepgram и Gemini; сохранить можно и позже в настройках.")),
+            Ui.Horizontal(deepgram, Ui.Button(T("Сохранить Deepgram"), () => { CredentialStore.Set(CredentialStore.DeepgramTarget, deepgram.Password); status.Text = T("Ключ Deepgram сохранён."); })),
+            Ui.Horizontal(gemini, Ui.Button(T("Сохранить Gemini"), () => { CredentialStore.Set(CredentialStore.GeminiTarget, gemini.Password); status.Text = T("Ключ Gemini сохранён."); })),
             status);
         return Ui.Stack(card);
     }
@@ -155,9 +158,9 @@ public partial class OnboardingWindow : Window
         _ctx.Router.TestMode = true;
         var status = Ui.Text("", JotUI.Body, weight: FontWeights.Medium);
         var sub = Ui.Text("", JotUI.Label, wrap: true);
-        var last = Ui.Text("Нажмите любую кнопку мыши (щелчок, двойной щелчок или удержание).", JotUI.Body, wrap: true);
+        var last = Ui.Text(T("Нажмите любую кнопку мыши (щелчок, двойной щелчок или удержание)."), JotUI.Body, wrap: true);
         var pills = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, JotUI.Xs, 0, JotUI.Xs) };
-        var click = Pill("Щелчок"); var dbl = Pill("Двойной щелчок"); var hold = Pill("Удержание");
+        var click = Pill(T("Щелчок")); var dbl = Pill(T("Двойной щелчок")); var hold = Pill(T("Удержание"));
         foreach (var p in new[] { click, dbl, hold })
             pills.Children.Add(p);
         void Refresh()
@@ -165,15 +168,15 @@ public partial class OnboardingWindow : Window
             var hub = _ctx.Mouse;
             if (hub.IsConnected && hub.Device is { } d)
             {
-                status.Text = _mouseVerified ? "Кнопка проверена!" : "Мышь найдена: AiMouse M108L";
-                sub.Text = $"VID 0x{d.VendorId:X4} · PID 0x{d.ProductId:X4} · {(hub.Transport == MouseTransport.Bluetooth ? "Bluetooth" : "USB-приёмник")}";
-                NextButton.Content = "Далее";
+                status.Text = _mouseVerified ? T("Кнопка проверена!") : T("Мышь найдена: AiMouse M108L");
+                sub.Text = T("VID 0x{0:X4} · PID 0x{1:X4} · {2}", d.VendorId, d.ProductId, hub.Transport == MouseTransport.Bluetooth ? "Bluetooth" : T("USB-приёмник"));
+                NextButton.Content = T("Далее");
             }
             else
             {
-                status.Text = "Мышь не найдена";
-                sub.Text = "Вставьте USB-приёмник в порт и включите мышь. Приложение подключится само.";
-                NextButton.Content = "Пропустить";
+                status.Text = T("Мышь не найдена");
+                sub.Text = T("Вставьте USB-приёмник в порт и включите мышь. Приложение подключится само.");
+                NextButton.Content = T("Пропустить");
             }
         }
         void OnButton(ButtonEvent ev)
@@ -198,14 +201,14 @@ public partial class OnboardingWindow : Window
     private UIElement HelloStep()
     {
         var bar = new ProgressBar { Minimum = 0, Maximum = 1, Height = 14, Margin = new Thickness(0, JotUI.S, 0, JotUI.S) };
-        var status = Ui.Text("Зажмите голосовую кнопку и говорите.", JotUI.Body, wrap: true);
+        var status = Ui.Text(T("Зажмите голосовую кнопку и говорите."), JotUI.Body, wrap: true);
         var packetsText = Ui.Text("", JotUI.Label);
         long packets = 0; var consecutive = 0; var started = DateTime.UtcNow;
         var levelText = Ui.Text("", JotUI.Label);
         DispatcherTimer? timer = null;
         if (!_ctx.Mouse.IsConnected)
         {
-            status.Text = "Мышь не подключена — этот шаг можно пропустить и вернуться позже из мастера настройки.";
+            status.Text = T("Мышь не подключена — этот шаг можно пропустить и вернуться позже из мастера настройки.");
             bar.Visibility = Visibility.Collapsed;
         }
         else
@@ -221,22 +224,22 @@ public partial class OnboardingWindow : Window
                     if (consecutive >= 5 && !_heard)
                     {
                         _heard = true;
-                        Dispatcher.BeginInvoke(() => { status.Text = "Громко и ясно!"; NextButton.Content = "Далее"; });
+                        Dispatcher.BeginInvoke(() => { status.Text = T("Громко и ясно!"); NextButton.Content = T("Далее"); });
                     }
-                    Dispatcher.BeginInvoke(() => { bar.Value = Math.Max(bar.Value * 0.6, level); levelText.Text = $"Уровень {level:0.00}"; });
+                    Dispatcher.BeginInvoke(() => { bar.Value = Math.Max(bar.Value * 0.6, level); levelText.Text = T("Уровень {0:0.00}", level); });
                 };
                 _ = _meter.StartAsync(CancellationToken.None);
             }
             catch (Exception e)
             {
-                status.Text = "Не удалось открыть микрофон мыши: " + e.Message;
+                status.Text = T("Не удалось открыть микрофон мыши: ") + e.Message;
             }
             timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
             timer.Tick += (_, _) =>
             {
                 if (!_heard && (DateTime.UtcNow - started).TotalSeconds > 4 && packets == 0)
-                    status.Text = "Мышь не передаёт звук — проверьте, что приёмник подключён, и зажмите кнопку.";
-                packetsText.Text = packets > 0 ? $"{packets} пакетов звука" : "";
+                    status.Text = T("Мышь не передаёт звук — проверьте, что приёмник подключён, и зажмите кнопку.");
+                packetsText.Text = packets > 0 ? Count(packets, "пакет звука", "пакета звука", "пакетов звука", "audio packet", "audio packets") : "";
             };
             timer.Start();
             Closed += (_, _) => timer.Stop();
@@ -249,11 +252,11 @@ public partial class OnboardingWindow : Window
         var b = _ctx.Settings.Read(s => s.Buttons);
         UIElement Line(string left, MouseAction action) => Ui.Row(Ui.Text(left, JotUI.BodyLarge), Ui.Text(action.Description(), JotUI.BodyLarge, FontWeights.Medium));
         var card = Ui.Card(null,
-            Line("Голосовая кнопка · щелчок", b.PrimaryClick),
-            Line("Голосовая кнопка · удержание", b.PrimaryHold),
-            Line("Голосовая кнопка · двойной щелчок", b.PrimaryDoubleClick),
-            Line("Кнопка «Поиск»", b.SecondaryClick.IsDictation() || b.SecondaryClick != MouseAction.Disabled || b.SecondaryHold != MouseAction.Disabled ? b.SecondaryClick == MouseAction.Disabled ? b.SecondaryHold : b.SecondaryClick : MouseAction.Disabled),
-            Ui.Subtitle("Язык (русский / английский) переключается из меню значка в трее."));
+            Line(T("Голосовая кнопка · щелчок"), b.PrimaryClick),
+            Line(T("Голосовая кнопка · удержание"), b.PrimaryHold),
+            Line(T("Голосовая кнопка · двойной щелчок"), b.PrimaryDoubleClick),
+            Line(T("Кнопка «Поиск»"), b.SecondaryClick.IsDictation() || b.SecondaryClick != MouseAction.Disabled || b.SecondaryHold != MouseAction.Disabled ? b.SecondaryClick == MouseAction.Disabled ? b.SecondaryHold : b.SecondaryClick : MouseAction.Disabled),
+            Ui.Subtitle(T("Язык (русский / английский) переключается из меню значка в трее.")));
         return Ui.Stack(card);
     }
 
@@ -268,7 +271,7 @@ public partial class OnboardingWindow : Window
             FontSize = JotUI.BodyLarge,
             Padding = new Thickness(JotUI.S),
         };
-        var heard = Ui.Text("Услышано: —", JotUI.Label);
+        var heard = Ui.Text(T("Услышано: —"), JotUI.Label);
         _ctx.Coordinator.TextSink = text =>
         {
             Dispatcher.BeginInvoke(() =>
@@ -277,14 +280,14 @@ public partial class OnboardingWindow : Window
                     box.AppendText(" ");
                 box.AppendText(text);
                 _heard = true;
-                heard.Text = $"Услышано: {text.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length} слов";
-                NextButton.Content = "Далее";
+                heard.Text = T("Услышано: {0}", Count(text.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length, "слово", "слова", "слов", "word", "words"));
+                NextButton.Content = T("Далее");
             });
             return true;
         };
         _ctx.Router.TestMode = false;
         var card = Ui.Card(null,
-            Ui.Text("Зажмите голосовую кнопку, скажите фразу и отпустите.", JotUI.Body, wrap: true),
+            Ui.Text(T("Зажмите голосовую кнопку, скажите фразу и отпустите."), JotUI.Body, wrap: true),
             box,
             heard);
         return Ui.Stack(card);
@@ -292,7 +295,7 @@ public partial class OnboardingWindow : Window
 
     private UIElement DoneStep()
     {
-        var check = new CheckBox { Content = "Запускать вместе с Windows", IsChecked = true, FontSize = JotUI.Body, Margin = new Thickness(0, JotUI.Xs, 0, JotUI.Xs) };
+        var check = new CheckBox { Content = T("Запускать вместе с Windows"), IsChecked = true, FontSize = JotUI.Body, Margin = new Thickness(0, JotUI.Xs, 0, JotUI.Xs) };
         check.SetResourceReference(Control.ForegroundProperty, "Brush.OnSurface");
         var finishHandler = new RoutedEventHandler((_, _) =>
         {
@@ -312,9 +315,9 @@ public partial class OnboardingWindow : Window
         return Ui.Stack(
             Ui.Card(null,
                 check,
-                Ui.Subtitle("Значок в трее открывает меню: диктовка без рук, вставка последней фразы, история, язык, настройки.")),
-            Ui.Card("Что дальше",
-                Ui.Text("Удерживайте голосовую кнопку и говорите. Щёлкните её — и говорите, не удерживая; второй щелчок вставит текст.", JotUI.Body, wrap: true)));
+                Ui.Subtitle(T("Значок в трее открывает меню: диктовка без рук, вставка последней фразы, история, язык, настройки."))),
+            Ui.Card(T("Что дальше"),
+                Ui.Text(T("Удерживайте голосовую кнопку и говорите. Щёлкните её — и говорите, не удерживая; второй щелчок вставит текст."), JotUI.Body, wrap: true)));
     }
 
     private static Border Pill(string text)

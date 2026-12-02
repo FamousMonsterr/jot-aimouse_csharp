@@ -1,4 +1,6 @@
 using AiMouseDictation.App.Pill;
+using AiMouseDictation.Core.Localization;
+using static AiMouseDictation.Core.Localization.Text;
 using System.Threading;
 using System.Windows;
 
@@ -63,42 +65,27 @@ public sealed class WavPcmCapture(byte[] pcm16k) : AiMouseDictation.Core.Audio.I
     }
 }
 
-/// <summary>Shows every pill state in turn for screenshots. Run with: AiMouseDictation.exe --gallery [light|dark].</summary>
+/// <summary>Shows every state of the README strip in turn, slow enough to look at each.
+/// Run with: AiMouseDictation.exe --gallery [light|dark].</summary>
 public sealed class Gallery(AppContext ctx)
 {
     public async Task RunAsync()
     {
         var model = ctx.Pill.Model;
         ctx.Pill.Window?.ShowPill();
-        model.Language = "RU";
-        async Task Show(PillState state, string partial, float level, double elapsed, int ms)
+        model.Language = Text.IsEnglish ? "EN" : "RU";
+        foreach (var shot in Screenshots.States())
         {
-            model.Partial = partial;
-            model.Level = level;
-            model.Elapsed = elapsed;
-            model.State = state;
+            model.Partial = shot.Partial;
+            model.Level = shot.Level;
+            model.Elapsed = shot.Elapsed;
+            model.Hover = shot.Hover;
+            model.Slow = shot.Slow;
+            model.State = shot.State;
             ctx.Pill.Window?.Retarget();
             ctx.Pill.Window?.SetClickThrough(false);
-            await Task.Delay(ms * 16 / 10);      // slow enough to photograph each state
+            await Task.Delay(shot.Ms * 16 / 10);      // slow enough to look at each state
         }
-        await Show(new PillState(PillKind.IdleDot), "", 0, 0, 1500);
-        model.Hover = true;
-        await Show(new PillState(PillKind.IdleDot), "", 0, 0, 1500);
-        model.Hover = false;
-        await Show(new PillState(PillKind.Listening), "", 0.55f, 4, 1500);
-        await Show(new PillState(PillKind.Listening), "", 0.2f, 12, 1500);
-        await Show(new PillState(PillKind.Listening), "давай созвонимся в час… нет, лучше в два часа, и напомни ему про отчёт по проекту", 0.7f, 27, 2000);
-        await Show(new PillState(PillKind.Listening, Locked: true), "", 0.4f, 95, 1500);
-        await Show(new PillState(PillKind.Processing), "давай созвонимся в два часа и напомни ему про отчёт по проекту", 0, 28, 1500);
-        await Show(new PillState(PillKind.Processing), "", 0, 28, 500);
-        model.Slow = true;
-        await Show(new PillState(PillKind.Processing), "", 0, 28, 1500);
-        model.Slow = false;
-        await Show(new PillState(PillKind.Success, Words: 87), "", 0, 0, 2000);
-        await Show(new PillState(PillKind.Notice, Text: "Скопировано — нажмите Ctrl+V"), "", 0, 0, 1500);
-        await Show(new PillState(PillKind.Notice, Text: "Речь не расслышана"), "", 0, 0, 1500);
-        await Show(new PillState(PillKind.Error, Text: PillTexts.Error(AiMouseDictation.Core.Sessions.FailureKind.Network)), "", 0, 0, 2000);
-        await Show(new PillState(PillKind.IdleDot), "", 0, 0, 1000);
         Application.Current.Shutdown();
     }
 }

@@ -9,6 +9,7 @@ using System.Text.RegularExpressions;
 using AiMouseDictation.Core.Formatting;
 using AiMouseDictation.Core.Platform;
 using AiMouseDictation.Core.Storage;
+using static AiMouseDictation.Core.Localization.Text;
 
 namespace AiMouseDictation.Core.Engines.Gemini;
 
@@ -57,7 +58,7 @@ public sealed class GeminiService(SettingsStore settings, AppKeyStore keys) : IT
                 if (text.Trim().Length > 0 || wavBytes.Length / 2 < 0.6 * 16000)
                     return new TranscriptionResult(text.Trim(), $"{TranscribeModel}/{(settings.Read(s => s.SmartTranscription) ? "smart" : "verbatim")}");
                 if (attempts >= 2)
-                    throw new TranscribeException(TranscribeErrorKind.EmptyTranscript, "пустой ответ");
+                    throw new TranscribeException(TranscribeErrorKind.EmptyTranscript, T("пустой ответ"));
                 await Task.Delay(300, ct);
             }
             catch (TranscribeException ex) when (attempts < 3 && ex.Kind is TranscribeErrorKind.Network or TranscribeErrorKind.Timeout)
@@ -117,11 +118,11 @@ public sealed class GeminiService(SettingsStore settings, AppKeyStore keys) : IT
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            throw new TranscribeException(TranscribeErrorKind.Timeout, "время ожидания истекло");
+            throw new TranscribeException(TranscribeErrorKind.Timeout, T("время ожидания истекло"));
         }
         catch (HttpRequestException e) when (e.InnerException is SocketException or WebException)
         {
-            throw new TranscribeException(TranscribeErrorKind.Offline, "нет сети");
+            throw new TranscribeException(TranscribeErrorKind.Offline, T("нет сети"));
         }
         catch (HttpRequestException e)
         {
@@ -132,12 +133,12 @@ public sealed class GeminiService(SettingsStore settings, AppKeyStore keys) : IT
     private static string ParseGenerateContent(JsonElement root)
     {
         if (root.TryGetProperty("promptFeedback", out var feedback) && feedback.TryGetProperty("blockReason", out _))
-            throw new TranscribeException(TranscribeErrorKind.SafetyBlocked, "заблокировано фильтром");
+            throw new TranscribeException(TranscribeErrorKind.SafetyBlocked, T("заблокировано фильтром"));
         if (!root.TryGetProperty("candidates", out var candidates) || candidates.GetArrayLength() == 0)
-            throw new TranscribeException(TranscribeErrorKind.Network, "нет ответа модели");
+            throw new TranscribeException(TranscribeErrorKind.Network, T("нет ответа модели"));
         var first = candidates[0];
         if (first.TryGetProperty("finishReason", out var finish) && finish.GetString() == "SAFETY")
-            throw new TranscribeException(TranscribeErrorKind.SafetyBlocked, "заблокировано фильтром");
+            throw new TranscribeException(TranscribeErrorKind.SafetyBlocked, T("заблокировано фильтром"));
         var sb = new StringBuilder();
         if (first.TryGetProperty("content", out var content) && content.TryGetProperty("parts", out var parts))
             foreach (var part in parts.EnumerateArray())
@@ -156,7 +157,7 @@ public sealed class GeminiService(SettingsStore settings, AppKeyStore keys) : IT
                 var message = root.TryGetProperty("error", out var err) ? err.ToString() : s;
                 var safety = s is "failed" or "error" && (message.Contains("safety", StringComparison.OrdinalIgnoreCase) || message.Contains("blocked", StringComparison.OrdinalIgnoreCase));
                 throw safety
-                    ? new TranscribeException(TranscribeErrorKind.SafetyBlocked, "заблокировано фильтром")
+                    ? new TranscribeException(TranscribeErrorKind.SafetyBlocked, T("заблокировано фильтром"))
                     : new TranscribeException(TranscribeErrorKind.Network, message.Length > 160 ? message[..160] : message);
             }
         }
@@ -188,11 +189,11 @@ public sealed class GeminiService(SettingsStore settings, AppKeyStore keys) : IT
         return status switch
         {
             400 => new TranscribeException(TranscribeErrorKind.BadRequest, Detail(body)),
-            401 => new TranscribeException(TranscribeErrorKind.Auth, "ключ не подходит"),
-            403 or 404 => new TranscribeException(TranscribeErrorKind.ModelUnavailable, "модель недоступна"),
+            401 => new TranscribeException(TranscribeErrorKind.Auth, T("ключ не подходит")),
+            403 or 404 => new TranscribeException(TranscribeErrorKind.ModelUnavailable, T("модель недоступна")),
             429 => body.Contains("PerDay", StringComparison.Ordinal)
-                ? new TranscribeException(TranscribeErrorKind.RateLimitedDaily, "дневная квота", retryAfter)
-                : new TranscribeException(TranscribeErrorKind.RateLimitedTransient, "слишком много запросов", retryAfter),
+                ? new TranscribeException(TranscribeErrorKind.RateLimitedDaily, T("дневная квота"), retryAfter)
+                : new TranscribeException(TranscribeErrorKind.RateLimitedTransient, T("слишком много запросов"), retryAfter),
             _ when status >= 500 => new TranscribeException(TranscribeErrorKind.Network, $"HTTP {status}"),
             _ => new TranscribeException(TranscribeErrorKind.Network, $"HTTP {status}"),
         };
@@ -204,10 +205,10 @@ public sealed class GeminiService(SettingsStore settings, AppKeyStore keys) : IT
         {
             using var doc = JsonDocument.Parse(body);
             if (doc.RootElement.TryGetProperty("error", out var error) && error.TryGetProperty("message", out var message))
-                return message.GetString() ?? "запрос отклонён";
+                return message.GetString() ?? T("запрос отклонён");
         }
         catch { }
-        return "запрос отклонён";
+        return T("запрос отклонён");
     }
 
     // ---------------------------------------------------------------- cleanup pass
@@ -324,7 +325,7 @@ internal sealed class GeminiLiveSession(string url, string key, string model, bo
         };
         await SendJsonAsync(setup, ct);
         try { await _setup.Task.WaitAsync(TimeoutPolicy.Connect, ct); }
-        catch (TimeoutException) { throw new TranscribeException(TranscribeErrorKind.Timeout, "Gemini live не ответил на настройку"); }
+        catch (TimeoutException) { throw new TranscribeException(TranscribeErrorKind.Timeout, T("Gemini live не ответил на настройку")); }
         await SendJsonAsync(new { realtimeInput = new { activityStart = new { } } }, ct);
     }
 
@@ -361,7 +362,7 @@ internal sealed class GeminiLiveSession(string url, string key, string model, bo
                 }
                 if (root.TryGetProperty("error", out var error))
                 {
-                    _error = error.TryGetProperty("message", out var message) ? message.GetString() : "ошибка Gemini live";
+                    _error = error.TryGetProperty("message", out var message) ? message.GetString() : T("ошибка Gemini live");
                     _setup.TrySetException(new TranscribeException(TranscribeErrorKind.Network, _error));
                     return;
                 }
@@ -390,7 +391,7 @@ internal sealed class GeminiLiveSession(string url, string key, string model, bo
     public async ValueTask FeedAsync(ReadOnlyMemory<byte> pcm16Le, CancellationToken ct)
     {
         if (_ws.State != WebSocketState.Open)
-            throw new TranscribeException(TranscribeErrorKind.Network, _error ?? "соединение закрыто");
+            throw new TranscribeException(TranscribeErrorKind.Network, _error ?? T("соединение закрыто"));
         await SendJsonAsync(new { realtimeInput = new { audio = new { data = Convert.ToBase64String(pcm16Le.Span), mimeType = "audio/pcm;rate=16000" } } }, ct);
         Interlocked.Add(ref _accepted, pcm16Le.Length);
     }

@@ -1,4 +1,7 @@
+using AiMouseDictation.Core.Engines.MicLink;
 using AiMouseDictation.Core.Mouse;
+using System.Globalization;
+using System.Reflection;
 using System.Text.Json;
 
 namespace AiMouseDictation.Core.Storage;
@@ -28,8 +31,9 @@ public static class MouseActionExtensions
     public static bool IsDictation(this MouseAction a) =>
         a is MouseAction.DictateHold or MouseAction.ToggleHandsFree or MouseAction.DictateRussian or MouseAction.DictateEnglish;
 
+    /// <summary>The text of the member's Description attribute (the enum converter gives the member name, not this text).</summary>
     public static string Description(this MouseAction a) =>
-        System.ComponentModel.TypeDescriptor.GetConverter(typeof(MouseAction)).ConvertToString(a) ?? a.ToString();
+        typeof(MouseAction).GetField(a.ToString())?.GetCustomAttribute<System.ComponentModel.DescriptionAttribute>()?.Description ?? a.ToString();
 }
 
 /// <summary>Button → action matrix. The M108L has two special buttons; the rest are kept for mice that have them.</summary>
@@ -71,8 +75,11 @@ public sealed class ButtonBindings
 public sealed class AppSettings
 {
     public TranscriptionProvider Provider { get; set; } = TranscriptionProvider.MicLink;
-    /// <summary>MicLink cloud language for model 61 (RU_RU or EN_US). The cloud cannot detect it.</summary>
-    public string MicLinkLanguage { get; set; } = "RU_RU";
+    /// <summary>Interface language: "" as in Windows, "ru" or "en".</summary>
+    public string UiLanguage { get; set; } = "";
+    /// <summary>MicLink cloud language for model 61 (one of MicLinkOptions.Languages). The cloud cannot detect it. A new
+    /// installation starts with the Windows interface language when the cloud has it, English elsewhere.</summary>
+    public string MicLinkLanguage { get; set; } = MicLinkOptions.DefaultForCulture(CultureInfo.CurrentUICulture);
 
     // Deepgram
     public string DeepgramEndpoint { get; set; } = "";

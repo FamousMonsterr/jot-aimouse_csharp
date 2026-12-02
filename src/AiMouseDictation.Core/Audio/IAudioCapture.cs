@@ -1,6 +1,7 @@
 using AiMouseDictation.Core.Sessions;
 using AiMouseDictation.Core.Mouse;
 using AiMouseDictation.Core.Platform;
+using static AiMouseDictation.Core.Localization.Text;
 
 namespace AiMouseDictation.Core.Audio;
 
@@ -54,7 +55,7 @@ public sealed class MouseAudioCapture(MouseHub hub, bool ledSync, bool openMic) 
     public async Task StartAsync(CancellationToken ct)
     {
         if (!hub.IsConnected)
-            throw new CaptureException(FailureKind.NoAudio, "Мышь не подключена");
+            throw new CaptureException(FailureKind.NoAudio, T("Мышь не подключена"));
         hub.ReportReceived += OnReport;
         hub.ConnectionChanged += OnConnectionChanged;
         if (openMic)
@@ -64,7 +65,7 @@ public sealed class MouseAudioCapture(MouseHub hub, bool ledSync, bool openMic) 
             {
                 hub.ReportReceived -= OnReport;
                 hub.ConnectionChanged -= OnConnectionChanged;
-                throw new CaptureException(FailureKind.Audio, "Мышь не приняла команду «открыть микрофон»");
+                throw new CaptureException(FailureKind.Audio, T("Мышь не приняла команду «открыть микрофон»"));
             }
         }
         if (ledSync && hub.IsConnected)
@@ -76,7 +77,7 @@ public sealed class MouseAudioCapture(MouseHub hub, bool ledSync, bool openMic) 
     {
         if (_stopped || hub.IsConnected)
             return;
-        EngineDied?.Invoke("Мышь отключилась");
+        EngineDied?.Invoke(T("Мышь отключилась"));
     }
 
     private void OnReport(ReadOnlyMemory<byte> report)

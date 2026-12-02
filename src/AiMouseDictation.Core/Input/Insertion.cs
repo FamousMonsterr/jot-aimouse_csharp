@@ -1,5 +1,8 @@
 using AiMouseDictation.Core.Storage;
 using AiMouseDictation.Core.Platform;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
 
 namespace AiMouseDictation.Core.Input;
 
@@ -22,6 +25,15 @@ public interface IInsertionCoordinator
 public sealed class InsertionCoordinator(Func<InsertionMode> mode) : IInsertionCoordinator
 {
     private static readonly TimeSpan RestoreDelay = TimeSpan.FromSeconds(1.0);
+
+    /// <summary>The app's look at the window in front before a paste (UI Automation): true when the element with the
+    /// keyboard focus can take text, false when it cannot — a pane, not an input field — and null when it cannot be
+    /// told. Null when no check is installed: the paste is simply sent.</summary>
+    public static Func<bool?>? FocusCheck;
+
+    /// <summary>The app's way to put the focus back into the input field the user last worked in, in the window in front, when
+    /// no text field has the focus. True when it succeeded — the paste goes ahead then. Null when nothing is installed.</summary>
+    public static Func<bool>? FocusRestore;
 
     public InsertOutcome InsertText(string text, nint targetWindow)
     {
@@ -46,18 +58,82 @@ public sealed class InsertionCoordinator(Func<InsertionMode> mode) : IInsertionC
     {
         if (!OperatingSystem.IsWindows())
             return InsertOutcome.FellBackToClipboard;
-        var snapshot = Clipboard.Take();
-        if (!Clipboard.SetText(text, snapshot, out var sequence))
-            return InsertOutcome.FellBackToClipboard;
         var typed = mode() == InsertionMode.Type;
-        var ok = typed ? KeyboardInput.TypeText(text) : KeyboardInput.Paste();
         if (typed)
         {
-            Clipboard.Set(snapshot);          // typing never used the clipboard: put it back at once
-            return ok ? InsertOutcome.Inserted : InsertOutcome.FellBackToClipboard;
+            // Typing never uses the clipboard.
+            if (KeyboardInput.TypeText(text))
+                return InsertOutcome.Inserted;
+            CopyToClipboard(text);
+            return InsertOutcome.FellBackToClipboard;
         }
-        Clipboard.RestoreAfter(snapshot, sequence, RestoreDelay);
-        return ok ? InsertOutcome.Inserted : InsertOutcome.FellBackToClipboard;
+        return Paste(text);
+    }
+
+    /// <summary>Clipboard + Ctrl+V. First the look at the focus: with no input field focused the keystroke would go
+    /// nowhere (found with a desktop chat app that takes the focus out of its input box once a message is sent: pastes
+    /// in a row were reported as inserted and never appeared). The focus is put back into the field the user last worked
+    /// in; when that cannot be done, the text goes to the clipboard with a notice instead. The text is promised rather than
+    /// put on the clipboard, so that the program in front can be seen taking it; when nobody does, the text stays on
+    /// the clipboard for the user to paste by hand.</summary>
+    private InsertOutcome Paste(string text)
+    {
+        var focus = FocusCheck?.Invoke();
+        if (focus == false && FocusRestore?.Invoke() == true)
+            focus = true;
+        if (focus == false)
+        {
+            CopyToClipboard(text);
+            AppLog.Info($"insert: {text.Length} chars not pasted, no text field has the focus: {ForegroundDescription()}");
+            return InsertOutcome.FellBackToClipboard;
+        }
+        var snapshot = Clipboard.Take();              // null: the clipboard is being read by someone, it will not be restored then
+        if (snapshot is null)
+            AppLog.Info("insert: the clipboard could not be read, the previous contents will not be restored");
+        var promise = DeferredText.Put(text);
+        if (promise is null)
+        {
+            // No clipboard owner window: the plain way, without the check.
+            if (!Clipboard.SetText(text, snapshot, out var plainSequence))
+                return InsertOutcome.FellBackToClipboard;
+            var plain = KeyboardInput.Paste();
+            Clipboard.RestoreAfter(snapshot, plainSequence, text, RestoreDelay);
+            return plain ? InsertOutcome.Inserted : InsertOutcome.FellBackToClipboard;
+        }
+        // A clipboard manager (or the Windows clipboard history) reads every new clipboard at once. Then the first
+        // request says nothing about the paste, and the keystroke is trusted as before.
+        var watched = !promise.WaitUntilRead(TimeSpan.FromMilliseconds(150));
+        var sequence = Native.GetClipboardSequenceNumber();
+        Thread.Sleep(120);                 // a program that reacts to every new clipboard (the target app included) is done by now
+        var clock = Stopwatch.StartNew();
+        var free = Clipboard.WaitUntilFree(TimeSpan.FromMilliseconds(500));   // still read by someone: the paste would fail silently
+        var sent = free && KeyboardInput.Paste();
+        var pasted = sent && (!watched || promise.WaitUntilRead(TimeSpan.FromSeconds(1.5)));
+        AppLog.Info($"insert: {text.Length} chars, Ctrl+V to {ForegroundDescription()}: clipboard free after {clock.ElapsedMilliseconds} ms, sent={sent} taken={(watched ? pasted.ToString() : "not watched")}, sequence={sequence}, focus={(focus?.ToString() ?? "unchecked")}");
+        if (!pasted)
+            return InsertOutcome.FellBackToClipboard;      // the text is still on the clipboard: "Copied — press Ctrl+V"
+        Clipboard.RestoreAfter(snapshot, sequence, text, RestoreDelay);
+        return InsertOutcome.Inserted;
+    }
+
+    /// <summary>The window in front and where its keyboard focus is, for the log.</summary>
+    private static string ForegroundDescription()
+    {
+        var foreground = Native.GetForegroundWindow();
+        if (foreground == 0)
+            return "no window in front";
+        var thread = Native.GetWindowThreadProcessId(foreground, out var pid);
+        var title = new StringBuilder(128);
+        _ = Native.GetWindowTextW(foreground, title, title.Capacity);
+        var text = $"0x{foreground:X} pid {pid} \"{title.ToString()[..Math.Min(title.Length, 40)]}\"";
+        var info = new Native.GUITHREADINFO { cbSize = (uint)Marshal.SizeOf<Native.GUITHREADINFO>() };
+        if (thread != 0 && Native.GetGUIThreadInfo(thread, ref info) && info.hwndFocus != 0)
+        {
+            var Class = new StringBuilder(64);
+            _ = Native.GetClassNameW(info.hwndFocus, Class, Class.Capacity);
+            text += $" focus 0x{info.hwndFocus:X} {Class}";
+        }
+        return text;
     }
 
     public bool PressEnter() => KeyboardInput.PressEnter();

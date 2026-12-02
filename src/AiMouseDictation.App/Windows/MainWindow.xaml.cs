@@ -3,23 +3,28 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using AiMouseDictation.App.Design;
 using AiMouseDictation.App.Pages;
+using static AiMouseDictation.Core.Localization.Text;
 
 namespace AiMouseDictation.App.Windows;
 
 /// <summary>The main window: a sidebar with pages, as Jot's SettingsWindow.</summary>
 public partial class MainWindow : Window
 {
-    private static readonly (string Key, string Title)[] Items =
+    /// <summary>The sidebar: built for each window, so that it follows the interface language.</summary>
+    private static (string Key, string Title)[] Items() =>
     [
-        ("history", "История"),
-        ("dictionary", "Словарь"),
-        ("mouse", "Мышь и кнопки"),
-        ("dictation", "Диктовка"),
-        ("general", "Общие"),
-        ("privacy", "Приватность"),
-        ("keys", "Ключи API и дополнительно"),
-        ("about", "О программе"),
+        ("history", T("История")),
+        ("dictionary", T("Словарь")),
+        ("mouse", T("Мышь и кнопки")),
+        ("dictation", T("Диктовка")),
+        ("general", T("Общие")),
+        ("privacy", T("Приватность")),
+        ("keys", T("Ключи API и дополнительно")),
+        ("about", T("О программе")),
     ];
+
+    /// <summary>The page shown now (its key): the window reopens on it after the interface language changes.</summary>
+    public string CurrentPage { get; private set; } = "history";
 
     private readonly AppContext _ctx;
 
@@ -27,7 +32,8 @@ public partial class MainWindow : Window
     {
         _ctx = ctx;
         InitializeComponent();
-        foreach (var (key, title) in Items)
+        Title = T("Диктовка AiMouse");
+        foreach (var (key, title) in Items())
             Nav.Items.Add(new ListBoxItem { Content = title, Tag = key, Padding = new Thickness(10, 8, 10, 8) });
         Nav.SelectionChanged += (_, _) =>
         {
@@ -41,9 +47,11 @@ public partial class MainWindow : Window
 
     public void Show(string page)
     {
-        var index = Array.FindIndex(Items, i => i.Key == page);
+        var items = Items();
+        var index = Array.FindIndex(items, i => i.Key == page);
         if (index < 0)
             index = 0;
+        CurrentPage = items[index].Key;
         if (Nav.SelectedIndex != index)
         {
             Nav.SelectedIndex = index;      // raises SelectionChanged → Show again

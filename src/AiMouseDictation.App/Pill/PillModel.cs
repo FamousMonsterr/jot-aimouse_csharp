@@ -17,7 +17,7 @@ public sealed class PillModel
     public double Elapsed;
     public bool Slow;
     public volatile string Partial = "";
-    /// <summary>Language badge (RU/EN): the cloud cannot detect the language, so the user must see which one is active.</summary>
+    /// <summary>Language badge (RU, EN, DE…): the cloud cannot detect the language, so the user must see which one is active.</summary>
     public string Language = "";
     /// <summary>The pointer is over the resting dot: it blooms into the «Диктовать» button.</summary>
     public volatile bool Hover;

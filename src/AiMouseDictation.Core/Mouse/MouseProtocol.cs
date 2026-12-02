@@ -1,4 +1,5 @@
 using System.Collections.Frozen;
+using static AiMouseDictation.Core.Localization.Text;
 
 namespace AiMouseDictation.Core.Mouse;
 
@@ -64,21 +65,21 @@ public static class MouseProtocol
 
     public static string KeyName(MouseKey key) => key switch
     {
-        MouseKey.Primary => "Голосовая кнопка",
-        MouseKey.Secondary => "Кнопка «Поиск»",
-        MouseKey.Ai => "Кнопка «AI»",
-        MouseKey.Side1 => "Боковая кнопка 1",
-        MouseKey.Side2 => "Боковая кнопка 2",
-        MouseKey.Cancel => "Кнопка отмены",
-        _ => "Неизвестная кнопка",
+        MouseKey.Primary => T("Голосовая кнопка"),
+        MouseKey.Secondary => T("Кнопка «Поиск»"),
+        MouseKey.Ai => T("Кнопка «AI»"),
+        MouseKey.Side1 => T("Боковая кнопка 1"),
+        MouseKey.Side2 => T("Боковая кнопка 2"),
+        MouseKey.Cancel => T("Кнопка отмены"),
+        _ => T("Неизвестная кнопка"),
     };
 
     public static string GestureName(MouseGesture g) => g switch
     {
-        MouseGesture.Click => "щелчок",
-        MouseGesture.DoubleClick => "двойной щелчок",
-        MouseGesture.HoldDown => "удержание (нажата)",
-        MouseGesture.HoldUp => "удержание (отпущена)",
+        MouseGesture.Click => T("щелчок"),
+        MouseGesture.DoubleClick => T("двойной щелчок"),
+        MouseGesture.HoldDown => T("удержание (нажата)"),
+        MouseGesture.HoldUp => T("удержание (отпущена)"),
         _ => g.ToString(),
     };
 

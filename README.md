@@ -1,131 +1,152 @@
 # Jot for Windows — AiMouse AI mice edition
 
-**Windows voice dictation for Chinese AI mice (`AiMouse M108L`, MicLink, VenFish, Telink): hold the mouse button, speak, it types. Russian and English out of the box — no API key needed.**
-
-> **A Windows rewrite of [Jot](https://github.com/google-gemini/jot-gemini-transcribe-macOS)** (by [Ammaar Reshi](https://x.com/ammaar), Apache License 2.0),
-> ported from the macOS fork [FamousMonsterr/jot-aimouse-deepgram](https://github.com/FamousMonsterr/jot-aimouse-deepgram) and rewritten in **C# / .NET 10 (WPF)**.
-> The commit history of this repository starts in the original Jot and continues through that fork.
+**Windows voice dictation for Chinese AI mice (`AiMouse M108L`, MicLink, VenFish, Telink): hold the mouse button, speak, it types. 32 languages out of the box — no API key needed.**
 
 [![Build](https://github.com/FamousMonsterr/jot-aimouse_csharp/actions/workflows/build.yml/badge.svg)](https://github.com/FamousMonsterr/jot-aimouse_csharp/actions/workflows/build.yml)
 [![Release](https://img.shields.io/github/v/release/FamousMonsterr/jot-aimouse_csharp?label=download)](https://github.com/FamousMonsterr/jot-aimouse_csharp/releases/latest)
 
-**Jot для Windows, адаптированный под ИИ-мыши AiMouse.** Переписан с Swift на C# / .NET 10 (WPF):
-зажмите кнопку мыши, говорите — текст печатается там, где курсор. Русский и английский работают сразу, без ключей.
-[Скачать и запустить](#скачать-и-запустить) · [Какие мыши поддерживаются](#какие-мыши-поддерживаются) · [Быстрый старт](#быстрый-старт)
+> A Windows rewrite of [Jot](https://github.com/google-gemini/jot-gemini-transcribe-macOS) (by [Ammaar Reshi](https://x.com/ammaar), Apache License 2.0), ported from the macOS fork [FamousMonsterr/jot-aimouse-deepgram](https://github.com/FamousMonsterr/jot-aimouse-deepgram) and rewritten in **C# / .NET 10 (WPF)**. The commit history of this repository starts in the original Jot and continues through that fork.
+
+**This page is in English. По-русски: [README.ru.md](README.ru.md).** The program itself speaks English and Russian.
+
+[Download](#download) · [Languages](#languages) · [Supported mice](#supported-mice) · [Quick start](#quick-start) · [What was ported from Jot](#what-was-ported-from-jot) · [What is verified](#what-is-verified-and-what-is-not) · [Privacy](#privacy) · [Build from the sources](#build-from-the-sources)
 
 ![The pill in its states](docs/screenshots/pill-states.png)
 
-## Скачать и запустить
+## Download
 
-В релизе два файла:
+Both files are built on GitHub automatically and attached to every release. The links below always point at the latest release; its number is on the badge above and on the [releases page](https://github.com/FamousMonsterr/jot-aimouse_csharp/releases/latest).
 
-* **`AiMouseDictation-Setup-x.y.z.exe` — установщик.** Кладёт программу в «C:\Program Files» (или только для текущего пользователя, без прав администратора — на выбор), создаёт папку «Диктовка AiMouse» в меню «Пуск» с ярлыками, ярлык на рабочем столе и запись в автозапуске (оба — по желанию), пункт «Удалить» в списке программ.
-* **`AiMouseDictation.exe` — портативная версия.** Один файл (около 67 МБ): скачали, запустили, ничего не устанавливается. Windows 10/11 x64, .NET уже внутри.
-
-В обоих случаях воткните USB-приёмник мыши, запустите и пройдите мастер: он найдёт мышь, попросит нажать её кнопки и проверит микрофон.
-
-На другом компьютере — то же самое: скачали файл, воткнули приёмник, пользуетесь мышкой.
-Файлы собираются автоматически на GitHub при каждом изменении кода и прикрепляются к релизу.
-
-**Обновления — внутри программы.** Она сама проверяет релизы при запуске и каждые 6 часов. Когда выходит новая
-версия, в трее появляется уведомление, а в «О программе» — карточка с описанием и кнопкой «Скачать и обновить»:
-файл скачивается с GitHub, проверяется и заменяет запущенную программу (кнопка «Перезапустить и обновить»). Без вашего нажатия ничего не скачивается.
-Для копии, установленной в Program Files, обновление выполняет установщик — Windows один раз спросит разрешение.
-
-## Какие мыши поддерживаются
-
-Мышь должна быть **ИИ-мышкой на чипе Telink с микрофоном и кнопками голоса** (`AiMouse`, `MicLink`, `VenFish`), как в оригинальном Jot AI Mouse.
-
-| Мышь / подключение | Статус в этой версии |
+| File | What it is |
 |---|---|
-| **AiMouse M108L, USB-приёмник** (VID `248A`, PID `70AC`) | ✅ проверено: удержание кнопки, режим «без рук», светодиод, русский и английский |
-| AiMouse M108L, Bluetooth (PID `71AC`) | ⚠️ тот же протокол, что в драйвере для macOS; на Windows ещё не проверялось |
-| Другие AiMouse / MicLink / VenFish / Telink (M108, M208, M500, M600…) | ⚠️ не проверялись. Встроенный русский в облаке MicLink разрешён только моделям 61, 79, 168, 173, 174, 233 из каталога MicLink; M108L — это модель 61 |
+| **[AiMouseDictation-Setup-x64.exe](https://github.com/FamousMonsterr/jot-aimouse_csharp/releases/latest/download/AiMouseDictation-Setup-x64.exe)** — installer | Installs into «C:\Program Files» (or «only for me», without administrator rights — your choice), a Start-menu folder, a desktop shortcut and an autostart entry (both optional), and a proper uninstall entry. |
+| **[AiMouseDictation.exe](https://github.com/FamousMonsterr/jot-aimouse_csharp/releases/latest/download/AiMouseDictation.exe)** — portable | One file, about 67 MB: download, run, nothing is installed. Windows 10/11 x64, .NET is inside. |
 
-Обычная компьютерная мышь без кнопки голоса не подойдёт — но с ней можно диктовать через микрофон компьютера и клавиатурную горячую клавишу (настройки «Общие»).
+Plug in the mouse's USB receiver, start the program and walk through the setup: it finds the mouse, asks you to press its buttons and checks the microphone.
 
-## Быстрый старт
+**Updates come from inside the program.** It checks the releases at start and every 6 hours. When a new version is out, the tray shows a notification and «About» gets a card with the notes and a «Download and update» button: the file is downloaded from GitHub, checked, and replaces the running program («Restart and update»). Nothing is downloaded without your click. For a copy installed in Program Files the update is done by the installer — Windows asks for permission once.
 
-| Действие | Что происходит |
+## Languages
+
+**The interface** is in English and Russian. By default it follows the Windows display language; change it in Settings → «General» → «Interface language» (applies at once) or start with `AiMouseDictation.exe --lang en` / `--lang ru`. Wherever the original Jot has a counterpart, its wording is used — «Dictate», «Still working…», «Paste Last Transcript» and so on.
+
+**Dictation languages** depend on the recognition engine:
+
+| Engine | What you need | Languages |
+|---|---|---|
+| **MicLink cloud (model 61)** — the default | nothing: the key is built in | **32 languages**, listed below. You choose the language yourself: the cloud cannot detect it, and with the wrong one you get nothing or nonsense. Tray icon → «Language», or Settings → «Dictation». |
+| **Deepgram Nova-3** | your own key | The language presets of the original Jot: multi (automatic), Russian, English, Ukrainian, German, French, Spanish, Italian, Portuguese, Polish, Turkish, Japanese, Korean, Chinese, Arabic, Hindi. |
+| **Google Gemini** | your own key | The model detects the language itself. |
+
+The 32 languages of the MicLink cloud: Bulgarian, Catalan, Chinese (Traditional), Croatian, Czech, Danish, Dutch, English, Filipino, Finnish, French, German, Greek, Hebrew, Hungarian, Italian, Japanese, Korean, Lithuanian, Malay, Polish, Portuguese, Romanian, Russian, Serbian, Slovak, Spanish, Swedish, Tamil, Thai, Turkish, Ukrainian.
+
+The list was made by asking the cloud code by code. Every other code — Portuguese of Brazil (`PT_BR`), Chinese Simplified (`ZH_CN`), British English (`EN_GB`), Arabic (`AR_SA`), Hindi (`HI_IN`), Norwegian, Persian, Urdu, Bengali, Swahili, Estonian, Afrikaans… — has the connection closed at once; Indonesian is accepted but returned nothing for three test phrases, so it is not offered. A spoken sentence was tried in 30 of the 32 (all came back as text); Serbian and Thai are taken by the cloud but had no sample to try.
+
+A new installation starts with the language of Windows when the cloud has it (Russian on Russian Windows, German on German Windows…), English otherwise. Keys for Deepgram and Gemini are entered on the «API keys & Advanced» page and are kept in the Windows Credential Manager.
+
+| Dictation | History |
 |---|---|
-| **Зажать** голосовую кнопку, говорить, отпустить | текст вставится туда, где был курсор |
-| **Щёлкнуть** голосовую кнопку | режим «без рук»: говорите, не удерживая; второй щелчок вставит текст |
-| **Двойной щелчок** по голосовой кнопке | Enter (настраивается) |
-| **Удерживать** кнопку «Поиск» | меню последних фраз: до пяти последних диктовок одной строкой каждая (и текст из буфера); номер, клик или выбор мышью вставляет фразу в окно, где вы работали; Esc или клик мимо — закрыть |
+| ![Dictation settings](docs/screenshots/settings-dictation.png) | ![History](docs/screenshots/settings-history.png) |
 
-Внизу экрана появляется плашка: индикатор записи, волна звука, текст по мере речи, таймер; в режиме «без рук» — кнопка «Стоп».
+## Supported mice
 
-В покое виден маленький индикатор: наведите на него — он раскроется в кнопку с микрофоном «Диктовать»; клик начнёт диктовку «без рук».
-По умолчанию он вверху по центру (внизу у чатов поле ввода); в настройках «Общие» можно вернуть его вниз, как в Jot, или скрыть.
+The mouse must be an **AI mouse on a Telink chip with a microphone and voice buttons** (`AiMouse`, `MicLink`, `VenFish`), like the one of the original Jot AI Mouse.
 
-Значок в трее (Windows 11 прячет его в область рядом с часами — перетащите наружу): диктовка без рук, вставить последнюю фразу, история, **язык: русский / English**, микрофон, мышь и кнопки, настройки, запуск с Windows.
+| Mouse / connection | Status in this version |
+|---|---|
+| **AiMouse M108L, USB receiver** (VID `248A`, PID `70AC`) | ✅ verified: holding the button, hands-free mode, the LED, 30 languages with a spoken sentence |
+| AiMouse M108L, Bluetooth (PID `71AC`) | ⚠️ the same protocol as in the macOS driver; not tried on Windows yet |
+| Other AiMouse / MicLink / VenFish / Telink mice (M108, M208, M500, M600…) | ⚠️ not tried. In the MicLink cloud Russian is allowed only for models 61, 79, 168, 173, 174, 233 of the MicLink catalogue; the M108L is model 61 |
 
-| Настройки | Мышь и кнопки |
+An ordinary mouse without a voice button will not do — but with one you can still dictate through the computer's microphone and a keyboard hotkey (Settings → «General»).
+
+## Quick start
+
+| What you do | What happens |
+|---|---|
+| **Hold** the voice button, speak, let go | the text is pasted where the cursor was |
+| **Click** the voice button | hands-free mode: speak without holding; a second click pastes the text |
+| **Double-click** the voice button | Enter (configurable) |
+| **Hold** the «Search» button | the menu of the latest phrases: up to five latest dictations, one line each (and the text on the clipboard); a number, a click or a choice with the mouse inserts the phrase into the window you worked in; Esc or a click outside closes it |
+
+A pill appears at the bottom of the screen: the recording indicator, the sound wave, the text as you speak, a timer; in hands-free mode also a «Stop» button.
+
+At rest a small indicator is shown: hover it and it blooms into a microphone button «Dictate»; a click starts hands-free dictation. By default it sits at the top centre (chat apps keep their input box at the bottom); in Settings → «General» it can be put back at the bottom, as in Jot, or hidden.
+
+The tray icon (Windows 11 hides it next to the clock — drag it out): hands-free dictation, paste the last phrase, History, the latest phrases, **Language**, the microphone, the mouse and its buttons, settings, start with Windows.
+
+| Settings | Mouse and buttons |
 |---|---|
 | ![Settings](docs/screenshots/settings-general.png) | ![Mouse and buttons](docs/screenshots/settings-mouse.png) |
 
-## Что перенесено из Jot
-
-* **Плашка-визуализация** как в Jot: точка покоя → «Диктовать», волна из пяти столбиков, конец фразы одной строкой, замок и «Стоп», «Ещё считаю…», галочка «N слов», подсказки, ошибка с встряской.
-* **Диктовка**: удержание кнопки, «без рук», лимит 10 минут, отмена, потеря приёмника посреди записи (вставится то, что успело распознаться).
-* **Вставка текста**: буфер + Ctrl+V (ваш буфер возвращается через секунду) или посимвольный набор; если вы переключили окно во время диктовки — текст только копируется.
-* **Движки**: облако MicLink (по умолчанию), Deepgram Nova-3 (пакетно и вживую, с откатом на пакетный режим), Google Gemini (распознавание, живой режим).
-* **Очистка текста** (Gemini): убирает слова-паразиты и самопоправки, ставит пунктуацию, подстраивается под приложение; результат проверяется, чтобы модель ничего не выдумала.
-* **Словарь**: термины и «слышит как», подсказки движкам, правила исправления, импорт и экспорт CSV.
-* **Микрофон компьютера**: выбор устройства из трея, запись продолжается при смене устройства.
-* **Клавиатурная горячая клавиша** (необязательно): удержание, двойное нажатие → «без рук», пробел во время удержания, Esc — отмена.
-* **Bluetooth**: та же мышь по Bluetooth-HID с автоподключением.
-* **История**: поиск, вставить снова, воспроизведение звука, сроки хранения, очередь повторов при сбое сети, восстановление после сбоя программы.
-* **Меню последних фраз** по длинному нажатию «Поиска»: короткие строки, номер или клик — и фраза вставлена; то же меню открывается из трея.
-* **Мастер настройки** с проверкой кнопок мыши.
-
 ![Quick menu of the latest phrases](docs/screenshots/quick-menu.png)
 
-## Распознавание
+## What was ported from Jot
 
-| Движок | Что нужно | Что даёт |
-|---|---|---|
-| **Облако MicLink (модель 61)** — по умолчанию | ничего: ключ встроен | русский и английский; язык переключается из меню трея |
-| **Deepgram Nova-3** | свой ключ | живой текст по мере речи, 40+ языков, словарь |
-| **Google Gemini** | свой ключ | умное распознавание, живой режим, очистка текста |
+* **The pill** as in Jot: the resting dot → «Dictate», the wave of five bars, the end of a phrase on one line, the lock and «Stop», «Still working…», the «N words» tick, hints, the error with a shake.
+* **Dictation**: holding the button, hands-free mode, the 10-minute limit, cancelling, losing the receiver in the middle of a recording (what was recognized already is inserted).
+* **Text insertion**: clipboard + Ctrl+V (your clipboard comes back a second later) or typing character by character; if you switched windows during the dictation, the text is only copied.
+* **Engines**: the MicLink cloud (the default), Deepgram Nova-3 (batch and live, with a fallback to batch), Google Gemini (recognition, live mode).
+* **Text cleanup** (Gemini): removes filler words and self-corrections, adds punctuation, adapts to the app; the result is checked so that the model invents nothing.
+* **Dictionary**: terms and «hears as», hints for the engines, correction rules, import and export of CSV.
+* **The computer's microphone**: the device is chosen from the tray, the recording goes on when the device changes.
+* **A keyboard hotkey** (optional): hold, double-press → hands-free, Space while holding, Esc cancels.
+* **Bluetooth**: the same mouse over Bluetooth-HID with automatic reconnection.
+* **History**: search, insert again, play the recording, retention, a retry queue when the network fails, recovery after a crash.
+* **The menu of the latest phrases** on a long press of «Search»: short lines, a number or a click and the phrase is inserted; the same menu opens from the tray.
+* **The setup wizard** with a check of the mouse buttons.
 
-Ключи вводятся на странице «Ключи API и дополнительно» и хранятся в диспетчере учётных данных Windows.
+| Setup: talk to your mouse | Setup: connect your mouse |
+|---|---|
+| ![Setup, step 1](docs/screenshots/setup-intro.png) | ![Setup, step 2](docs/screenshots/setup-mouse.png) |
 
-Облако MicLink имеет два узла — приложение подключается к узлу в Гонконге и переходит на Шэньчжэнь, если тот недоступен.
+### How the text gets into your programs
 
-**Важно:** облако MicLink не определяет язык само — для него язык задаётся явно (трей → «Язык»). Облако используется неофициально, запросом «от модели 61», для которой там разрешён русский: оно может перестать работать в любой момент. Звук уходит на `live.miclink.net` (Китай) по нешифрованному каналу. С ключами Deepgram / Gemini звук уходит только соответствующему сервису.
+By default the text is pasted: it goes onto the clipboard and the program presses Ctrl+V; a second later your clipboard is put back, unless you copied something else in the meantime. Before the paste the program looks (through UI Automation) at what has the keyboard focus in the window in front. A text field — the paste goes ahead. Not a text field — chat apps take the focus out of their input box once a message is sent — the focus is put back into the field you last typed in, in this window, and the paste goes there. When there is no such field, nothing is sent: the text is copied and the pill says «Copied — click into the text field and press Ctrl+V». When it cannot tell, the paste is sent as it always was.
 
-## Что проверено, а что нет
+## What is verified and what is not
 
-Проверено на собранном файле с настоящей мышью M108L (USB-приёмник) и настоящим облаком: удержание кнопки, режим «без рук», длинные фразы с паузами (весь текст от первого до последнего предложения), сохранение в историю, мастер настройки по шагам, все страницы настроек, микрофон компьютера, 90 автоматических сценариев.
+Verified on the built file with a real M108L (USB receiver) and the real cloud: holding the button, hands-free mode, long phrases with pauses (the whole text from the first to the last sentence), saving to History, the setup wizard step by step, every settings page, the computer's microphone, 30 languages with a spoken sentence. Verified with real keystrokes in test windows of the program itself: Ctrl+V with a text field focused pastes (three times out of three) and the user's clipboard comes back; with no text field focused only the copy is made. The look at the focus was tried against real windows: a desktop chat app (Electron) whose input box is not focused gives «not a text field», a text box gives «a text field». The focus put back and followed by a paste was run with the real program on a test window. 98 automatic checks run on every build.
 
-Ещё не проверено живьём: меню последних фраз настоящей кнопкой (выбор пункта и вставка проверены автоматически); Bluetooth-подключение мыши; Deepgram и Gemini (нужны ключи); клавиатурная горячая клавиша реальными нажатиями; вставка через Ctrl+V в сторонних приложениях (проверялась только посимвольная). Заряд батареи в окне «Мышь и кнопки» берётся из служебного кадра мыши, точность не подтверждена.
+Not verified live yet: the menu of the latest phrases with the real button (choosing a line and inserting are checked automatically); the Bluetooth connection of the mouse; Deepgram and Gemini (they need keys); the keyboard hotkey with real presses; Serbian and Thai with speech. The battery level in the «Mouse & buttons» window comes from a service frame of the mouse; its accuracy is not confirmed.
 
-## Сборка из исходников
+## Privacy
 
-Нужен [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) и PowerShell 7:
+* **The MicLink cloud is used unofficially**, with a request «as model 61», the profile for which Russian is allowed there. It can stop working at any moment.
+* **The MicLink cloud is not encrypted**: the sound goes as it is, over an open channel, to the vendor's servers — the Hong Kong node (`att.miclink.net`) first, the Shenzhen one (`live.miclink.net`) when the first is unavailable.
+* **With Deepgram or Gemini** the sound goes only to that service, with your key.
+* The program has no servers of its own. It reads the releases of this repository on GitHub to look for updates; nothing is downloaded without your click.
+* Dictations are kept on your computer, in `%LOCALAPPDATA%\AiMouseDictation`, together with the recordings; the retention is set on the «Privacy» page, and History can be cleared with one button.
+
+## Build from the sources
+
+You need the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) and PowerShell 7:
 
 ```
 pwsh -NoProfile -File tools/build.ps1
 ```
 
-Получится `AiMouseDictation.exe` в корне — один самодостаточный файл. Проверки:
+The result is `AiMouseDictation.exe` in the root of the repository — one self-contained file. The installer around it (`AiMouseDictation-Setup-x64.exe`) is built by `tools/build-installer.ps1` (needs [Inno Setup 6](https://jrsoftware.org/isinfo.php)).
+
+Checks and tools:
 
 ```
 dotnet run --project checks/AiMouseDictation.Checks -- unit
-dotnet run --project checks/AiMouseDictation.Checks -- wav запись.wav --coordinator
-dotnet run --project checks/AiMouseDictation.Checks -- handsfree 4
-dotnet run --project checks/AiMouseDictation.Checks -- mic 2
+dotnet run --project checks/AiMouseDictation.Checks -- strings
+dotnet run --project checks/AiMouseDictation.Checks -- paste-live
+dotnet run --project checks/AiMouseDictation.Checks -- wav recording.wav --coordinator
+dotnet run --project checks/AiMouseDictation.Checks -- miclink-langs recording.wav DE_DE FR_FR
+pwsh -NoProfile -File tools/screenshots.ps1
 ```
 
-| Раскладка | Что там |
+| Path | What is there |
 |---|---|
-| `src/AiMouseDictation.Core` | ядро без интерфейса: HID и протокол мыши, звук, движки распознавания, очистка текста, координатор диктовки, вставка, история, словарь |
-| `src/AiMouseDictation.App` | приложение WPF: плашка, треи, окна, мастер, звуки |
-| `checks/AiMouseDictation.Checks` | консольные проверки |
-| `tools/build.ps1` | сборка одного exe |
-| `sounds/` | звуки интерфейса (Kenney, CC0) |
+| `src/AiMouseDictation.Core` | the core without an interface: HID and the mouse protocol, audio, the recognition engines, text cleanup, the dictation coordinator, insertion, history, the dictionary |
+| `src/AiMouseDictation.App` | the WPF application: the pill, the tray, the windows, the wizard, sounds |
+| `checks/AiMouseDictation.Checks` | the console checks |
+| `tools/` | `build.ps1` (the single exe), `build-installer.ps1`, `screenshots.ps1` (the pictures of this page, drawn by the app itself), `release-notes.ps1` |
+| `sounds/` | the interface sounds (Kenney, CC0) |
 
-## Лицензия и благодарности
+## License and thanks
 
-[Apache License 2.0](LICENSE). Этот проект — производная работа оригинального **Jot** (Copyright 2026 Google LLC, [google-gemini/jot-gemini-transcribe-macOS](https://github.com/google-gemini/jot-gemini-transcribe-macOS)) и форка [jot-aimouse-deepgram](https://github.com/FamousMonsterr/jot-aimouse-deepgram): дизайн, логика состояний, протокол мыши, промпты и интерфейс перенесены оттуда. Сторонние компоненты перечислены в [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+[Apache License 2.0](LICENSE). This project is a derivative work of the original **Jot** (Copyright 2026 Google LLC, [google-gemini/jot-gemini-transcribe-macOS](https://github.com/google-gemini/jot-gemini-transcribe-macOS)) and of the fork [jot-aimouse-deepgram](https://github.com/FamousMonsterr/jot-aimouse-deepgram): the design, the state logic, the mouse protocol, the prompts and the interface were ported from there. Third-party components are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
