@@ -39,6 +39,13 @@ public sealed class MouseActionRouter(Func<MouseKey, MouseGesture, MouseAction> 
             switch (ev.Gesture)
             {
                 case MouseGesture.Click:
+                    if (resolve(ev.Key, MouseGesture.DoubleClick) == MouseAction.Disabled)
+                    {
+                        // Nothing is assigned to a double click of this button: a click need not wait for a second one
+                        // (two quick clicks used to vanish as a "double click" that had no action).
+                        QueuePerform(ev.Key, resolve(ev.Key, MouseGesture.Click), MouseGesture.Click);
+                        break;
+                    }
                     if (_pendingClicks.TryGetValue(ev.Key, out var pending) && now - pending.First <= TimeSpan.FromMilliseconds(DoubleClickMs))
                     {
                         pending.Timer.Dispose();
@@ -91,6 +98,7 @@ public sealed class MouseActionRouter(Func<MouseKey, MouseGesture, MouseAction> 
     {
         if (action == MouseAction.Disabled)
             return;
+        AppLog.Info($"action {key} · {gesture} -> {action}");
         _ = Task.Run(() =>
         {
             try

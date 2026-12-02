@@ -1,5 +1,13 @@
 # Changelog
 
+## win-v0.1.11 — 2026-12-02
+
+* **Fixed: after a dictation the pill asked to press Ctrl+V while the chat was open in front.** The program only put the focus back into the field you had clicked or typed in; for a user who dictates without ever touching the keyboard (no click into the field, no typing) there was no such field, so the text was only copied. Now, when nothing is remembered for the window in front, the program finds the input field itself — the lowest visible text field on the screen, where chat apps keep theirs (through UI Automation, or among the child windows of an ordinary program) — puts the focus there and pastes. Dictate, and the text is in the chat's input box: no click, no Ctrl+V.
+* **Fixed: the «Enter» action of a button did nothing** in such a window (the keystroke went to the page, not to the input box). Enter goes the same way now: the field first, then Enter.
+* **Fixed: two quick clicks of a button could vanish** when nothing is assigned to its double click: the first click waited for a possible second one, and the pair was taken as a double click without an action. A click of such a button works at once, and two quick clicks are two clicks.
+* The log names the performed action of every click and hold, and the field the focus went into and how it was found.
+* Checks: `focus-restore <AiMouseDictation.exe>` now covers the real app in three rounds — the field loses the focus → the app puts it back and pastes; a window whose field was never focused → the field is found and the paste goes into it; a page in an Edge window (the same Chromium as in Electron chats) → the field is found without any click, the paste lands in it, Enter arrives; the user's clipboard is back after every round.
+
 ## win-v0.1.10 — 2026-12-02
 
 * **New: the interface in English.** English and Russian; by default it follows the Windows language. Settings → «General» → «Interface language» (applies at once), or `AiMouseDictation.exe --lang en` / `--lang ru`. Wherever the original Jot has a counterpart, its wording is used («Dictate», «Still working…», «Paste Last Transcript»…). The README is in English now, with README.ru.md in Russian, and every screenshot is redrawn with the English interface.

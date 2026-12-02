@@ -619,6 +619,9 @@ public static class Program
             public int left, top, right, bottom;
         }
         [DllImport("user32.dll")] internal static extern bool GetGUIThreadInfo(uint threadId, ref GUITHREADINFO info);
+        internal delegate bool EnumProc(nint hwnd, nint lparam);
+        [DllImport("user32.dll")] internal static extern bool EnumWindows(EnumProc callback, nint lparam);
+        [DllImport("user32.dll")] internal static extern bool IsWindowVisible(nint hwnd);
         [DllImport("user32.dll")] internal static extern uint GetWindowThreadProcessId(nint hwnd, out uint processId);
         [DllImport("user32.dll")] internal static extern nint GetOpenClipboardWindow();
         internal delegate nint EditProcedure(nint hwnd, uint msg, nint wparam, nint lparam);
@@ -1270,6 +1273,139 @@ public static class Program
         }
     }
 
+    /// <summary>The visible top-level window whose title starts with the given text (0 when there is none).</summary>
+    private static nint FindWindowByTitle(string prefix)
+    {
+        var found = nint.Zero;
+        Native.EnumWindows((hwnd, _) =>
+        {
+            if (!Native.IsWindowVisible(hwnd) || found != 0)
+                return true;
+            var title = new StringBuilder(256);
+            _ = Native.GetWindowTextW(hwnd, title, 256);
+            if (title.ToString().StartsWith(prefix, StringComparison.Ordinal))
+                found = hwnd;
+            return true;
+        }, 0);
+        return found;
+    }
+
+    /// <summary>The Chromium phase of the focus check: the same, in a page of its own in an Edge app window (Electron apps such
+    /// as the chat one are Chromium too, and their fields take the focus another way than Win32 edit boxes). The page's text
+    /// area never had the focus, so the field has to be found by the search; Enter must arrive at the page. The page shows its
+    /// text area and the Enter it received in its title. The window is closed afterwards. Skipped when Edge is not installed.</summary>
+    private static async Task ChromiumPhaseAsync(string exe)
+    {
+        const uint WM_CLOSE = 0x0010;
+        var edge = new[] { @"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", @"C:\Program Files\Microsoft\Edge\Application\msedge.exe" }.FirstOrDefault(File.Exists);
+        if (edge is null)
+        {
+            Console.WriteLine("     chromium phase skipped: no Edge");
+            return;
+        }
+        const string title = "AiMouse focus check";
+        const string pasted = "Focus restore check 42";
+        var failedBefore = _failed;
+        var clipboard = Clipboard.Take();                                   // the user's clipboard, put back at the end whatever happens
+        var page = Path.Combine(Path.GetTempPath(), "AiMouseDictation-focus-check.html");
+        File.WriteAllText(page, "<!doctype html><html><head><meta charset='utf-8'><title>" + title + "</title></head><body style='font:16px sans-serif;padding:16px'>" +
+            "<p>Test page of AiMouse Dictation: nothing here is sent anywhere.</p>" +
+            "<textarea id='t' placeholder='Message' style='width:520px;height:90px'></textarea>" +
+            "<script>const t = document.getElementById('t'); let enter = '';" +
+            "const show = () => { document.title = '" + title + " | ' + JSON.stringify({ t: t.value, e: enter }); };" +
+            "t.addEventListener('input', show);" +
+            "t.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); enter = e.code + '/' + e.keyCode; show(); } });" +
+            "show();</script></body></html>");
+        nint window = 0;
+        string[] lines;
+        try
+        {
+            using var launcher = Process.Start(new ProcessStartInfo(edge, "--app=\"" + new Uri(page).AbsoluteUri + "\"") { UseShellExecute = false });
+            launcher?.WaitForExit(10000);
+            var until = DateTime.UtcNow.AddSeconds(25);
+            while (window == 0 && DateTime.UtcNow < until)
+            {
+                window = FindWindowByTitle(title);
+                if (window == 0)
+                    await Task.Delay(200);
+            }
+            Check(window != 0, "chromium: the test page opened in an Edge window of its own");
+            if (window == 0)
+                return;
+            await Task.Delay(1500);                                         // the page is drawn
+            lines = await ProbeAsync(exe, window, focusTheField: false, extra: "--probe-enter");
+            await Task.Delay(1700);                                         // the app puts the clipboard back a second after the paste
+        }
+        finally
+        {
+            if (window != 0)
+                Native.PostMessageW(window, WM_CLOSE, 0, 0);
+            Clipboard.Set(clipboard);
+            try { File.Delete(page); } catch { }
+        }
+        var shown = window != 0 ? WindowTitle(window) : "";
+        Check(lines.FirstOrDefault() == "True", $"chromium: without any click into the field the app found it and focused it (got {lines.FirstOrDefault() ?? "no answer"} {lines.ElementAtOrDefault(1)})");
+        Check(lines.ElementAtOrDefault(2) == "Inserted" && shown.Contains("\"t\":\"" + pasted + "\""), $"chromium: the paste went into the text area (got {lines.ElementAtOrDefault(2)}, page shows {shown.Substring(Math.Min(title.Length, shown.Length))})");
+        Check(lines.ElementAtOrDefault(3) == "True" && shown.Contains("\"e\":\"Enter/13\""), $"chromium: Enter arrived at the page (got {lines.ElementAtOrDefault(3)}, page shows {shown.Substring(Math.Min(title.Length, shown.Length))})");
+        Check(TextOf(Clipboard.Take()) == TextOf(clipboard), "chromium: the user's clipboard is back");
+    }
+
+    private static string WindowTitle(nint window)
+    {
+        var title = new StringBuilder(512);
+        _ = Native.GetWindowTextW(window, title, 512);
+        return title.ToString();
+    }
+
+    /// <summary>Starts the app in its screenshot mode with the focus probe and the given test window in front. Returns the lines the
+    /// probe wrote: the focus restored, what has the focus, the outcome of the paste, Enter sent.</summary>
+    private static async Task<string[]> ProbeAsync(string exe, nint window, bool focusTheField, string extra = "")
+    {
+        const uint WM_FOCUS_EDIT = 0x8001;
+        var probe = Path.Combine(Path.GetTempPath(), "AiMouseDictation-focus-probe-" + Guid.NewGuid().ToString("N")[..8] + ".txt");
+        using var app = Process.Start(new ProcessStartInfo(exe, $"--shots --lang en --focus-restore-probe \"{probe}\" --probe-delay 6000 --probe-paste {extra}") { UseShellExecute = false })!;
+        await Task.Delay(2500);                                          // the single-file app is up by now and listens to the focus
+        if (!Native.SetForegroundWindow(window))
+        {
+            // The foreground-lock rule: tapping Alt lets this process set the foreground window (the test window's own thread
+            // gets the Alt too, but it has no menu, so nothing is swallowed — checked below by the focus itself).
+            Native.INPUT alt = new() { type = 1 };
+            alt.u.ki.Vk = 0x12;
+            Native.INPUT altUp = alt;
+            altUp.u.ki.Flags = 2;
+            Native.SendInput(2, [alt, altUp], Marshal.SizeOf<Native.INPUT>());
+            _ = Native.SetForegroundWindow(window);
+        }
+        var front = DateTime.UtcNow.AddSeconds(5);
+        while (Native.GetForegroundWindow() != window && DateTime.UtcNow < front)
+            await Task.Delay(50);
+        if (Native.GetForegroundWindow() != window)
+            Console.WriteLine("     the test window did not come to the front");
+        await Task.Delay(300);
+        if (focusTheField)
+        {
+            Native.SendMessageW(window, WM_FOCUS_EDIT, 1, 0);           // the user types in the field: the app remembers it
+            await Task.Delay(1200);
+        }
+        Native.SendMessageW(window, WM_FOCUS_EDIT, 0, 0);               // the field loses the focus (a chat after a message is sent)
+        var until = DateTime.UtcNow.AddSeconds(20);
+        while (!File.Exists(probe) && DateTime.UtcNow < until)
+            await Task.Delay(100);
+        await Task.Delay(400);
+        var lines = File.Exists(probe) ? File.ReadAllLines(probe) : [];
+        if (File.Exists(probe))
+            File.Delete(probe);
+        if (lines.FirstOrDefault() == "False")
+        {
+            // Why the app found no field: its own lines about the focus.
+            var appLog = Path.Combine(Path.GetTempPath(), "AiMouseDictation-shots", "app.log");
+            foreach (var line in File.Exists(appLog) ? File.ReadAllLines(appLog) : [])
+                if (line.Contains("focus") && !line.Contains("--focus"))
+                    Console.WriteLine("     app: " + line[11..]);
+        }
+        return lines;
+    }
+
     private static nint FocusedHandle(nint window)
     {
         var info = new Native.GUITHREADINFO { cbSize = (uint)Marshal.SizeOf<Native.GUITHREADINFO>() };
@@ -1279,8 +1415,8 @@ public static class Program
     /// <summary>The app's own focus restore and paste, with the real app and real windows of this process. The app (its screenshot
     /// mode: a throwaway data folder) remembers which input field got the focus in the window in front; the field then loses the
     /// focus, as in a chat after a message is sent; the app is asked (`--focus-restore-probe --probe-paste`) to put it back and
-    /// paste. Expected: the focus is back in that field and the text is in it — and for a window whose field never had the
-    /// focus, nothing happens: the text is only copied. The user's clipboard is put back in any case.</summary>
+    /// paste. Expected: the focus is back in that field and the text is in it. In a second window the field never had the
+    /// focus: the field has to be found by the search. The user's clipboard is put back in any case.</summary>
     private static async Task<int> FocusRestoreAsync(string exe)
     {
         const uint WM_FOCUS_EDIT = 0x8001, WM_CLOSE = 0x0010;
@@ -1313,7 +1449,7 @@ public static class Program
                 };
                 Native.RegisterClassW(ref cls);
                 var window = Native.CreateWindowExW(0, "AiMouseFocusCheck" + title, title, 0x10CF0000, 200, 200, 520, 160, 0, 0, instance, 0);
-                edit = Native.CreateWindowExW(0x200, "EDIT", "", 0x40210044 | 0x80, 10, 10, 480, 100, window, 0, instance, 0);
+                edit = Native.CreateWindowExW(0x200, "EDIT", "", 0x50010044 | 0x80, 10, 10, 480, 100, window, 0, instance, 0);   // WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_MULTILINE
                 Native.ShowWindow(window, 5);
                 ready.SetResult((window, edit));
                 Native.MSG msg;
@@ -1327,44 +1463,6 @@ public static class Program
             thread.Start();
             return ready.Task;
         }
-        static async Task<string[]> ProbeAsync(string exe, nint window, bool focusTheField)
-        {
-            var probe = Path.Combine(Path.GetTempPath(), "AiMouseDictation-focus-probe-" + Guid.NewGuid().ToString("N")[..8] + ".txt");
-            using var app = Process.Start(new ProcessStartInfo(exe, $"--shots --lang en --focus-restore-probe \"{probe}\" --probe-delay 6000 --probe-paste") { UseShellExecute = false })!;
-            await Task.Delay(2500);                                          // the single-file app is up by now and listens to the focus
-            if (!Native.SetForegroundWindow(window))
-            {
-                // The foreground-lock rule: tapping Alt lets this process set the foreground window (the test window's own thread
-                // gets the Alt too, but it has no menu, so nothing is swallowed — checked below by the focus itself).
-                Native.INPUT alt = new() { type = 1 };
-                alt.u.ki.Vk = 0x12;
-                Native.INPUT altUp = alt;
-                altUp.u.ki.Flags = 2;
-                Native.SendInput(2, [alt, altUp], Marshal.SizeOf<Native.INPUT>());
-                _ = Native.SetForegroundWindow(window);
-            }
-            var front = DateTime.UtcNow.AddSeconds(5);
-            while (Native.GetForegroundWindow() != window && DateTime.UtcNow < front)
-                await Task.Delay(50);
-            if (Native.GetForegroundWindow() != window)
-                Console.WriteLine("     the test window did not come to the front");
-            await Task.Delay(300);
-            if (focusTheField)
-            {
-                Native.SendMessageW(window, WM_FOCUS_EDIT, 1, 0);           // the user types in the field: the app remembers it
-                await Task.Delay(1200);
-            }
-            Native.SendMessageW(window, WM_FOCUS_EDIT, 0, 0);               // the field loses the focus (a chat after a message is sent)
-            var until = DateTime.UtcNow.AddSeconds(20);
-            while (!File.Exists(probe) && DateTime.UtcNow < until)
-                await Task.Delay(100);
-            await Task.Delay(400);
-            var lines = File.Exists(probe) ? File.ReadAllLines(probe) : [];
-            if (File.Exists(probe))
-                File.Delete(probe);
-            return lines;
-        }
-
         var failedBefore = _failed;
         var clipboard = Clipboard.Take();                                   // the user's clipboard, put back at the end whatever happens
         var clipboardText = TextOf(clipboard);
@@ -1391,15 +1489,16 @@ public static class Program
         try
         {
             lines = await ProbeAsync(exe, untouched.Window, focusTheField: false);
-            await Task.Delay(300);
+            await Task.Delay(1700);                                         // the app puts the clipboard back a second after the paste
             text = EditText(untouched.Edit);
-            Clipboard.Set(clipboard);
         }
         finally
         {
             Native.PostMessageW(untouched.Window, WM_CLOSE, 0, 0);
         }
-        Check(lines.FirstOrDefault() == "False" && lines.ElementAtOrDefault(2) == "FellBackToClipboard" && text == "", $"focus restore: a window whose field was never typed in gets nothing pasted, the text is only copied (got {lines.ElementAtOrDefault(2)}, '{text}')");
+        Check(lines.FirstOrDefault() == "True" && lines.ElementAtOrDefault(2) == "Inserted" && text == pasted, $"focus restore: a window whose field was never focused: the field is found and the paste goes into it (got {lines.FirstOrDefault() ?? "no answer"} {lines.ElementAtOrDefault(2)}, '{text}')");
+        Check(TextOf(Clipboard.Take()) == clipboardText, "focus restore: the user's clipboard is back (second round)");
+        await ChromiumPhaseAsync(exe);
         return _failed == failedBefore ? 0 : 1;
     }
 
@@ -1556,7 +1655,7 @@ public static class Program
                 Native.SetWindowTextW(editBox, "");                      // the text of the WM_PASTE round above
                 Console.WriteLine($"     keyboard focus with the test window in front: {FocusOf(testWindow)} (the edit box is 0x{editBox:X}), clipboard sequence {Clipboard.Sequence}");
                 InsertOutcome Front() => Native.GetForegroundWindow() == testWindow ? InsertOutcome.Inserted : InsertOutcome.FrontmostChanged;
-                // 1. The look says no text field has the focus (as in the desktop chat app): no keystroke, the text is kept on the clipboard.
+                // 1. The look says no text field has the focus and nothing puts it there (no restore hook here; in the app one finds the field — see `focus-restore`): no keystroke, the text is kept on the clipboard.
                 focusInAField = false;
                 var outcome = Front() == InsertOutcome.Inserted ? insertion.InsertIntoForeground(text) : InsertOutcome.FrontmostChanged;
                 await Task.Delay(100);

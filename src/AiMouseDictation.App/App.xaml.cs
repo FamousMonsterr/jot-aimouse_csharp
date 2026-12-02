@@ -128,7 +128,7 @@ public partial class App : Application
         InsertionCoordinator.FocusCheck = FocusedInput.CanTakeText;
         // The field the user last worked in, per window: the focus goes back there before a paste when nothing text-capable has it.
         FocusedInput.StartTracking();
-        InsertionCoordinator.FocusRestore = FocusedInput.TryFocusLastTextField;
+        InsertionCoordinator.FocusRestore = FocusedInput.TryFocusInputField;
         var insertion = new InsertionCoordinator(() => settings.Read(s => s.Insertion));
         var hub = new MouseHub();
         var engines = new EngineFactory(settings, paths);
@@ -330,9 +330,10 @@ public partial class App : Application
                 Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(async () =>
                 {
                     await Task.Delay(int.TryParse(ArgValue(args, "--probe-delay"), out var probeDelay) ? probeDelay : 3000);
-                    var restored = FocusedInput.TryFocusLastTextField();
+                    var restored = FocusedInput.TryFocusInputField();
                     var outcome = args.Contains("--probe-paste") ? _ctx.Insertion.InsertIntoForeground("Focus restore check 42") : (InsertOutcome?)null;
-                    File.WriteAllLines(probeOut, [restored.ToString(), FocusedInput.Describe(), outcome?.ToString() ?? ""]);
+                    var entered = args.Contains("--probe-enter") ? _ctx.Insertion.PressEnter() : (bool?)null;
+                    File.WriteAllLines(probeOut, [restored.ToString(), FocusedInput.Describe(), outcome?.ToString() ?? "", entered?.ToString() ?? ""]);
                     Shutdown();
                 }));
                 return;

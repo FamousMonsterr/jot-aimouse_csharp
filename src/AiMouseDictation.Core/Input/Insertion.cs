@@ -136,7 +136,16 @@ public sealed class InsertionCoordinator(Func<InsertionMode> mode) : IInsertionC
         return text;
     }
 
-    public bool PressEnter() => KeyboardInput.PressEnter();
+    /// <summary>Enter for the window in front — with the same look first: with the focus outside any text field the keystroke
+    /// would be lost (it goes nowhere, or the wrong control takes it), so the focus goes into the field found for the window.</summary>
+    public bool PressEnter()
+    {
+        if (FocusCheck?.Invoke() == false)
+            _ = FocusRestore?.Invoke();
+        var sent = KeyboardInput.PressEnter();
+        AppLog.Info($"enter: sent={sent}, focus {(FocusCheck?.Invoke()?.ToString() ?? "unchecked")}, {ForegroundDescription()}");
+        return sent;
+    }
 
     public bool PressCopy() => KeyboardInput.Copy();
 
