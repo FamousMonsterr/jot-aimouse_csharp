@@ -66,7 +66,9 @@ public partial class App : Application
         }
 
         // `--shots` (the README screenshots): a throwaway data folder, so the sample history never reaches the user's own.
-        var shots = args.Contains("--shots");
+        // `--check-driver` (the package of the virtual microphone prepared the way the program does it) needs no data
+        // folder either: it gets the same throwaway one, so nothing is written into the journal of the user's copy.
+        var shots = args.Contains("--shots") || args.Contains("--check-driver");
         var paths = new AppPaths(shots ? Path.Combine(Path.GetTempPath(), "AiMouseDictation-shots") : null);
         if (shots && Directory.Exists(paths.Root))
             Directory.Delete(paths.Root, true);
@@ -75,6 +77,24 @@ public partial class App : Application
         // The interface language: `--lang en|ru` wins; otherwise the setting, once it is loaded; otherwise the Windows language.
         var forcedLanguage = ArgValue(args, "--lang");
         Text.Initialize(forcedLanguage);
+        if (ArgValue(args, "--check-driver") is { } driverOut)
+        {
+            // The vendor's package of the virtual microphone, prepared exactly as before an installation — unpacked,
+            // its hash and the author's signature checked — into the throwaway folder, and the report into a file.
+            // Nothing is installed, no window appears, the mouse is not touched.
+            string report;
+            try
+            {
+                report = VirtualMicDriver.Check(paths.Root);
+            }
+            catch (Exception error)
+            {
+                report = "FAILED " + error.GetType().Name + ": " + error.Message;
+            }
+            File.WriteAllText(driverOut, report);
+            Shutdown();
+            return;
+        }
         if (ArgValue(args, "--focus-check") is { } focusOut)
         {
             // The paste check against the window in front, three times with timings, into a file (tests).
@@ -340,7 +360,13 @@ public partial class App : Application
         // The microphone of the mouse for other programs: it opens by itself when the setting, the mouse and a cable allow it.
         // (A test or screenshot copy shares the mouse with the real program and leaves its microphone alone.)
         if (!demoRun)
+        {
+            // A restart of Windows may have finished the installation of VB-CABLE: the devices that came give the
+            // default speakers (and microphone) their place back.
+            try { VirtualMicDriver.RestoreDefaultsAfterRestart(settings); }
+            catch (Exception error) { AppLog.Warn($"virtual microphone: the defaults after a restart — {error.Message}"); }
             mouseMic.Start();
+        }
         RefreshStatus();
         _ = StartupRecoveryAsync(retry);
         var retention = new DispatcherTimer { Interval = TimeSpan.FromHours(6) };
@@ -409,6 +435,7 @@ public partial class App : Application
                 ctx.OpenPage(page);
             if (drawnPage is { } hidden)
             {
+                AiMouseDictation.App.Pages.Pages.InstallSample = ArgValue(args, "--install-sample");     // the page «Microphone for programs» as after a failed or unfinished installation
                 var hiddenWindow = new MainWindow(ctx);
                 hiddenWindow.Show(hidden);
                 var hiddenFile = Path.Combine(ArgValue(args, "--render")!, hidden + ".png");
@@ -416,7 +443,7 @@ public partial class App : Application
                 {
                     try
                     {
-                        Screenshots.RenderWindow(hiddenWindow, hiddenFile);
+                        Screenshots.RenderWindow(hiddenWindow, hiddenFile, fullPage: args.Contains("--render-full"));
                         AppLog.Info($"screenshot: drew {hiddenFile} without showing the window");
                     }
                     catch (Exception e)

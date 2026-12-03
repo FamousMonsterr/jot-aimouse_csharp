@@ -64,7 +64,7 @@ public static class Screenshots
     /// <summary>A window of the app as WPF itself draws its client area (with its padding, without the system frame). Independent
     /// of the screen: the window may stay covered by other windows the whole time, or never be shown at all. Call once the
     /// window is laid out.</summary>
-    public static void RenderWindow(Window window, string path)
+    public static void RenderWindow(Window window, string path, bool fullPage = false)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         if (window.ActualWidth == 0 && window.Content is FrameworkElement page)
@@ -72,6 +72,12 @@ public static class Screenshots
             // A window that was never shown gets no layout from the screen: its page is laid out at the size the window
             // declares, over the background the window would paint.
             var size = new Size(window.Width, window.Height);
+            if (fullPage)
+            {
+                // Every card, nothing below the fold: the page as tall as it wants to be (as wide as the window).
+                page.Measure(new Size(window.Width, double.PositiveInfinity));
+                size = new Size(window.Width, Math.Max(window.Height, Math.Ceiling(page.DesiredSize.Height)));
+            }
             page.Measure(size);
             page.Arrange(new Rect(0, 0, size.Width, size.Height));
             page.UpdateLayout();

@@ -4,6 +4,7 @@ using System.Windows.Media;
 using System.Windows.Threading;
 using AiMouseDictation.App.Design;
 using AiMouseDictation.App.Platform;
+using AiMouseDictation.Core;
 using AiMouseDictation.Core.Audio;
 using System.IO;
 using System.Text;
@@ -392,6 +393,12 @@ public static class Pages
 
     // ---------------------------------------------------------------- microphone for programs
 
+    private enum InstallWord { Info, Error, Success }
+
+    /// <summary>What a screenshot session shows of the installation on the page «Microphone for programs»: "failed"
+    /// or "waiting" — the words the user sees in those cases; otherwise everything as if it were installed.</summary>
+    public static string? InstallSample { get; set; }
+
     /// <summary>The mouse as a microphone for other programs: the switches, the state with a level meter, and the
     /// virtual microphone the sound goes into (installed from here when there is none).</summary>
     private static UIElement MicForApps(AppContext ctx)
@@ -400,19 +407,46 @@ public static class Pages
         var status = Ui.Text(bridge.StateText, JotUI.Body, wrap: true);
         var meter = new ProgressBar { Minimum = 0, Maximum = 1, Height = 6, Margin = new Thickness(0, JotUI.Xs, 0, JotUI.Xs) };
         var cable = Ui.Text("", JotUI.Label, wrap: true);
-        var installStatus = Ui.Text("", JotUI.Label, wrap: true);
-        Button install = null!;
+        // The words of the installation stay until the next one (an error in red, success in green): the hints below never replace them.
+        var installStatus = Ui.Text("", JotUI.Body, FontWeights.SemiBold, wrap: true);
+        installStatus.Margin = new Thickness(0, JotUI.M, 0, JotUI.Xxs);
+        Button install = null!, openFolder = null!;
         var busy = false;
+        string? message = null, messageFolder = null;
+        var messageWaits = false;
+
+        void Say(string text, InstallWord kind = InstallWord.Info, string? folder = null, bool waits = false)
+        {
+            message = text;
+            messageFolder = folder;
+            messageWaits = waits;
+            installStatus.Text = text;
+            installStatus.Foreground = kind switch { InstallWord.Error => Theme.Error, InstallWord.Success => Theme.Success, _ => Theme.OnSurface };
+        }
 
         async Task InstallAsync()
         {
+            if (busy)
+                return;
             busy = true;
-            install.IsEnabled = false;
-            installStatus.Text = T("Windows спросит разрешение — нажмите «Да». Установка занимает около минуты.");
-            var result = await VirtualMicDriver.InstallAsync(ctx.Paths.Root, ctx.Settings.Read(s => s.MouseMicForAppsDefault));
-            busy = false;
-            installStatus.Text = result.Detail;
-            bridge.Refresh();
+            Refresh();
+            try
+            {
+                var result = await VirtualMicDriver.InstallAsync(ctx.Settings, ctx.Paths.Root, text => Application.Current.Dispatcher.BeginInvoke(() => { if (busy) Say(text); }));
+                busy = false;
+                var success = result.Outcome == DriverInstallOutcome.Installed;
+                Say(result.Detail,
+                    success ? InstallWord.Success : result.Outcome is DriverInstallOutcome.Failed or DriverInstallOutcome.NoPackage ? InstallWord.Error : InstallWord.Info,
+                    success ? null : result.Folder,
+                    waits: result.Outcome == DriverInstallOutcome.InstalledWaiting);
+                bridge.Refresh();
+            }
+            catch (Exception e)
+            {
+                AppLog.Error("virtual microphone: the installation — an unexpected error", e);
+                busy = false;
+                Say(T("Не удалось установить микрофон: {0}", e.Message), InstallWord.Error);
+            }
             Refresh();
         }
 
@@ -420,35 +454,89 @@ public static class Pages
         {
             var cableNow = bridge.Cable;
             var installed = VirtualMicDriver.IsInstalled();
+            var waiting = false;
+            var sampleFolder = Path.Combine(ctx.Paths.Root, "driver", "VBCABLE_Driver_Pack46");
             if (ctx.Tray.TestMode)
             {
-                // A screenshot session: nothing runs, the page shows what it looks like when everything is in place.
-                cableNow = new VirtualCable(VirtualCable.VbCable, new("render", "CABLE Input (VB-Audio Virtual Cable)"), new("capture", "CABLE Output (VB-Audio Virtual Cable)"));
-                installed = true;
-                status.Text = T("Мышь работает как микрофон для программ — {0}", cableNow.MicrophoneName);
+                // A screenshot session: nothing runs, the page shows what it looks like when everything is in place —
+                // or the given state of the installation (no cable yet, so the mode has nothing to work with).
+                cableNow = InstallSample is null
+                    ? new VirtualCable(VirtualCable.VbCable, new("render", "CABLE Input (VB-Audio Virtual Cable)"), new("capture", "CABLE Output (VB-Audio Virtual Cable)"))
+                    : null;
+                installed = InstallSample is null;
+                waiting = InstallSample == "waiting";
+                status.Text = cableNow is { } sampleCable
+                    ? T("Мышь работает как микрофон для программ — {0}", sampleCable.MicrophoneName)
+                    : T("Микрофон для программ: виртуальный микрофон не установлен");
+                if (message is null)
+                {
+                    if (InstallSample == "failed")
+                        Say(T("Установщик закончился с кодом {0}, микрофон не установлен. Можно поставить вручную: откройте папку установщика и запустите VBCABLE_Setup_x64.exe от имени администратора.", 1603), InstallWord.Error, sampleFolder);
+                    else if (waiting)
+                        Say(T("Драйвер VB-CABLE установлен. Микрофон «CABLE Output» появится через минуту-две; если его нет — перезагрузите Windows."), folder: sampleFolder, waits: true);
+                }
             }
             else
+            {
                 status.Text = bridge.StateText;
+                waiting = VirtualMicDriver.IsWaiting();
+                // The devices of the cable came after the installation had said they were not there yet.
+                if (installed && messageWaits)
+                    Say(T("VB-CABLE установлен — микрофон «{0}».", VirtualMicDriver.Find()?.MicrophoneName ?? "CABLE Output (VB-Audio Virtual Cable)"), InstallWord.Success);
+            }
             cable.Text = cableNow is { } c
                 ? T("Звук мыши идёт в «{0}»; программы слышат его как микрофон «{1}».", c.Render.Name, c.Capture.Name)
                 : T("Виртуальный микрофон не найден.");
             install.IsEnabled = !busy;
-            install.Visibility = installed ? Visibility.Collapsed : Visibility.Visible;
-            if (!busy)
+            install.Content = busy ? T("Установка…") : T("Установить VB-CABLE…");
+            install.Visibility = installed || waiting ? Visibility.Collapsed : Visibility.Visible;
+            openFolder.Visibility = messageFolder is null ? Visibility.Collapsed : Visibility.Visible;
+            if (!busy && message is null)
+            {
+                installStatus.Foreground = Theme.OnSurface;
                 installStatus.Text = installed
                     ? T("VB-CABLE установлен.")
-                    : cableNow is null
-                        ? T("Без виртуального микрофона другие программы мышь не услышат.")
-                        : T("Сейчас используется кабель Steam. VB-CABLE — надёжнее: он не зависит от Steam.");
+                    : waiting
+                        ? T("Драйвер VB-CABLE установлен; микрофон появится через минуту-две или после перезагрузки Windows.")
+                        : cableNow is null
+                            ? T("Без виртуального микрофона другие программы мышь не услышат.")
+                            : T("Сейчас используется кабель Steam. VB-CABLE — надёжнее: он не зависит от Steam.");
+            }
         }
         install = Ui.Button(T("Установить VB-CABLE…"), () => _ = InstallAsync(), primary: true);
+        openFolder = Ui.Button(T("Открыть папку установщика"), () =>
+        {
+            if (messageFolder is { } folder && Directory.Exists(folder))
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(folder) { UseShellExecute = true });
+        });
 
         var level = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(80) };
-        level.Tick += (_, _) => meter.Value = bridge.Level;
+        var ticks = 0;
+        var seenInstalled = false;
+        var seenWaiting = false;
+        level.Tick += (_, _) =>
+        {
+            meter.Value = bridge.Level;
+            // Every two seconds: the microphone of the cable can appear a minute or a restart after the installation.
+            if (ctx.Tray.TestMode || ++ticks % 25 != 0)
+                return;
+            var nowInstalled = VirtualMicDriver.IsInstalled();
+            var nowWaiting = VirtualMicDriver.IsWaiting();
+            if (nowInstalled == seenInstalled && nowWaiting == seenWaiting)
+                return;
+            seenInstalled = nowInstalled;
+            seenWaiting = nowWaiting;
+            Refresh();
+        };
         void OnMicChanged() => Application.Current.Dispatcher.BeginInvoke(Refresh);
         void Loaded(object? sender, RoutedEventArgs e)
         {
             Refresh();
+            if (!ctx.Tray.TestMode)
+            {
+                seenInstalled = VirtualMicDriver.IsInstalled();
+                seenWaiting = VirtualMicDriver.IsWaiting();
+            }
             level.Start();
             bridge.Changed += OnMicChanged;
         }
@@ -469,7 +557,7 @@ public static class Pages
             status, meter);
         var device = Ui.Card(T("Виртуальный микрофон"),
             Ui.Subtitle(T("Чтобы программа услышала мышь, в Windows нужен виртуальный аудиокабель: всё, что в него проигрывается, выходит из него как из микрофона. Программа ставит VB-CABLE — бесплатный драйвер VB-Audio; он уже внутри программы, скачивать ничего не нужно. Установка один раз спросит разрешение Windows.")),
-            cable, install, installStatus,
+            cable, install, openFolder, installStatus,
             Ui.Subtitle(T("VB-CABLE — VB-Audio Software, www.vb-cable.com. Это donationware: поддержать автора можно на его странице.")),
             Ui.Button(T("Страница VB-CABLE"), () => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(VirtualMicDriver.Site) { UseShellExecute = true })));
         var body = Ui.Stack(mode, device);

@@ -152,6 +152,11 @@ public sealed class AppSettings
     public bool MouseMicForAppsPauseIdle { get; set; } = true;
     /// <summary>The microphone that was the default before the mode made the virtual one the default.</summary>
     public string? MouseMicPreviousCapture { get; set; }
+    /// <summary>The speakers and the microphone that were the default when the installation of VB-CABLE began: a new
+    /// device likes to take their place, so they are put back when the devices of the cable come — even after a
+    /// restart of Windows that finished the installation. Null when nothing is pending.</summary>
+    public string? CableInstallSpeakers { get; set; }
+    public string? CableInstallMicrophone { get; set; }
 
     // The cell of the quick menu the user fills in themselves
     public QuickCommand CustomCommand { get; set; } = new();

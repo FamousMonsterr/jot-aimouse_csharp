@@ -1,5 +1,8 @@
+using System.IO.Compression;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Diagnostics;
 using System.Globalization;
 using System.ComponentModel;
@@ -38,6 +41,8 @@ public static class Program
         var mode = args.Length > 0 ? args[0] : "unit";
         switch (mode)
         {
+            case "driver":
+                return DriverPackageCheck();
             case "vmic":
                 return await VirtualMicAsync(args.Length > 1 ? int.Parse(args[1]) : 3);
             case "wav":
@@ -79,6 +84,7 @@ public static class Program
                 Check(SingleInstanceCheck(), "single instance: a second copy is refused while the first holds the mutex");
                 Check(StringsCheck(), "strings: every Russian text of the sources has its English, with the same holes, and nothing Russian is left outside Text");
                 Check(VirtualMicUnit(), "virtual microphone: cables by name, key combinations, the audio ring, the settings");
+                Check(PackageUnit(), "virtual microphone: the VB-CABLE package is the original one the program knows");
                 Console.WriteLine($"unit checks: {_passed} passed, {_failed} failed");
                 return _failed == 0 ? 0 : 1;
         }
@@ -148,6 +154,110 @@ public static class Program
         C(reloaded.Value.CustomCommand is { Kind: QuickCommandKind.Keys, Label: "Тест", Value: "ctrl+alt+t" } && !store.Value.MouseMicForApps && store.Value.MouseMicForAppsDefault && store.Value.MouseMicForAppsPauseIdle && store.Value.MouseMicPreviousCapture is null, "settings: the custom command round trip, the microphone for apps off by default (experimental)");
         File.Delete(file);
         return ok;
+    }
+
+    /// <summary>A file of the repository this build was made from (the folder with AiMouseDictation.slnx), or null.</summary>
+    private static string? RepoFile(string relative)
+    {
+        var root = AppContext.BaseDirectory;
+        while (root is not null && !File.Exists(Path.Combine(root, "AiMouseDictation.slnx")))
+            root = Path.GetDirectoryName(root);
+        var path = root is null ? null : Path.Combine(root, relative);
+        return path is not null && File.Exists(path) ? path : null;
+    }
+
+    /// <summary>The package of the virtual microphone as it lies in the repository must be the one the program knows:
+    /// the SHA-256 written in the program is the hash of the zip (a mistyped constant made the installation button
+    /// do nothing in 0.1.13), the INF names the service the program looks for, the setup is inside.</summary>
+    private static bool PackageUnit()
+    {
+        var ok = true;
+        void C(bool condition, string name)
+        {
+            if (!condition) ok = false;
+            Check(condition, name);
+        }
+        var path = RepoFile(Path.Combine("third_party", "VBCABLE", VirtualMicPackage.Package));
+        if (path is null)
+        {
+            C(false, "package: third_party/VBCABLE with the VB-CABLE zip is found next to the sources");
+            return ok;
+        }
+        var written = VirtualMicPackage.PackageSha256;
+        var hash = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)));
+        C(written.Length == 64 && hash.Equals(written, StringComparison.OrdinalIgnoreCase), "package: the SHA-256 written in the program is the hash of the VB-CABLE zip of the repository");
+        using (var zip = ZipFile.OpenRead(path))
+        {
+            var setup = zip.GetEntry(VirtualMicPackage.Setup);
+            C(setup is { Length: > 100_000 }, "package: the setup of the vendor is inside the zip");
+            var inf = zip.GetEntry(VirtualMicPackage.Inf);
+            C(inf is not null, "package: the INF of the x64 driver is inside the zip");
+            if (inf is not null)
+            {
+                using var text = inf.Open();
+                C(VirtualMicPackage.ServiceOfInf(text) == VirtualMicPackage.Service, "package: the driver service the program looks for is the one the INF names");
+            }
+        }
+        return ok;
+    }
+
+    /// <summary>The package of the virtual microphone prepared for real, the way the program does it before an
+    /// installation: unpacked into a throwaway folder, the hash and the author's signature checked; a damaged copy
+    /// is refused. Nothing is installed. Usage: Checks driver</summary>
+    private static int DriverPackageCheck()
+    {
+        var path = RepoFile(Path.Combine("third_party", "VBCABLE", VirtualMicPackage.Package));
+        if (path is null)
+        {
+            Console.WriteLine("third_party/VBCABLE is not found next to the sources");
+            return 2;
+        }
+        var root = Path.Combine(Path.GetTempPath(), "aimouse-checks-driver-" + Guid.NewGuid().ToString("N")[..8]);
+        var ok = true;
+        try
+        {
+            Directory.CreateDirectory(root);
+            using (var source = File.OpenRead(path))
+                VirtualMicPackage.Prepare(root, source);
+            var setup = Path.Combine(VirtualMicPackage.Folder(root), VirtualMicPackage.Setup);
+            ok &= File.Exists(setup);
+            Console.WriteLine($"package: {path}");
+            Console.WriteLine($"sha256: {Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)))}");
+            Console.WriteLine($"setup: {setup} ({new FileInfo(setup).Length} bytes); files in the folder: {Directory.GetFiles(VirtualMicPackage.Folder(root)).Length}");
+            var signed = VirtualMicPackage.SignedByAuthor(setup, out var subject);
+            Console.WriteLine($"signature: {(signed ? "the author's" : "NOT the author's")} — {subject}");
+            ok &= signed;
+            using (var certificate = new X509Certificate2(X509Certificate.CreateFromSignedFile(setup)))
+            {
+                using var chain = new X509Chain();
+                var trusted = chain.Build(certificate);
+                Console.WriteLine($"certificate: issued by {certificate.Issuer}; valid {certificate.NotBefore:yyyy-MM-dd} — {certificate.NotAfter:yyyy-MM-dd}; thumbprint {certificate.Thumbprint}");
+                // Information only: this chain is built today without the signature's timestamp; Windows itself counts
+                // the timestamp (`Get-AuthenticodeSignature` says whether the signature is valid).
+                Console.WriteLine($"the signer's certificate alone chains to a trusted root today: {trusted}{(trusted ? "" : " (" + string.Join(", ", chain.ChainStatus.Select(c => c.StatusInformation.Trim())) + ")")}");
+            }
+            // The prepared folder is used as it is: only the signature is looked at again.
+            VirtualMicPackage.Prepare(root);
+            Console.WriteLine("second preparation: the folder is ready, the signature is checked again — ok");
+
+            // A damaged package (one byte of the zip changed) must be refused and leave nothing behind.
+            var bytes = File.ReadAllBytes(path);
+            bytes[bytes.Length / 2] ^= 0x5A;
+            using var damaged = new MemoryStream(bytes);
+            var fresh = root + "-fresh";                        // a folder where nothing was prepared yet
+            var refused = false;
+            try { VirtualMicPackage.Prepare(fresh, damaged); }
+            catch (InvalidDataException e) { refused = true; Console.WriteLine("damaged package: refused — " + e.Message); }
+            var leftBehind = File.Exists(Path.Combine(fresh, "driver", VirtualMicPackage.Package)) || Directory.Exists(VirtualMicPackage.Folder(fresh));
+            Console.WriteLine($"damaged package leaves no zip behind: {!leftBehind}");
+            ok &= refused && !leftBehind;
+        }
+        finally
+        {
+            try { Directory.Delete(root, true); } catch { }
+        }
+        Console.WriteLine(ok ? "driver package: ok" : "driver package: FAILED");
+        return ok ? 0 : 1;
     }
 
     /// <summary>The real path of the «mouse as a microphone» mode without a mouse: a tone (on, off, on) goes through

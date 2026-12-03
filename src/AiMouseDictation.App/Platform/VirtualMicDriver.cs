@@ -1,19 +1,22 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
-using System.IO.Compression;
-using System.Security.Cryptography;
-using System.Security.Cryptography.X509Certificates;
 using AiMouseDictation.Core;
 using AiMouseDictation.Core.Audio;
+using AiMouseDictation.Core.Storage;
 using NAudio.CoreAudioApi;
 using static AiMouseDictation.Core.Localization.Text;
 
 namespace AiMouseDictation.App.Platform;
 
-public enum DriverInstallOutcome { Installed, RestartNeeded, Declined, Failed, NoPackage }
+/// <summary><see cref="Installed"/>: the microphone is here. <see cref="InstalledWaiting"/>: the driver is in place, its
+/// devices have not appeared yet (a minute or a reboot). <see cref="NoPackage"/>: the package inside the program could
+/// not be prepared. <see cref="Declined"/>: Windows was not allowed to install.</summary>
+public enum DriverInstallOutcome { Installed, InstalledWaiting, Declined, Failed, NoPackage }
 
-public sealed record DriverInstallResult(DriverInstallOutcome Outcome, string Detail, VirtualCable? Cable);
+/// <summary>The outcome, the words for the page, the cable when it is here, and the folder with the vendor's setup when
+/// a manual installation is left to try.</summary>
+public sealed record DriverInstallResult(DriverInstallOutcome Outcome, string Detail, VirtualCable? Cable, string? Folder = null);
 
 /// <summary>
 /// The virtual microphone VB-CABLE (VB-Audio Software). Its original package ships inside the program and is
@@ -23,76 +26,89 @@ public sealed record DriverInstallResult(DriverInstallOutcome Outcome, string De
 /// </summary>
 public static class VirtualMicDriver
 {
-    public const string Package = "VBCABLE_Driver_Pack46.zip";
-    /// <summary>The package as VB-Audio published it (https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip): it is embedded unmodified.</summary>
-    public const string PackageSha256 = "BC44E8974191A5A2427D6C979E2DABB09925F3F435DFA2F0BA3E45B6EB90";
-    public const string Site = "https://www.vb-cable.com";
-    public const string Setup = "VBCABLE_Setup_x64.exe";
+    public const string Package = VirtualMicPackage.Package;
+    public const string Site = VirtualMicPackage.Site;
+    public const string Setup = VirtualMicPackage.Setup;
 
-    /// <summary>Is VB-CABLE on this computer already?</summary>
-    public static bool IsInstalled() => AudioEndpoints.Pair(AudioEndpoints.List(DataFlow.Render), AudioEndpoints.List(DataFlow.Capture)).Any(c => c.IsVbCable);
+    /// <summary>Is the microphone of VB-CABLE on this computer already?</summary>
+    public static bool IsInstalled() => VirtualMicPackage.IsInstalled();
 
-    /// <summary>The vendor's setup, unpacked from the embedded package next to the program's data (the folder the sounds
-    /// live in). The package must be the original one and the setup must carry the author's signature.</summary>
-    public static string Prepare(string root)
+    /// <summary>Is the driver installed (its service is registered) while its microphone is not here yet?</summary>
+    public static bool IsWaiting() => !IsInstalled() && VirtualMicPackage.DriverInstalled();
+
+    /// <summary>The cable of VB-CABLE when its devices are here.</summary>
+    public static VirtualCable? Find() => FindVbCable();
+
+    /// <summary>The folder with the vendor's setup (see <see cref="VirtualMicPackage.Prepare"/>).</summary>
+    public static string Folder(string root) => VirtualMicPackage.Folder(root);
+
+    /// <summary>Prepares the package and reports what is in order: nothing is installed (the check of the program
+    /// itself, `--check-driver`).</summary>
+    public static string Check(string root)
     {
-        var folder = Path.Combine(root, "driver", Path.GetFileNameWithoutExtension(Package));
-        var setup = Path.Combine(folder, Setup);
-        if (!File.Exists(setup))
-        {
-            var assembly = System.Reflection.Assembly.GetEntryAssembly() ?? typeof(VirtualMicDriver).Assembly;
-            using var source = assembly.GetManifestResourceStream("driver." + Package) ?? throw new FileNotFoundException(T("пакет виртуального микрофона не найден в программе"));
-            Directory.CreateDirectory(Path.Combine(root, "driver"));
-            var zip = Path.Combine(root, "driver", Package);
-            using (var file = File.Create(zip))
-                source.CopyTo(file);
-            var hash = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(zip)));
-            if (!hash.Equals(PackageSha256, StringComparison.OrdinalIgnoreCase))
-            {
-                File.Delete(zip);
-                throw new InvalidDataException(T("пакет виртуального микрофона отличается от оригинала"));
-            }
-            Directory.CreateDirectory(folder);
-            ZipFile.ExtractToDirectory(zip, folder, overwriteFiles: true);
-            AppLog.Info("virtual microphone: the VB-CABLE package is unpacked");
-        }
-        if (!SignedByAuthor(setup))
-            throw new InvalidDataException(T("подпись установщика виртуального микрофона не совпала"));
-        return setup;
+        var setup = VirtualMicPackage.Prepare(root);
+        VirtualMicPackage.SignedByAuthor(setup, out var subject);
+        return "ok" + Environment.NewLine
+            + "setup: " + setup + Environment.NewLine
+            + "size: " + new FileInfo(setup).Length + Environment.NewLine
+            + "signature: " + subject + Environment.NewLine
+            + "sha256 of the setup: " + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(setup))) + Environment.NewLine
+            + "files in the folder: " + Directory.GetFiles(Path.GetDirectoryName(setup)!).Length + Environment.NewLine
+            + "driver installed on this computer: " + VirtualMicPackage.DriverInstalled() + Environment.NewLine
+            + "microphone here: " + IsInstalled();
     }
 
-    /// <summary>The setup program carries the signature of the author (Vincent Burel, VB-Audio Software).</summary>
-    public static bool SignedByAuthor(string path)
+    /// <summary>After a restart of Windows that finished the installation: the devices that came are given the place
+    /// they took back (see <see cref="AppSettings.CableInstallSpeakers"/>). Returns true when something was put back.</summary>
+    public static bool RestoreDefaultsAfterRestart(SettingsStore settings)
+    {
+        if (settings.Read(s => s.CableInstallSpeakers is null && s.CableInstallMicrophone is null))
+            return false;
+        var cable = FindVbCable();
+        if (cable is null)
+            return false;
+        return RestoreDefaults(settings, cable);
+    }
+
+    private static VirtualCable? FindVbCable() => AudioEndpoints.Pair(AudioEndpoints.List(DataFlow.Render), AudioEndpoints.List(DataFlow.Capture)).FirstOrDefault(c => c.IsVbCable);
+
+    private static void LogDevices(string what)
     {
         try
         {
-            using var certificate = X509Certificate.CreateFromSignedFile(path);
-            return certificate.Subject.Contains("BUREL VINCENT", StringComparison.OrdinalIgnoreCase);
+            var render = AudioEndpoints.List(DataFlow.Render).Select(d => d.Name);
+            var capture = AudioEndpoints.List(DataFlow.Capture).Select(d => d.Name);
+            AppLog.Info($"virtual microphone: {what}: driver service {VirtualMicPackage.DriverInstalled()}; play: {string.Join(" | ", render)}; record: {string.Join(" | ", capture)}");
         }
         catch (Exception e)
         {
-            AppLog.Warn("virtual microphone: signature of the setup — " + e.Message);
-            return false;
+            AppLog.Warn("virtual microphone: the devices could not be listed — " + e.Message);
         }
     }
 
-    /// <summary>Installs VB-CABLE. The speakers that were the default stay the default (a new device likes to take
-    /// their place); the microphone stays as it is or is given back when <paramref name="cableBecomesDefault"/> is
-    /// false and the driver changed it.</summary>
-    public static async Task<DriverInstallResult> InstallAsync(string root, bool cableBecomesDefault)
+    /// <summary>Installs VB-CABLE. The speakers and the microphone that were the default get their place back when
+    /// the devices of the cable come — unless the mode «mouse — microphone for programs» is on and wants the cable as
+    /// the default microphone. <paramref name="progress"/> receives the words for the page while it goes.</summary>
+    public static async Task<DriverInstallResult> InstallAsync(SettingsStore settings, string root, Action<string>? progress = null)
     {
         string setup;
         try
         {
-            setup = Prepare(root);
+            progress?.Invoke(T("Готовится пакет виртуального микрофона…"));
+            setup = VirtualMicPackage.Prepare(root);
         }
         catch (Exception e)
         {
             AppLog.Error("virtual microphone: the package could not be prepared", e);
-            return new DriverInstallResult(DriverInstallOutcome.NoPackage, e.Message, null);
+            return new(DriverInstallOutcome.NoPackage, T("Пакет виртуального микрофона не удалось приготовить: {0}", e.Message), null,
+                Directory.Exists(VirtualMicPackage.Folder(root)) ? VirtualMicPackage.Folder(root) : null);
         }
-        var speakers = AudioEndpoints.DefaultId(DataFlow.Render);
-        var microphone = AudioEndpoints.DefaultId(DataFlow.Capture);
+        var folder = Path.GetDirectoryName(setup)!;
+        settings.Update(s =>
+        {
+            s.CableInstallSpeakers = AudioEndpoints.DefaultId(DataFlow.Render);
+            s.CableInstallMicrophone = AudioEndpoints.DefaultId(DataFlow.Capture);
+        }, save: true, nameof(AppSettings.CableInstallSpeakers));
         Process process;
         try
         {
@@ -100,64 +116,120 @@ public static class VirtualMicDriver
             {
                 UseShellExecute = true,
                 Verb = "runas",
-                WorkingDirectory = Path.GetDirectoryName(setup)!,
+                WorkingDirectory = folder,
                 CreateNoWindow = true,
             };
             process = Process.Start(start) ?? throw new InvalidOperationException(T("установщик не запустился"));
         }
         catch (Win32Exception e) when (e.NativeErrorCode == 1223)
         {
+            settings.Update(s => Forget(s));
             AppLog.Info("virtual microphone: the user did not allow the installation");
-            return new DriverInstallResult(DriverInstallOutcome.Declined, T("Разрешение Windows не дано — микрофон не установлен."), null);
+            return new(DriverInstallOutcome.Declined, T("Разрешение Windows не дано — микрофон не установлен."), null, folder);
         }
         catch (Exception e)
         {
+            settings.Update(s => Forget(s));
             AppLog.Error("virtual microphone: the setup did not start", e);
-            return new DriverInstallResult(DriverInstallOutcome.Failed, e.Message, null);
+            return new(DriverInstallOutcome.Failed, T("Установщик не запустился: {0}", e.Message), null, folder);
         }
         AppLog.Info("virtual microphone: VB-CABLE setup started (silent install)");
+        progress?.Invoke(T("Установка идёт — около минуты. Если откроется окно установщика, нажмите в нём «Install Driver!» и закройте его."));
         var finished = await Task.Run(() => process.WaitForExit(240000));
-        var code = finished ? process.ExitCode : -1;
-        process.Dispose();
-        AppLog.Info($"virtual microphone: VB-CABLE setup ended with code {code}");
-        if (!finished)
-            return new DriverInstallResult(DriverInstallOutcome.Failed, T("Установщик не закончил за четыре минуты."), null);
-
-        // The endpoints appear a moment after the driver is in place.
-        VirtualCable? cable = null;
-        for (var i = 0; i < 30 && cable is null; i++)
-        {
-            await Task.Delay(500);
-            cable = AudioEndpoints.FindCable();
-            if (cable is { IsVbCable: false })
-                cable = null;
-        }
+        int code;
         try
         {
-            // A freshly installed device likes to become the default: the speakers get their place back, and the
-            // microphone too when the mode does not make the cable the default anyway.
-            if (speakers is { } before && AudioEndpoints.DefaultId(DataFlow.Render) is { } now && now != before && AudioEndpoints.Exists(DataFlow.Render, before))
+            code = finished ? process.ExitCode : -1;
+        }
+        catch (Exception e)
+        {
+            AppLog.Warn("virtual microphone: the exit code of the setup is unknown — " + e.Message);
+            code = -2;
+        }
+        process.Dispose();
+        AppLog.Info($"virtual microphone: VB-CABLE setup ended with code {code} ({(finished ? "by itself" : "still running after four minutes")})");
+        LogDevices("after the setup");
+
+        if (!finished)
+            return new(DriverInstallOutcome.Failed, T("Установщик не закончил за четыре минуты."), null, folder);
+
+        // The devices of the cable appear a moment — sometimes a minute — after the driver is in place.
+        progress?.Invoke(T("Драйвер устанавливается — Windows подключает микрофон…"));
+        var cable = await AwaitCableAsync(settings, attempts: 40);
+        if (cable is not null)
+            return new(DriverInstallOutcome.Installed, T("VB-CABLE установлен — микрофон «{0}».", cable.MicrophoneName), cable, folder);
+
+        if (VirtualMicPackage.DriverInstalled() || code == 0)
+        {
+            // The driver is installed, its devices are not here yet. They may still come: watched for three more minutes.
+            _ = AwaitCableAsync(settings, attempts: 360);
+            return new(DriverInstallOutcome.InstalledWaiting,
+                T("Драйвер VB-CABLE установлен. Микрофон «CABLE Output» появится через минуту-две; если его нет — перезагрузите Windows."), null, folder);
+        }
+        settings.Update(s => Forget(s));
+        return new(DriverInstallOutcome.Failed,
+            T("Установщик закончился с кодом {0}, микрофон не установлен. Можно поставить вручную: откройте папку установщика и запустите VBCABLE_Setup_x64.exe от имени администратора.", code),
+            null, folder);
+    }
+
+    private static void Forget(AppSettings s)
+    {
+        s.CableInstallSpeakers = null;
+        s.CableInstallMicrophone = null;
+    }
+
+    /// <summary>Waits for the devices of the cable (every half a second, <paramref name="attempts"/> times) and puts
+    /// the previous defaults back when they come.</summary>
+    private static async Task<VirtualCable?> AwaitCableAsync(SettingsStore settings, int attempts)
+    {
+        VirtualCable? cable = null;
+        for (var i = 0; i < attempts && cable is null; i++)
+        {
+            await Task.Delay(500);
+            cable = FindVbCable();
+        }
+        if (cable is null)
+            return null;
+        AppLog.Info($"virtual microphone: the devices of VB-CABLE are here ({cable.Render.Name} → {cable.MicrophoneName})");
+        RestoreDefaults(settings, cable);
+        return cable;
+    }
+
+    /// <summary>A freshly installed device likes to become the default: the speakers get their place back, and the
+    /// microphone too — unless the mode is on and wants the cable as the default microphone (then the microphone that
+    /// was there before is what the mode gives back when it is switched off).</summary>
+    private static bool RestoreDefaults(SettingsStore settings, VirtualCable cable)
+    {
+        var changed = false;
+        try
+        {
+            var s = settings.Value;
+            if (s.CableInstallSpeakers is { } before && AudioEndpoints.DefaultId(DataFlow.Render) is { } now && now != before && AudioEndpoints.Exists(DataFlow.Render, before))
             {
                 AudioEndpoints.SetDefault(before);
+                changed = true;
                 AppLog.Info("virtual microphone: the default speakers are back");
             }
-            if (!cableBecomesDefault && microphone is { } mic && AudioEndpoints.DefaultId(DataFlow.Capture) is { } nowMic && nowMic != mic && nowMic == cable?.Capture.Id)
+            var microphone = s.CableInstallMicrophone;
+            var cableKeepsTheMicrophone = s.MouseMicForApps && s.MouseMicForAppsDefault;
+            var cableIsDefault = AudioEndpoints.DefaultId(DataFlow.Capture) == cable.Capture.Id;
+            if (!cableKeepsTheMicrophone && microphone is { } mic && mic != cable.Capture.Id && cableIsDefault && AudioEndpoints.Exists(DataFlow.Capture, mic))
             {
                 AudioEndpoints.SetDefault(mic);
+                changed = true;
                 AppLog.Info("virtual microphone: the default microphone is back");
             }
+            settings.Update(value =>
+            {
+                if (cableKeepsTheMicrophone && cableIsDefault && value.MouseMicPreviousCapture is null && microphone is { } was && was != cable.Capture.Id && AudioEndpoints.Exists(DataFlow.Capture, was))
+                    value.MouseMicPreviousCapture = was;        // the new device took the place by itself: the mode gives it back later
+                Forget(value);
+            });
         }
         catch (Exception e)
         {
             AppLog.Warn("virtual microphone: defaults after the installation — " + e.Message);
         }
-        if (cable is not null)
-        {
-            AppLog.Info($"virtual microphone: VB-CABLE installed ({cable.MicrophoneName})");
-            return new DriverInstallResult(DriverInstallOutcome.Installed, T("VB-CABLE установлен — микрофон «{0}».", cable.MicrophoneName), cable);
-        }
-        return code == 0
-            ? new DriverInstallResult(DriverInstallOutcome.RestartNeeded, T("Драйвер установлен, но микрофон появится после перезагрузки Windows."), null)
-            : new DriverInstallResult(DriverInstallOutcome.Failed, T("Установщик закончил с кодом {0}.", code), null);
+        return changed;
     }
 }
