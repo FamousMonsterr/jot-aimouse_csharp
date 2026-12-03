@@ -36,6 +36,12 @@ public static class MouseActionExtensions
         typeof(MouseAction).GetField(a.ToString())?.GetCustomAttribute<System.ComponentModel.DescriptionAttribute>()?.Description ?? a.ToString();
 }
 
+public static class QuickCommandKindExtensions
+{
+    public static string Description(this QuickCommandKind kind) =>
+        typeof(QuickCommandKind).GetField(kind.ToString())?.GetCustomAttribute<System.ComponentModel.DescriptionAttribute>()?.Description ?? kind.ToString();
+}
+
 /// <summary>Button → action matrix. The M108L has two special buttons; the rest are kept for mice that have them.</summary>
 public sealed class ButtonBindings
 {
@@ -70,6 +76,24 @@ public sealed class ButtonBindings
         (MouseKey.Side1 or MouseKey.Side2, MouseGesture.HoldUp) => (key == MouseKey.Side1 ? Side1 : Side2).IsDictation() ? (key == MouseKey.Side1 ? Side1 : Side2) : MouseAction.Disabled,
         _ => MouseAction.Disabled,
     };
+}
+
+/// <summary>What the user's own cell of the quick menu does.</summary>
+public enum QuickCommandKind
+{
+    [System.ComponentModel.Description("Не задана")] Disabled,
+    [System.ComponentModel.Description("Вставить текст")] Text,
+    [System.ComponentModel.Description("Нажать клавиши")] Keys,
+    [System.ComponentModel.Description("Открыть ссылку или программу")] Open,
+}
+
+public sealed class QuickCommand
+{
+    public QuickCommandKind Kind { get; set; } = QuickCommandKind.Disabled;
+    /// <summary>The name on the cell; empty = the name of what it does.</summary>
+    public string Label { get; set; } = "";
+    /// <summary>The text to insert, the keys («ctrl+shift+m») or the address / program to open.</summary>
+    public string Value { get; set; } = "";
 }
 
 public sealed class AppSettings
@@ -114,6 +138,24 @@ public sealed class AppSettings
     /// <summary>One-time switch of the Search button from «nothing» to the quick menu for installs that predate it.</summary>
     public bool QuickPasteMenuDefaultApplied { get; set; }
 
+    // The mouse as a microphone for other programs
+    /// <summary>The microphone of the mouse is open all the time and goes into a virtual audio cable, where other
+    /// programs record it as from an ordinary microphone. Off by default: an experimental mode — while it is on, the
+    /// mouse sends nothing after a second or three of silence until it is opened again, and the voice button does
+    /// not start it by itself (measured on the M108L), so a dictation may go unheard.</summary>
+    public bool MouseMicForApps { get; set; } = false;
+    /// <summary>While the mode is on, the virtual microphone is the default microphone of Windows («Speak» in a chat
+    /// takes it without asking); switched off, the previous microphone gets its place back.</summary>
+    public bool MouseMicForAppsDefault { get; set; } = true;
+    /// <summary>Without a movement of the mouse or a key for five minutes the microphone closes (the battery of the
+    /// mouse); the first movement opens it again.</summary>
+    public bool MouseMicForAppsPauseIdle { get; set; } = true;
+    /// <summary>The microphone that was the default before the mode made the virtual one the default.</summary>
+    public string? MouseMicPreviousCapture { get; set; }
+
+    // The cell of the quick menu the user fills in themselves
+    public QuickCommand CustomCommand { get; set; } = new();
+
     // Keyboard hotkey
     public bool KeyboardHotkeyEnabled { get; set; } = false;
     public HotkeyKey HotkeyKey { get; set; } = HotkeyKey.RightCtrl;
@@ -155,6 +197,7 @@ public sealed class SettingsStore
         _path = path;
         Value = JsonFile.Load<AppSettings>(path) ?? new AppSettings();
         Value.Buttons ??= new ButtonBindings();
+        Value.CustomCommand ??= new QuickCommand();
     }
 
     public AppSettings Value { get; private set; }

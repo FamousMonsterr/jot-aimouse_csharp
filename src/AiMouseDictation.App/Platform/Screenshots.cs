@@ -57,15 +57,37 @@ public static class Screenshots
         Save(Strip(stills), Path.Combine(dir, "pill-states.png"));
 
         var menu = new QuickMenuView();
-        menu.SetItems(SampleData.QuickMenu());
+        menu.SetItems(SampleData.QuickMenu(), SampleData.QuickTiles());
         Save(Snap(menu), Path.Combine(dir, "quick-menu.png"));
     }
 
     /// <summary>A window of the app as WPF itself draws its client area (with its padding, without the system frame). Independent
-    /// of the screen: the window may stay covered by other windows the whole time. Call once the window is laid out.</summary>
+    /// of the screen: the window may stay covered by other windows the whole time, or never be shown at all. Call once the
+    /// window is laid out.</summary>
     public static void RenderWindow(Window window, string path)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        if (window.ActualWidth == 0 && window.Content is FrameworkElement page)
+        {
+            // A window that was never shown gets no layout from the screen: its page is laid out at the size the window
+            // declares, over the background the window would paint.
+            var size = new Size(window.Width, window.Height);
+            page.Measure(size);
+            page.Arrange(new Rect(0, 0, size.Width, size.Height));
+            page.UpdateLayout();
+            var visual = new DrawingVisual();
+            using (var dc = visual.RenderOpen())
+            {
+                var area = new Rect(0, 0, page.ActualWidth, page.ActualHeight);
+                dc.DrawRectangle(window.TryFindResource("Brush.WindowBackground") as Brush ?? Brushes.White, null, area);
+                dc.DrawRectangle(new VisualBrush(page), null, area);
+            }
+            var inner = new RenderTargetBitmap(Pixels(page.ActualWidth), Pixels(page.ActualHeight), 96 * Scale, 96 * Scale, PixelFormats.Pbgra32);
+            inner.Render(visual);
+            inner.Freeze();
+            Save(inner, path);
+            return;
+        }
         window.UpdateLayout();
         var bitmap = new RenderTargetBitmap(Pixels(window.ActualWidth), Pixels(window.ActualHeight), 96 * Scale, 96 * Scale, PixelFormats.Pbgra32);
         bitmap.Render(window);

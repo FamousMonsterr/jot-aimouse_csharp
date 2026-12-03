@@ -67,19 +67,19 @@ An ordinary mouse without a voice button will not do — but with one you can st
 | **Hold** the voice button, speak, let go | the text is pasted where the cursor was |
 | **Click** the voice button | hands-free mode: speak without holding; a second click pastes the text |
 | **Double-click** the voice button | Enter (configurable) |
-| **Hold** the «Search» button | the menu of the latest phrases: up to five latest dictations, one line each (and the text on the clipboard); a number, a click or a choice with the mouse inserts the phrase into the window you worked in; Esc or a click outside closes it |
+| **Hold** the «Search» button | the menu of quick commands: cells — «Mouse — mic», «Hands-free dictation», «Paste phrase», «History», «Language», «Sound from», «Settings» and your own command — and up to five latest dictations below them (and the text on the clipboard). A click on a cell runs the command; a click or a number inserts the phrase into the window you worked in; Esc or a click outside closes it |
 
 A pill appears at the bottom of the screen: the recording indicator, the sound wave, the text as you speak, a timer; in hands-free mode also a «Stop» button.
 
 At rest a small indicator is shown: hover it and it blooms into a microphone button «Dictate»; a click starts hands-free dictation. By default it sits at the top centre (chat apps keep their input box at the bottom); in Settings → «General» it can be put back at the bottom, as in Jot, or hidden.
 
-The tray icon (Windows 11 hides it next to the clock — drag it out): hands-free dictation, paste the last phrase, History, the latest phrases, **Language**, the microphone, the mouse and its buttons, settings, start with Windows.
+The tray icon (Windows 11 hides it next to the clock — drag it out): **mouse — microphone for apps** (on/off), hands-free dictation, paste the last phrase, History, the menu of quick commands, **Language**, the microphone, the mouse and its buttons, settings, start with Windows.
 
 | Settings | Mouse and buttons |
 |---|---|
 | ![Settings](docs/screenshots/settings-general.png) | ![Mouse and buttons](docs/screenshots/settings-mouse.png) |
 
-![Quick menu of the latest phrases](docs/screenshots/quick-menu.png)
+![Menu of quick commands](docs/screenshots/quick-menu.png)
 
 ## What was ported from Jot
 
@@ -93,7 +93,8 @@ The tray icon (Windows 11 hides it next to the clock — drag it out): hands-fre
 * **A keyboard hotkey** (optional): hold, double-press → hands-free, Space while holding, Esc cancels.
 * **Bluetooth**: the same mouse over Bluetooth-HID with automatic reconnection.
 * **History**: search, insert again, play the recording, retention, a retry queue when the network fails, recovery after a crash.
-* **The menu of the latest phrases** on a long press of «Search»: short lines, a number or a click and the phrase is inserted; the same menu opens from the tray.
+* **The menu of quick commands** on a long press of «Search»: cells of commands (mouse — microphone for apps, hands-free dictation, paste phrase, History, language, where the sound comes from, settings and your own command — text, keys or a link, assigned on the «Mouse & buttons» page) and the latest phrases below them: a click on a cell runs the command, a click or a number inserts the phrase; the same menu opens from the tray.
+* **Mouse — microphone for apps** (experimental, off): the microphone of the mouse sounds in a virtual microphone of Windows — see below.
 * **The setup wizard** with a check of the mouse buttons.
 
 | Setup: talk to your mouse | Setup: connect your mouse |
@@ -104,11 +105,21 @@ The tray icon (Windows 11 hides it next to the clock — drag it out): hands-fre
 
 By default the text is pasted: it goes onto the clipboard and the program presses Ctrl+V; a second later your clipboard is put back, unless you copied something else in the meantime. Before the paste the program looks (through UI Automation) at what has the keyboard focus in the window in front. A text field — the paste goes ahead. Not a text field — chat apps take the focus out of their input box once a message is sent — the focus is put into the input field of this window and the paste goes there: the one you last typed in or, when you never click into it at all, the one the program finds itself (the lowest text field on the screen, where chat apps keep theirs). No keyboard is needed: dictate, and the text is in the chat's input box; the «Enter» action of a button goes the same way — the field first, then Enter. Chromium-based apps (Electron chats, Edge, Chrome) build the tree of their page only when somebody asks for it, and not at the first ask after a pause: the program starts asking as soon as you begin to speak and keeps asking for a few seconds, so the text still lands in the field. Only when the window has no text field at all nothing is sent: the text is copied and the pill says «Copied — click into the text field and press Ctrl+V». When it cannot tell, the paste is sent as it always was.
 
+### Mouse — microphone for apps (experimental)
+
+Other programs — a browser with a «Speak» button, a chat, voice typing of Windows — cannot listen to the microphone of the mouse directly: they need a microphone in Windows. The «Mouse — microphone for apps» mode (the «Microphone for apps» page, the cell of the menu or the tray item) opens the microphone of the mouse and plays its sound into a virtual audio cable: what is played into it comes out of it as from an ordinary microphone. While the voice button is held everything is as before: the text is transcribed and inserted, and the other programs get silence. The sound does not leave the computer.
+
+The cable is the VB-CABLE driver (VB-Audio Software, donationware). Its original package is already inside the program: on the «Microphone for apps» page one button «Install VB-CABLE…» and one question from Windows, nothing to download. When the Steam cable («Steam Streaming Microphone») is already on the computer, the program uses it until VB-CABLE is installed.
+
+**For now it is an experiment, and it is off by default.** Measured on the M108L: after the command to open the microphone the mouse sends sound for one to three seconds in silence and falls silent, and while the program keeps the microphone open the voice button does not start it by itself — a dictation with the button held may go unheard. The program opens the microphone again as soon as the sound stops, but this has not been verified live to the end. If dictation stops hearing with the mode on — switch it off with the same cell.
+
+![Microphone for apps](docs/screenshots/settings-mic4apps.png)
+
 ## What is verified and what is not
 
-Verified on the built file with a real M108L (USB receiver) and the real cloud: holding the button, hands-free mode, long phrases with pauses (the whole text from the first to the last sentence), saving to History, the setup wizard step by step, every settings page, the computer's microphone, 30 languages with a spoken sentence. Verified with real keystrokes in test windows of the program itself: Ctrl+V with a text field focused pastes (three times out of three) and the user's clipboard comes back; with no text field focused only the copy is made. The look at the focus was tried against real windows: a desktop chat app (Electron) whose input box is not focused gives «not a text field», a text box gives «a text field». The focus put back and followed by a paste was run with the real program on a test window. 98 automatic checks run on every build.
+Verified on the built file with a real M108L (USB receiver) and the real cloud: holding the button, hands-free mode, long phrases with pauses (the whole text from the first to the last sentence), saving to History, the setup wizard step by step, every settings page, the computer's microphone, 30 languages with a spoken sentence. Verified with real keystrokes in test windows of the program itself: Ctrl+V with a text field focused pastes (three times out of three) and the user's clipboard comes back; with no text field focused only the copy is made. The look at the focus was tried against real windows: a desktop chat app (Electron) whose input box is not focused gives «not a text field», a text box gives «a text field». The focus put back and followed by a paste was run with the real program on a test window. The menu of quick commands is drawn in both languages, choosing a cell and a phrase is checked automatically; the path of the sound into the virtual microphone is checked with a tone through the real cable. 114 automatic checks run on every build.
 
-Not verified live yet: the menu of the latest phrases with the real button (choosing a line and inserting are checked automatically); the Bluetooth connection of the mouse; Deepgram and Gemini (they need keys); the keyboard hotkey with real presses; Serbian and Thai with speech. The battery level in the «Mouse & buttons» window comes from a service frame of the mouse; its accuracy is not confirmed.
+Not verified live yet: the menu of the latest phrases with the real button (choosing a line and inserting are checked automatically); the Bluetooth connection of the mouse; Deepgram and Gemini (they need keys); the keyboard hotkey with real presses; Serbian and Thai with speech. the «mouse — microphone for apps» mode with the real mouse and voice (the sound from the mouse to the virtual microphone is measured, the behaviour of the mouse with the microphone open all the time is not); the installation of VB-CABLE with the button in the program (the package, its signature and the silent-install switches are checked, the installation itself was not started). The battery level in the «Mouse & buttons» window comes from a service frame of the mouse; its accuracy is not confirmed.
 
 ## Privacy
 
@@ -146,7 +157,8 @@ pwsh -NoProfile -File tools/screenshots.ps1
 | `checks/AiMouseDictation.Checks` | the console checks |
 | `tools/` | `build.ps1` (the single exe), `build-installer.ps1`, `screenshots.ps1` (the pictures of this page, drawn by the app itself), `release-notes.ps1` |
 | `sounds/` | the interface sounds (Kenney, CC0) |
+| `third_party/VBCABLE/` | the original VB-CABLE package — the virtual microphone of the «mouse — microphone for apps» mode |
 
 ## License and thanks
 
-[Apache License 2.0](LICENSE). This project is a derivative work of the original **Jot** (Copyright 2026 Google LLC, [google-gemini/jot-gemini-transcribe-macOS](https://github.com/google-gemini/jot-gemini-transcribe-macOS)) and of the fork [jot-aimouse-deepgram](https://github.com/FamousMonsterr/jot-aimouse-deepgram): the design, the state logic, the mouse protocol, the prompts and the interface were ported from there. Third-party components are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+[Apache License 2.0](LICENSE). This project is a derivative work of the original **Jot** (Copyright 2026 Google LLC, [google-gemini/jot-gemini-transcribe-macOS](https://github.com/google-gemini/jot-gemini-transcribe-macOS)) and of the fork [jot-aimouse-deepgram](https://github.com/FamousMonsterr/jot-aimouse-deepgram): the design, the state logic, the mouse protocol, the prompts and the interface were ported from there. Third-party components are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The virtual microphone is VB-CABLE (VB-Audio Software, donationware, www.vb-cable.com): the original package inside the program, installed only on request.

@@ -1,6 +1,7 @@
 # Regenerates the README screenshots (docs/screenshots/*.png). Everything is drawn by the app itself: the pill strip,
 # the quick menu and the windows (their client area, without the system frame) come out of WPF's own renderer, so the
-# pictures do not depend on what is on screen — the app may stay covered by other windows the whole time. The app runs
+# pictures do not depend on what is on screen. The settings pages are laid out without their window ever being shown;
+# the setup wizard is shown briefly and may stay covered by other windows the whole time. The app runs
 # in its screenshot mode (`--shots`): a throwaway data folder with the sample history, English by default, and it
 # closes by itself after every picture. The user's own copy, history and clipboard are not touched.
 # Usage: pwsh -NoProfile -File tools/screenshots.ps1 [-Exe publish\AiMouseDictation.exe] [-OutDir docs\screenshots] [-Lang en]
@@ -24,11 +25,12 @@ $shots = @(
   @{ Args = @("--settings", "general"); Files = @("general.png") },
   @{ Args = @("--settings", "dictation"); Files = @("dictation.png") },
   @{ Args = @("--settings", "mouse"); Files = @("mouse.png") },
+  @{ Args = @("--settings", "mic4apps"); Files = @("mic4apps.png") },
   @{ Args = @("--onboarding"); Files = @("setup-intro.png") },
   @{ Args = @("--onboarding", "2"); Files = @("setup-mouse.png") }
 )
 # The names under docs/screenshots: settings pages as "settings-<page>.png", the rest as they are.
-$names = @{ "history.png" = "settings-history.png"; "general.png" = "settings-general.png"; "dictation.png" = "settings-dictation.png"; "mouse.png" = "settings-mouse.png" }
+$names = @{ "history.png" = "settings-history.png"; "general.png" = "settings-general.png"; "dictation.png" = "settings-dictation.png"; "mouse.png" = "settings-mouse.png"; "mic4apps.png" = "settings-mic4apps.png" }
 try {
   foreach ($shot in $shots) {
     $arguments = @("--shots", "--lang", $Lang, "--render", "`"$render`"") + $shot.Args

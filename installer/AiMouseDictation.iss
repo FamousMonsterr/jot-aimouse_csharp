@@ -51,6 +51,9 @@ ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 ; The program has no window Restart Manager could close: [Code] below asks it to exit properly.
 CloseApplications=no
+; The page before the wizard: the program carries VB-CABLE (VB-Audio Software, donationware), which its licence
+; asks to name in the installer.
+InfoBeforeFile=..\third_party\VBCABLE\NOTICE.txt
 RestartApplications=no
 UsePreviousTasks=yes
 
@@ -79,6 +82,7 @@ Name: "autostart"; Description: "{cm:TaskAutostart}"; GroupDescription: "{cm:Tas
 [Files]
 Source: "{#Exe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"

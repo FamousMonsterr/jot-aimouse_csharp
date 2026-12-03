@@ -21,6 +21,8 @@ using AiMouseDictation.Core.Mouse;
 using AiMouseDictation.Core.Platform;
 using AiMouseDictation.Core.Sessions;
 using AiMouseDictation.Core.Storage;
+using NAudio.CoreAudioApi;
+using NAudio.Wave;
 
 namespace AiMouseDictation.Checks;
 
@@ -36,6 +38,8 @@ public static class Program
         var mode = args.Length > 0 ? args[0] : "unit";
         switch (mode)
         {
+            case "vmic":
+                return await VirtualMicAsync(args.Length > 1 ? int.Parse(args[1]) : 3);
             case "wav":
                 return await ReplayWavAsync(args.Length > 1 ? args[1] : "", coordinator: args.Contains("--coordinator"));
             case "handsfree":
@@ -74,9 +78,174 @@ public static class Program
                 Check(IoPin(demo: false), "overlapped read: the report arrives in the buffer after the GC moved memory");
                 Check(SingleInstanceCheck(), "single instance: a second copy is refused while the first holds the mutex");
                 Check(StringsCheck(), "strings: every Russian text of the sources has its English, with the same holes, and nothing Russian is left outside Text");
+                Check(VirtualMicUnit(), "virtual microphone: cables by name, key combinations, the audio ring, the settings");
                 Console.WriteLine($"unit checks: {_passed} passed, {_failed} failed");
                 return _failed == 0 ? 0 : 1;
         }
+    }
+
+    /// <summary>The «mouse as a microphone» parts that need no device: cables are found by their names, key
+    /// combinations are read, the audio ring keeps its order and never overflows, the settings have their defaults.</summary>
+    private static bool VirtualMicUnit()
+    {
+        var ok = true;
+        void C(bool condition, string name)
+        {
+            if (!condition) ok = false;
+            Check(condition, name);
+        }
+        AudioEndpoint E(string id, string name) => new(id, name);
+        var render = new[]
+        {
+            E("r1", "Динамики (Steam Streaming Microphone)"), E("r2", "Динамики (Steam Streaming Speakers)"),
+            E("r3", "4 - HISENSE (2- AMD High Definition Audio Device)"), E("r4", "CABLE Input (VB-Audio Virtual Cable)"),
+            E("r5", "VB-CABLE A Input (VB-Audio Virtual Cable A)"),
+        };
+        var capture = new[]
+        {
+            E("c1", "Микрофон (Steam Streaming Microphone)"), E("c2", "CABLE Output (VB-Audio Virtual Cable)"),
+            E("c3", "VB-CABLE A Output (VB-Audio Virtual Cable A)"), E("c4", "Микрофон (Realtek(R) Audio)"),
+        };
+        var cables = AudioEndpoints.Pair(render, capture);
+        C(cables.Count == 3 && cables[0] is { Kind: VirtualCable.VbCable, Render.Id: "r4", Capture.Id: "c2" }, "cable: VB-CABLE is found by its names and comes first");
+        C(cables.Count == 3 && cables[1] is { Kind: "VB-CABLE A", Render.Id: "r5", Capture.Id: "c3" }, "cable: a second VB cable pairs with its own output");
+        C(cables.Count == 3 && cables[2] is { Kind: VirtualCable.SteamCable, Render.Id: "r1", Capture.Id: "c1" }, "cable: Steam Streaming Microphone pairs the render and the capture endpoint of one name");
+        C(AudioEndpoints.Pair(render, [capture[0]]).Single().Kind == VirtualCable.SteamCable, "cable: an output without its input is no cable");
+        C(AudioEndpoints.Pair([E("x", "Динамики (Realtek(R) Audio)")], [E("y", "Микрофон (Realtek(R) Audio)")]).Count == 0, "cable: ordinary devices are no cables");
+
+        C(KeyCombo.Parse("ctrl+shift+m") is [0x11, 0x10, 0x4D], "keys: ctrl+shift+m");
+        C(KeyCombo.Parse("Win + D") is [0x5B, 0x44] && KeyCombo.Parse("Alt+F4") is [0x12, 0x73] && KeyCombo.Parse("f5") is [0x74], "keys: Win + D, Alt+F4, f5");
+        C(KeyCombo.Parse("ctrl") is null && KeyCombo.Parse("ctrl+banana") is null && KeyCombo.Parse("") is null && KeyCombo.Parse("a+b+c+d+e+f") is null, "keys: a modifier alone, an unknown word, nothing and more than five keys are refused");
+        C(KeyCombo.Describe("ctrl+shift+m") == "Ctrl + Shift + M" && KeyCombo.Describe("banana") == "banana", "keys: described");
+
+        var ring = new PcmRing(8);
+        C(ring.Write([1, 2, 3, 4]) == 0 && ring.Count == 4, "ring: written");
+        Span<byte> seen = stackalloc byte[16];
+        C(ring.Read(seen[..3]) == 3 && seen[0] == 1 && seen[1] == 2 && seen[2] == 3 && ring.Count == 1, "ring: a partial read keeps the order");
+        C(ring.Write([5, 6, 7, 8, 9, 10, 11, 12, 13]) == 1 && ring.Count == 8, "ring: more than fits drops the oldest and keeps the newest");
+        C(ring.Read(seen) == 8 && seen[..8].SequenceEqual(new byte[] { 6, 7, 8, 9, 10, 11, 12, 13 }) && ring.Count == 0, "ring: what is left comes out in order");
+        for (var round = 0; round < 6; round++)
+        {
+            Span<byte> data = stackalloc byte[6];
+            for (var i = 0; i < 6; i++) data[i] = (byte)(round * 6 + i + 1);
+            ring.Write(data);
+            var got = ring.Read(seen[..6]);
+            if (got != 6 || !seen[..6].SequenceEqual(data))
+            {
+                C(false, "ring: writes and reads across the end of the buffer keep the order");
+                break;
+            }
+            if (round == 5)
+                C(true, "ring: writes and reads across the end of the buffer keep the order");
+        }
+
+        var settings = new AppSettings { CustomCommand = new QuickCommand { Kind = QuickCommandKind.Keys, Label = "Тест", Value = "ctrl+alt+t" } };
+        var file = Path.Combine(Path.GetTempPath(), "aimouse-checks-settings-" + Guid.NewGuid().ToString("N") + ".json");
+        var store = new SettingsStore(file);
+        store.Value.CustomCommand = settings.CustomCommand;
+        store.Save();
+        var reloaded = new SettingsStore(file);
+        C(reloaded.Value.CustomCommand is { Kind: QuickCommandKind.Keys, Label: "Тест", Value: "ctrl+alt+t" } && !store.Value.MouseMicForApps && store.Value.MouseMicForAppsDefault && store.Value.MouseMicForAppsPauseIdle && store.Value.MouseMicPreviousCapture is null, "settings: the custom command round trip, the microphone for apps off by default (experimental)");
+        File.Delete(file);
+        return ok;
+    }
+
+    /// <summary>The real path of the «mouse as a microphone» mode without a mouse: a tone (on, off, on) goes through
+    /// <see cref="CableWriter"/> into the virtual cable of this computer, pushed in frames of 114 samples as the mouse
+    /// does, and a recorder listens on the microphone of the cable. Usage: Checks vmic [seconds of one tone].</summary>
+    private static async Task<int> VirtualMicAsync(int toneSeconds)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Console.WriteLine("Windows only");
+            return 2;
+        }
+        var cable = AudioEndpoints.FindCable();
+        if (cable is null)
+        {
+            Console.WriteLine("no virtual cable on this computer (VB-CABLE is not installed, Steam's is not there)");
+            return 2;
+        }
+        Console.WriteLine($"cable: {cable.Kind}; play into «{cable.Render.Name}», record from «{cable.MicrophoneName}»");
+        using var enumerator = new MMDeviceEnumerator();
+        using var microphone = enumerator.GetDevice(cable.Capture.Id);
+        using var capture = new WasapiCapture(microphone);
+        var recorded = new MemoryStream();
+        capture.DataAvailable += (_, e) => recorded.Write(e.Buffer, 0, e.BytesRecorded);
+        capture.StartRecording();
+        await Task.Delay(400);
+        using var writer = new CableWriter(cable.Render.Id);
+        string? failure = null;
+        writer.Failed += message => failure = message;
+        var started = Stopwatch.StartNew();
+        writer.Start();
+        var phase = 0.0;
+        long total = 0;
+        var length = Math.Max(2, toneSeconds);
+        // a 440 Hz tone for `length` seconds, silence for one second, the tone again — pushed as the mouse delivers
+        // two frames of 114 samples every seventh of a hundred milliseconds
+        while (total < 16000L * (2 * length + 1) + 1600)
+        {
+            for (var frame = 0; frame < 2; frame++)
+            {
+                var samples = new short[114];
+                for (var i = 0; i < samples.Length; i++)
+                {
+                    var t = total / 16000.0;
+                    var on = t < length || (t >= length + 1 && t < 2 * length + 1);
+                    samples[i] = (short)((on ? Math.Sin(2 * Math.PI * phase) * 0.5 : 0) * 32767);
+                    phase += 440.0 / 16000.0;
+                    if (phase >= 1) phase -= 1;
+                    total++;
+                }
+                writer.Push(samples);
+            }
+            var wait = total / 16000.0 - started.Elapsed.TotalSeconds;
+            if (wait > 0)
+                await Task.Delay(TimeSpan.FromMilliseconds(wait));
+        }
+        await Task.Delay(500);
+        capture.StopRecording();
+        await Task.Delay(300);
+        var wrote = writer.FramesWritten;
+        var underruns = writer.Underruns;
+        var dropped = writer.DroppedBytes;
+        writer.Stop();
+        Console.WriteLine($"writer: {wrote} frames ({wrote / 16000.0:0.00} s) in {started.Elapsed.TotalSeconds:0.00} s, underruns {underruns}, dropped {dropped} B, failure: {failure ?? "none"}");
+        Console.WriteLine($"recorder: {capture.WaveFormat}");
+        var format = capture.WaveFormat;
+        var bytes = recorded.ToArray();
+        var frameSize = Math.Max(1, format.Channels * format.BitsPerSample / 8);
+        var window = 50;          // milliseconds per loudness value
+        var windowBytes = (int)((long)format.SampleRate * window / 1000 * frameSize);
+        var loudness = new List<double>();
+        for (var at = 0; at + windowBytes <= bytes.Length; at += windowBytes)
+        {
+            double sum = 0;
+            var count = 0;
+            for (var i = at; i < at + windowBytes; i += frameSize)
+            {
+                var v = format.Encoding == WaveFormatEncoding.IeeeFloat ? BitConverter.ToSingle(bytes, i) : BitConverter.ToInt16(bytes, i) / 32768.0;
+                sum += v * v;
+                count++;
+            }
+            loudness.Add(Math.Sqrt(sum / Math.Max(1, count)));
+        }
+        var loud = loudness.Select((rms, i) => rms > 0.05 ? i : -1).Where(i => i >= 0).ToList();
+        if (loud.Count == 0)
+        {
+            Console.WriteLine($"FAIL nothing came out of the microphone of the cable (peak loudness {loudness.DefaultIfEmpty(0).Max():F4})");
+            return 1;
+        }
+        var first = loud[0];
+        var last = loud[^1];
+        var quietInside = Enumerable.Range(first, last - first + 1).Count(i => loudness[i] <= 0.05);
+        var loudWindows = loud.Count;
+        Console.WriteLine($"microphone of the cable: loud from {first * window} ms to {last * window} ms, {loudWindows} loud windows of {loudness.Count}, {quietInside} quiet windows inside (the pause)");
+        var expectedLoud = (int)Math.Round(2.0 * length * 1000 / window);
+        var ok = failure is null && quietInside >= (int)(800 / window) && Math.Abs(loudWindows - expectedLoud) <= 12 && loudness.Max() is > 0.2 and < 0.8;
+        Console.WriteLine($"{(ok ? "ok  " : "FAIL")} vmic: tone, a second of silence, tone again come out of «{cable.MicrophoneName}»");
+        return ok ? 0 : 1;
     }
 
     private static void Check(bool ok, string name)

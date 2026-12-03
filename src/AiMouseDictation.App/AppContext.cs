@@ -29,7 +29,8 @@ public sealed class AppContext(
     AiMouseDictation.Core.Engines.EngineFactory engines,
     AiMouseDictation.Core.Dictionary.DictionaryStore dictionary,
     AiMouseDictation.Core.History.RetryQueue retry,
-    AiMouseDictation.App.Updates.UpdateCoordinator updates)
+    AiMouseDictation.App.Updates.UpdateCoordinator updates,
+    AiMouseDictation.Core.Audio.MouseMicrophoneBridge mouseMic)
 {
     public AppPaths Paths { get; } = paths;
     public SettingsStore Settings { get; } = settings;
@@ -46,11 +47,15 @@ public sealed class AppContext(
     public AiMouseDictation.Core.Dictionary.DictionaryStore Dictionary { get; } = dictionary;
     public AiMouseDictation.Core.History.RetryQueue Retry { get; } = retry;
     public AiMouseDictation.App.Updates.UpdateCoordinator Updates { get; } = updates;
+    /// <summary>The mouse as a microphone for other programs (the sound of the mouse goes into a virtual audio cable).</summary>
+    public AiMouseDictation.Core.Audio.MouseMicrophoneBridge MouseMic { get; } = mouseMic;
 
     public Action<string>? OpenPageRequested { get; set; }
     public Action? OnboardingRequested { get; set; }
+    /// <summary>The state of the mouse microphone changed (the «Микрофон для программ» page refreshes its status).</summary>
+    public Action? MicPageChanged { get; set; }
 
-    /// <summary>Opens the main window on a page: history, dictionary, mouse, dictation, general, privacy, keys, about.</summary>
+    /// <summary>Opens the main window on a page: history, dictionary, mouse, mic4apps, dictation, general, privacy, keys, about.</summary>
     public void OpenPage(string page)
     {
         AppLog.Info($"open page {page}{(OpenPageRequested is null ? " (no handler!)" : "")}");

@@ -16,6 +16,7 @@ public partial class MainWindow : Window
         ("history", T("История")),
         ("dictionary", T("Словарь")),
         ("mouse", T("Мышь и кнопки")),
+        ("mic4apps", T("Микрофон для программ")),
         ("dictation", T("Диктовка")),
         ("general", T("Общие")),
         ("privacy", T("Приватность")),

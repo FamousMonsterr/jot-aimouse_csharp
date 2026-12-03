@@ -170,6 +170,20 @@ public static class KeyboardInput
 
     public static bool PressEnter() => Send(Key(Native.VK_RETURN, 0), Key(Native.VK_RETURN, Native.KEYEVENTF_KEYUP));
 
+    /// <summary>A key combination («Ctrl + Shift + M»): the keys go down in order and come up in reverse, as a hand does it.</summary>
+    public static bool SendCombo(ReadOnlySpan<ushort> keys)
+    {
+        if (keys.Length is 0 or > 5)
+            return false;
+        var inputs = new INPUT[keys.Length * 2];
+        var i = 0;
+        foreach (var key in keys)
+            inputs[i++] = Key(key, 0);
+        for (var k = keys.Length - 1; k >= 0; k--)
+            inputs[i++] = Key(keys[k], Native.KEYEVENTF_KEYUP);
+        return Send(inputs);
+    }
+
     /// <summary>Types text as Unicode keystrokes. Newlines become Enter. The clipboard is not touched.</summary>
     public static bool TypeText(string text)
     {
@@ -325,7 +339,7 @@ public static class Clipboard
         {
             if (format != Native.CF_UNICODETEXT || data.Length < 2)
                 continue;
-            return Encoding.Unicode.GetString(data).TrimEnd(' ');
+            return Encoding.Unicode.GetString(data).TrimEnd('\0');
         }
         return null;
     }

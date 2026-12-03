@@ -1,0 +1,17 @@
+Виртуальный микрофон для режима «мышь — микрофон для программ»
+
+В состав программы входит пакет VB-CABLE (VB-Audio Software) — виртуальный аудиокабель.
+Он устанавливается только по вашему запросу из настроек программы («Микрофон для программ»).
+
+The origin of VB-CABLE : www.vb-cable.com.
+VB-CABLE is a donationware, all participations are welcome.
+
+------------------------------------------------------------
+
+The virtual microphone for the «mouse as a microphone for other programs» mode
+
+The program carries the VB-CABLE package (VB-Audio Software) — a virtual audio cable.
+It is installed only on your request from the program's settings («Microphone for apps»).
+
+The origin of VB-CABLE : www.vb-cable.com.
+VB-CABLE is a donationware, all participations are welcome.

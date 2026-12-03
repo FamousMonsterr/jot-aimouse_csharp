@@ -27,6 +27,20 @@ This project is a Windows rewrite of open-source work by others. Their licences 
 * Licence: Creative Commons Zero (CC0 1.0 Universal), public domain dedication
 * Used: six interface earcons in `sounds/` (`start`, `lock`, `stop`, `cancel`, `success`, `error`), converted from OGG to WAV. The original licence text is in `sounds/LICENSE-Kenney.txt`.
 
+## VB-CABLE — Copyright V.Burel / VB-Audio Software
+
+* https://www.vb-cable.com
+* Licence: donationware — https://vb-audio.com/Services/licensing.htm. The author allows distributing the
+  VB-CABLE package AS IS together with an application, embedded in its installer and installed silently, when
+  the donationware model stays applicable and the origin is named (as done here, in the installer and in the
+  program). In professional use licences are bought from VB-Audio.
+* Used: the virtual microphone of the «mouse as a microphone for other programs» mode. The original package
+  `third_party/VBCABLE/VBCABLE_Driver_Pack46.zip` ships inside the exe unmodified (see the README next to it for
+  the hash and the signatures) and is installed only on the user's request.
+
+The origin of VB-CABLE: www.vb-cable.com.
+VB-CABLE is a donationware, all participations are welcome.
+
 ## MicLink cloud
 
 Recognition through the MicLink cloud is an unofficial use of a vendor service; this project is not affiliated with MicLink, VenFish or the mouse vendor.

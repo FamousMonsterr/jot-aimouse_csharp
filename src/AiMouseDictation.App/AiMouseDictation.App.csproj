@@ -20,5 +20,8 @@
     <EmbeddedResource Include="..\..\sounds\**\*.wav" LogicalName="sounds.%(Filename)%(Extension)" />
     <EmbeddedResource Include="..\..\sounds\LICENSE-Kenney.txt" LogicalName="sounds.LICENSE-Kenney.txt" />
     <EmbeddedResource Include="..\..\sounds\README.txt" LogicalName="sounds.README.txt" />
+    <!-- The original VB-CABLE package (VB-Audio Software, donationware): the virtual microphone the «mouse as a microphone»
+         mode needs. It ships inside the exe unmodified and is installed only when the user asks for it. -->
+    <EmbeddedResource Include="..\..\third_party\VBCABLE\VBCABLE_Driver_Pack46.zip" LogicalName="driver.VBCABLE_Driver_Pack46.zip" />
   </ItemGroup>
 </Project>

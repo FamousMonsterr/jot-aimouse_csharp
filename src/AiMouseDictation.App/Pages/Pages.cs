@@ -1,7 +1,10 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Threading;
 using AiMouseDictation.App.Design;
+using AiMouseDictation.App.Platform;
+using AiMouseDictation.Core.Audio;
 using System.IO;
 using System.Text;
 using AiMouseDictation.Core.Dictionary;
@@ -31,6 +34,7 @@ public static class Pages
         "history" => History(ctx),
         "dictionary" => Dictionary(ctx),
         "mouse" => Mouse(ctx),
+        "mic4apps" => MicForApps(ctx),
         "dictation" => Dictation(ctx),
         "general" => General(ctx),
         "privacy" => Privacy(ctx),
@@ -371,11 +375,108 @@ public static class Pages
             Map(T("Кнопка «Поиск» — щелчок"), b => b.SecondaryClick, (s, a) => s.Buttons.SecondaryClick = a, "Buttons"),
             Map(T("Кнопка «Поиск» — двойной щелчок"), b => b.SecondaryDoubleClick, (s, a) => s.Buttons.SecondaryDoubleClick = a, "Buttons"),
             Map(T("Кнопка «Поиск» — удержание"), b => b.SecondaryHold, (s, a) => s.Buttons.SecondaryHold = a, "Buttons"),
-            Ui.Subtitle(T("Удержание кнопки «Поиск» открывает меню последних фраз: номер, клик или выбор мышью вставляет фразу в окно, где вы работали. Язык распознавания переключается из меню значка в трее — облако не определяет его сам.")));
+            Ui.Subtitle(T("Удержание кнопки «Поиск» открывает меню быстрых команд: ячейки команд (мышь — микрофон для программ, диктовка без рук, последняя фраза, язык…) и последние фразы под ними. Клик по ячейке выполняет команду; клик или номер вставляет фразу в окно, где вы работали.")));
+
+        var command = S(ctx, s => s.CustomCommand);
+        string CommandKindName(QuickCommandKind kind) => T(kind.Description());
+        var custom = Ui.Card(T("Своя ячейка в меню"),
+            Ui.Subtitle(T("Последняя ячейка меню — ваша собственная. «Вставить текст» печатает текст в окне, где вы работали; «Нажать клавиши» — комбинация вроде ctrl+shift+m; «Открыть» — ссылка или программа.")),
+            Ui.Row(Ui.Text(T("Что делает")), Ui.Combo(Enum.GetValues<QuickCommandKind>(), command.Kind, v => Set(ctx, s => s.CustomCommand.Kind = v, nameof(AppSettings.CustomCommand)), CommandKindName)),
+            Ui.Row(Ui.Text(T("Название ячейки")), Ui.TextBox(command.Label, v => Set(ctx, s => s.CustomCommand.Label = v, nameof(AppSettings.CustomCommand)), 220)),
+            Ui.Row(Ui.Text(T("Текст, клавиши или адрес")), Ui.TextBox(command.Value, v => Set(ctx, s => s.CustomCommand.Value = v, nameof(AppSettings.CustomCommand)), 440)));
 
         RefreshMouse();
-        var body = Ui.Stack(mouseCard, toggles, mapping, Ui.Card(T("Проверка кнопок"), test, pills, last), Ui.Card(T("Монитор пакетов"), monitor));
+        var body = Ui.Stack(mouseCard, toggles, mapping, custom, Ui.Card(T("Проверка кнопок"), test, pills, last), Ui.Card(T("Монитор пакетов"), monitor));
         return Ui.Page(T("Мышь и кнопки"), body, Ui.Subtitle(T("AiMouse M108L: USB-приёмник или Bluetooth.")));
+    }
+
+    // ---------------------------------------------------------------- microphone for programs
+
+    /// <summary>The mouse as a microphone for other programs: the switches, the state with a level meter, and the
+    /// virtual microphone the sound goes into (installed from here when there is none).</summary>
+    private static UIElement MicForApps(AppContext ctx)
+    {
+        var bridge = ctx.MouseMic;
+        var status = Ui.Text(bridge.StateText, JotUI.Body, wrap: true);
+        var meter = new ProgressBar { Minimum = 0, Maximum = 1, Height = 6, Margin = new Thickness(0, JotUI.Xs, 0, JotUI.Xs) };
+        var cable = Ui.Text("", JotUI.Label, wrap: true);
+        var installStatus = Ui.Text("", JotUI.Label, wrap: true);
+        Button install = null!;
+        var busy = false;
+
+        async Task InstallAsync()
+        {
+            busy = true;
+            install.IsEnabled = false;
+            installStatus.Text = T("Windows спросит разрешение — нажмите «Да». Установка занимает около минуты.");
+            var result = await VirtualMicDriver.InstallAsync(ctx.Paths.Root, ctx.Settings.Read(s => s.MouseMicForAppsDefault));
+            busy = false;
+            installStatus.Text = result.Detail;
+            bridge.Refresh();
+            Refresh();
+        }
+
+        void Refresh()
+        {
+            var cableNow = bridge.Cable;
+            var installed = VirtualMicDriver.IsInstalled();
+            if (ctx.Tray.TestMode)
+            {
+                // A screenshot session: nothing runs, the page shows what it looks like when everything is in place.
+                cableNow = new VirtualCable(VirtualCable.VbCable, new("render", "CABLE Input (VB-Audio Virtual Cable)"), new("capture", "CABLE Output (VB-Audio Virtual Cable)"));
+                installed = true;
+                status.Text = T("Мышь работает как микрофон для программ — {0}", cableNow.MicrophoneName);
+            }
+            else
+                status.Text = bridge.StateText;
+            cable.Text = cableNow is { } c
+                ? T("Звук мыши идёт в «{0}»; программы слышат его как микрофон «{1}».", c.Render.Name, c.Capture.Name)
+                : T("Виртуальный микрофон не найден.");
+            install.IsEnabled = !busy;
+            install.Visibility = installed ? Visibility.Collapsed : Visibility.Visible;
+            if (!busy)
+                installStatus.Text = installed
+                    ? T("VB-CABLE установлен.")
+                    : cableNow is null
+                        ? T("Без виртуального микрофона другие программы мышь не услышат.")
+                        : T("Сейчас используется кабель Steam. VB-CABLE — надёжнее: он не зависит от Steam.");
+        }
+        install = Ui.Button(T("Установить VB-CABLE…"), () => _ = InstallAsync(), primary: true);
+
+        var level = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(80) };
+        level.Tick += (_, _) => meter.Value = bridge.Level;
+        void OnMicChanged() => Application.Current.Dispatcher.BeginInvoke(Refresh);
+        void Loaded(object? sender, RoutedEventArgs e)
+        {
+            Refresh();
+            level.Start();
+            bridge.Changed += OnMicChanged;
+        }
+        void Unloaded(object sender, RoutedEventArgs e)
+        {
+            level.Stop();
+            bridge.Changed -= OnMicChanged;
+        }
+
+        var mode = Ui.Card(T("Мышь — микрофон для программ"),
+            Ui.Subtitle(T("Экспериментальный режим, выключен по умолчанию. Пока он включён, диктовка зажатием кнопки может не услышать речь: мышь перестаёт посылать звук после пары секунд тишины, и кнопка сама её не запускает. Если так вышло — выключите режим здесь или ячейкой «Мышь-микрофон» в меню.")),
+            Ui.Subtitle(T("Микрофон мыши открыт всё время и звучит в виртуальном микрофоне Windows: нажмите «Говорить» в браузере или в другом приложении — оно услышит мышь. Диктовка не меняется: пока зажата голосовая кнопка, текст распознаётся как раньше, а другим программам идёт тишина. Звук не покидает компьютер: он идёт из мыши в виртуальное устройство.")),
+            Ui.Row(Ui.Text(T("Мышь — микрофон для программ")), Ui.Toggle("", S(ctx, s => s.MouseMicForApps), v => bridge.SetEnabled(v))),
+            Ui.Row(Ui.Text(T("Микрофон Windows по умолчанию, пока режим включён")), Ui.Toggle("", S(ctx, s => s.MouseMicForAppsDefault), v => Set(ctx, s => s.MouseMicForAppsDefault = v, nameof(AppSettings.MouseMicForAppsDefault)))),
+            Ui.Subtitle(T("Программы, которые спрашивают «микрофон по умолчанию», получают мышь без лишних вопросов. При выключении режима прежний микрофон возвращается на место.")),
+            Ui.Row(Ui.Text(T("Закрывать микрофон, когда компьютер не используется")), Ui.Toggle("", S(ctx, s => s.MouseMicForAppsPauseIdle), v => Set(ctx, s => s.MouseMicForAppsPauseIdle = v, nameof(AppSettings.MouseMicForAppsPauseIdle)))),
+            Ui.Subtitle(T("Без движения мыши и клавиш пять минут микрофон закрывается — заряд мыши тянется дольше; первое же движение открывает его снова. Выключите, чтобы мышь слушала всегда.")),
+            status, meter);
+        var device = Ui.Card(T("Виртуальный микрофон"),
+            Ui.Subtitle(T("Чтобы программа услышала мышь, в Windows нужен виртуальный аудиокабель: всё, что в него проигрывается, выходит из него как из микрофона. Программа ставит VB-CABLE — бесплатный драйвер VB-Audio; он уже внутри программы, скачивать ничего не нужно. Установка один раз спросит разрешение Windows.")),
+            cable, install, installStatus,
+            Ui.Subtitle(T("VB-CABLE — VB-Audio Software, www.vb-cable.com. Это donationware: поддержать автора можно на его странице.")),
+            Ui.Button(T("Страница VB-CABLE"), () => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(VirtualMicDriver.Site) { UseShellExecute = true })));
+        var body = Ui.Stack(mode, device);
+        body.Loaded += Loaded;
+        body.Unloaded += Unloaded;
+        Refresh();
+        return Ui.Page(T("Микрофон для программ"), body, Ui.Subtitle(T("Мышь слышна другим программам: браузеру, чату, голосовому вводу Windows.")));
     }
 
     private static Border Pill(string text)
@@ -667,6 +768,8 @@ public static class Pages
                 Ui.Text(T("Версия ") + updates.CurrentVersion, JotUI.Body),
                 Ui.Text(T("Полный перенос Jot AI Mouse (форк Jot, Apache License 2.0) под Windows — для мыши AiMouse M108L и диктовки по-русски и по-английски."), JotUI.Body, wrap: true),
                 Ui.Text(T("Звуки интерфейса: Kenney «Interface Sounds», CC0. Папка sounds\\ — файлы можно заменить своими."), JotUI.Body, wrap: true),
+                Ui.Text(T("Виртуальный микрофон: VB-CABLE — VB-Audio Software (www.vb-cable.com), donationware, все благодарности приветствуются."), JotUI.Body, wrap: true),
+                Ui.Button(T("Страница VB-CABLE"), () => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(VirtualMicDriver.Site) { UseShellExecute = true })),
                 Ui.Button(T("Страница проекта на GitHub"), () => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://github.com/" + Core.Updates.UpdateService.Repository) { UseShellExecute = true }))),
             Ui.Card(T("Данные"),
                 Ui.Text(T("Настройки, история и журнал: {0}", ctx.Paths.Root), JotUI.Body, wrap: true),

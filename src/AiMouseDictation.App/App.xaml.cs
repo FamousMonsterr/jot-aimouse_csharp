@@ -26,6 +26,8 @@ using AiMouseDictation.Core.Platform;
 using AiMouseDictation.Core.Sessions;
 using AiMouseDictation.Core.Storage;
 using Hardcodet.Wpf.TaskbarNotification;
+using NAudio.CoreAudioApi;
+using NAudio.Wave;
 using static AiMouseDictation.Core.Localization.Text;
 
 namespace AiMouseDictation.App;
@@ -41,6 +43,8 @@ public partial class App : Application
     private QuickMenuController? _quickMenu;
     private MenuItem _statusItem = null!;
     private MenuItem _handsFreeItem = null!;
+    private MenuItem _mouseMicItem = null!;
+    private MenuItem _installMicItem = null!;
     private readonly Dictionary<string, MenuItem> _languageItems = [];
     private MenuItem _autostartItem = null!;
     private bool _allowExit;
@@ -141,9 +145,21 @@ public partial class App : Application
                 : new SystemMicrophoneCapture(settings.Read(s => s.SystemMicrophoneId)),
             Vocabulary: () => dictionary.SanitizedVocabulary(),
             Formatter: formatter));
-        // Long press on the Search button: the quick menu with the latest phrases.
+        // The mouse as a microphone for other programs: its sound goes into a virtual audio cable; a dictation mutes it.
+        var mouseMic = new MouseMicrophoneBridge(hub, settings, () => coordinator.State.IsActive);
+        // Long press on the Search button: the quick menu with the quick commands and the latest phrases.
         var handler = new MouseActionHandler(coordinator, insertion, () => Dispatcher.BeginInvoke(new Action(OpenQuickMenu)));
-        var router = new MouseActionRouter((key, gesture) => settings.Read(s => s.Buttons).Resolve(key, gesture), handler.Handle)
+        QuickMenuController? menu = null;
+        var router = new MouseActionRouter((key, gesture) => settings.Read(s => s.Buttons).Resolve(key, gesture), (key, action, gesture) =>
+        {
+            // The menu is open: the Search button closes it instead of pressing Enter in the window the user works in.
+            if (menu is { IsOpen: true } && action is MouseAction.QuickPaste or MouseAction.PressEnter)
+            {
+                menu.Close();
+                return;
+            }
+            handler.Handle(key, action, gesture);
+        })
         {
             DoubleClickMs = settings.Read(s => s.DoubleClickMs),
             TestMode = settings.Read(s => s.ButtonTestMode),
@@ -191,8 +207,14 @@ public partial class App : Application
         _quickMenu = quickMenu;
         keyboardHook.MenuOpen = () => quickMenu.IsOpen;
         keyboardHook.MenuKey = quickMenu.HandleKey;
-        var ctx = new AppContext(paths, settings, history, hub, router, coordinator, insertion, tracker, pill, tray, sounds, engines, dictionary, retry, updates);
+        var ctx = new AppContext(paths, settings, history, hub, router, coordinator, insertion, tracker, pill, tray, sounds, engines, dictionary, retry, updates, mouseMic);
         _ctx = ctx;
+        menu = quickMenu;
+        mouseMic.Changed += () => Dispatcher.BeginInvoke(new Action(() =>
+        {
+            RefreshStatus();
+            ctx.MicPageChanged?.Invoke();
+        }));
         if (!demoRun)
             SingleInstance.ListenForActivation(
                 () => Dispatcher.BeginInvoke(new Action(() => ctx.OpenPage("history"))),
@@ -290,6 +312,13 @@ public partial class App : Application
             StartQuickMenuDemo(args);
             return;
         }
+        if (args.Contains("--demo-vmic"))
+        {
+            // The real mouse as a microphone for N seconds: nothing is inserted anywhere, what came out of the mouse
+            // and what the cable carried is written to --out.
+            StartMicDemo(args);
+            return;
+        }
         if (args.Contains("--demo-mouse"))
         {
             // Hands-free from the real mouse microphone for N seconds, text captured instead of inserted.
@@ -308,6 +337,10 @@ public partial class App : Application
                 s.Buttons.SecondaryHold = MouseAction.QuickPaste;
         }, save: true, nameof(AppSettings.QuickPasteMenuDefaultApplied));
         pill.Start();
+        // The microphone of the mouse for other programs: it opens by itself when the setting, the mouse and a cable allow it.
+        // (A test or screenshot copy shares the mouse with the real program and leaves its microphone alone.)
+        if (!demoRun)
+            mouseMic.Start();
         RefreshStatus();
         _ = StartupRecoveryAsync(retry);
         var retention = new DispatcherTimer { Interval = TimeSpan.FromHours(6) };
@@ -367,10 +400,34 @@ public partial class App : Application
                 return;
             }
             _onboardingStartStep = int.TryParse(ArgValue(args, "--onboarding"), out var step) ? step : 0;
+            // A settings page that is only to be drawn is laid out without its window ever being shown: nothing comes
+            // in front of the user's work and the focus stays where it is.
+            var drawnPage = ArgValue(args, "--render") is not null && !args.Contains("--onboarding") ? ArgValue(args, "--settings") : null;
             if (args.Contains("--onboarding"))
                 ctx.ShowOnboarding();
-            else if (ArgValue(args, "--settings") is { } page)
+            else if (ArgValue(args, "--settings") is { } page && drawnPage is null)
                 ctx.OpenPage(page);
+            if (drawnPage is { } hidden)
+            {
+                var hiddenWindow = new MainWindow(ctx);
+                hiddenWindow.Show(hidden);
+                var hiddenFile = Path.Combine(ArgValue(args, "--render")!, hidden + ".png");
+                Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+                {
+                    try
+                    {
+                        Screenshots.RenderWindow(hiddenWindow, hiddenFile);
+                        AppLog.Info($"screenshot: drew {hiddenFile} without showing the window");
+                    }
+                    catch (Exception e)
+                    {
+                        AppLog.Error($"screenshot: could not draw {hiddenFile}", e);
+                    }
+                    hiddenWindow.Close();
+                    Shutdown();
+                }));
+                return;
+            }
             if (ArgValue(args, "--render") is { } windowDir)
             {
                 // The window drawn by WPF itself, then the app closes. The window may stay covered by a maximized app in front the
@@ -596,7 +653,7 @@ public partial class App : Application
     {
         try
         {
-            _quickMenu?.Show(QuickEntries());
+            _quickMenu?.Show(QuickEntries(), QuickTiles());
         }
         catch (Exception e)
         {
@@ -604,8 +661,75 @@ public partial class App : Application
         }
     }
 
-    /// <summary>Shows the quick menu with the real history (sample lines when there is none); with --pick N chooses an entry
-    /// and writes the inserted text to --out. Nothing is inserted into real windows.</summary>
+    /// <summary>The cells of the quick menu: the standard commands, then the user's own one.</summary>
+    private List<QuickTile> QuickTiles()
+    {
+        var ctx = _ctx;
+        var settings = ctx.Settings;
+        var mic = ctx.MouseMic;
+        var active = ctx.Coordinator.State.IsActive;
+        var language = settings.Read(s => s.MicLinkLanguage);
+        var nextLanguage = language == "RU_RU" ? "EN_US" : "RU_RU";
+        var source = settings.Read(s => s.AudioSource);
+        return
+        [
+            new(T("Мышь-микрофон"), mic.ShortText, () => mic.SetEnabled(!mic.Enabled), mic.State == MouseMicState.On),
+            new(T("Диктовка без рук"), active ? T("идёт — остановить") : "", () => ctx.Coordinator.ToggleHandsFree(), active),
+            new(T("Вставить фразу"), "", () => _ = ctx.Coordinator.PasteLastAsync()),
+            new(T("История"), "", () => ctx.OpenPage("history")),
+            new(T("Язык"), "→ " + T(MicLinkOptions.LanguageName(nextLanguage)), () => SetLanguage(nextLanguage)),
+            new(T("Откуда звук"), source == AudioSource.MouseMic ? T("мышь") : T("компьютер"),
+                () => settings.Update(s => s.AudioSource = s.AudioSource == AudioSource.MouseMic ? AudioSource.SystemMic : AudioSource.MouseMic, save: true, nameof(AppSettings.AudioSource))),
+            new(T("Настройки"), "", () => ctx.OpenPage("general")),
+            CustomTile(settings.Read(s => s.CustomCommand)),
+        ];
+    }
+
+    private QuickTile CustomTile(QuickCommand command)
+    {
+        var label = command.Label.Trim().Length > 0 ? command.Label.Trim() : T("Своя команда");
+        if (command.Kind == QuickCommandKind.Disabled || command.Value.Trim().Length == 0)
+            return new QuickTile(label, T("назначить"), () => _ctx.OpenPage("mouse"));
+        return command.Kind switch
+        {
+            QuickCommandKind.Text => new QuickTile(label, T("вставить текст"), () => RunCustom(command)),
+            QuickCommandKind.Keys => new QuickTile(label, KeyCombo.Describe(command.Value), () => RunCustom(command)),
+            _ => new QuickTile(label, T("открыть"), () => RunCustom(command)),
+        };
+    }
+
+    private void RunCustom(QuickCommand command)
+    {
+        var value = command.Value.Trim();
+        switch (command.Kind)
+        {
+            case QuickCommandKind.Text:
+                var outcome = _ctx.Insertion.InsertText(value, _ctx.Foreground.LastUserWindow);
+                if (outcome != InsertOutcome.Inserted)
+                    _ctx.Coordinator.RaiseNotice(PillTexts.CopiedToClipboard, TimeSpan.FromSeconds(4), NoticeSound.Success);
+                break;
+            case QuickCommandKind.Keys:
+                var keys = KeyCombo.Parse(value);
+                if (keys is null || !KeyboardInput.SendCombo(keys))
+                    _ctx.Coordinator.RaiseNotice(T("Не понял, какие клавиши нажать: ") + value, TimeSpan.FromSeconds(4));
+                break;
+            case QuickCommandKind.Open:
+                try
+                {
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(value) { UseShellExecute = true });
+                }
+                catch (Exception e)
+                {
+                    AppLog.Warn("quick command: open — " + e.Message);
+                    _ctx.Coordinator.RaiseNotice(T("Не удалось открыть: ") + value, TimeSpan.FromSeconds(4));
+                }
+                break;
+        }
+    }
+
+    /// <summary>Shows the quick menu with sample cells and phrases (never the user's own history or clipboard); with
+    /// --pick N chooses a phrase and with --pick-tile N a cell, and writes what was chosen to --out. Nothing is
+    /// inserted into real windows and no command runs.</summary>
     private void StartQuickMenuDemo(string[] args)
     {
         _ctx.Settings.Update(s => s.HasCompletedOnboarding = true, save: false);
@@ -615,16 +739,24 @@ public partial class App : Application
             written.TrySetResult(text);
             return InsertOutcome.Inserted;
         };
+        var picking = args.Contains("--pick-tile");
+        _quickMenu.TileOverride = index =>
+        {
+            written.TrySetResult($"cell {index + 1}");
+            return true;
+        };
         Dispatcher.BeginInvoke(new Action(async () =>
         {
-            // Sample lines only: the demo must not read the user's real history or clipboard.
-            var entries = SampleData.QuickMenu();
-            _quickMenu.Show(entries);
-            if (args.Contains("--pick"))
+            _quickMenu.Show(SampleData.QuickMenu(), picking ? QuickTiles() : SampleData.QuickTiles());
+            if (args.Contains("--pick") || picking)
             {
-                var pick = int.TryParse(args[Array.IndexOf(args, "--pick") + 1], out var n) ? Math.Clamp(n, 1, entries.Count) : 1;
+                var flag = picking ? "--pick-tile" : "--pick";
+                var pick = int.TryParse(args[Array.IndexOf(args, flag) + 1], out var n) ? Math.Max(1, n) : 1;
                 await Task.Delay(1500);
-                _quickMenu.HandleKey((ushort)(0x30 + pick));
+                if (picking)
+                    _quickMenu.ChooseTile(pick - 1);
+                else
+                    _quickMenu.HandleKey((ushort)(0x30 + pick));
                 var done = await Task.WhenAny(written.Task, Task.Delay(5000));
                 if (done == written.Task)
                 {
@@ -640,6 +772,73 @@ public partial class App : Application
                 return;
             }
             await Task.Delay(6000);
+            Shutdown();
+        }), DispatcherPriority.ApplicationIdle);
+    }
+
+    /// <summary>The real mouse as a microphone for other programs for a few seconds: the bridge runs with the real
+    /// mouse and the real cable, a recorder listens on the cable's microphone, and the numbers go to --out.</summary>
+    private void StartMicDemo(string[] args)
+    {
+        var index = Array.IndexOf(args, "--demo-vmic");
+        var seconds = index + 1 < args.Length && int.TryParse(args[index + 1], out var n) ? n : 6;
+        var outPath = args.Contains("--out") ? args[Array.IndexOf(args, "--out") + 1] : "";
+        _ctx.Settings.Update(s => s.HasCompletedOnboarding = true, save: false);
+        _ctx.Settings.Update(s => s.MouseMicForAppsDefault = false, save: false);      // the demo never changes the defaults
+        Dispatcher.BeginInvoke(new Action(async () =>
+        {
+            var bridge = _ctx.MouseMic;
+            bridge.Start();
+            await Task.Delay(1500);
+            var cable = bridge.Cable;
+            var lines = new List<string>
+            {
+                $"mouse connected: {_ctx.Mouse.IsConnected}",
+                $"cable: {(cable is null ? "none" : cable.Kind + " / " + cable.MicrophoneName)}",
+            };
+            var recorded = new MemoryStream();
+            WasapiCapture? recorder = null;
+            using var enumerator = OperatingSystem.IsWindows() ? new MMDeviceEnumerator() : null;
+            MMDevice? microphone = cable is null ? null : enumerator?.GetDevice(cable.Capture.Id);
+            if (microphone is not null)
+            {
+                recorder = new WasapiCapture(microphone);
+                recorder.DataAvailable += (_, e) => recorded.Write(e.Buffer, 0, e.BytesRecorded);
+                recorder.StartRecording();
+            }
+            var peakLevel = 0f;
+            var clock = Stopwatch.StartNew();
+            while (clock.Elapsed.TotalSeconds < seconds)
+            {
+                peakLevel = Math.Max(peakLevel, bridge.Level);
+                await Task.Delay(20);
+            }
+            recorder?.StopRecording();
+            await Task.Delay(300);
+            var bytes = recorded.ToArray();
+            var format = recorder?.WaveFormat;
+            double peak = 0, sum = 0;
+            long count = 0;
+            if (format is not null)
+            {
+                var frameSize = Math.Max(1, format.Channels * format.BitsPerSample / 8);
+                for (var i = 0; i + frameSize <= bytes.Length; i += frameSize)
+                {
+                    var v = format.Encoding == WaveFormatEncoding.IeeeFloat ? BitConverter.ToSingle(bytes, i) : BitConverter.ToInt16(bytes, i) / 32768.0;
+                    peak = Math.Max(peak, Math.Abs(v));
+                    sum += v * v;
+                    count++;
+                }
+            }
+            lines.Add($"state: {bridge.State} - {bridge.StateText}");
+            lines.Add($"frames from the mouse: {bridge.FramesIn}; peak level {peakLevel:F3}; cable underruns {bridge.Underruns}, dropped {bridge.DroppedBytes} B");
+            lines.Add($"recorded from the microphone of the cable: {count} samples in {format}; peak {peak:F3}, rms {(count > 0 ? Math.Sqrt(sum / count) : 0):F4}");
+            if (outPath.Length > 0)
+                await File.WriteAllTextAsync(outPath, string.Join(Environment.NewLine, lines));
+            AppLog.Info("DEMO vmic: " + string.Join(" | ", lines));
+            microphone?.Dispose();
+            recorder?.Dispose();
+            bridge.Dispose();
             Shutdown();
         }), DispatcherPriority.ApplicationIdle);
     }
@@ -673,6 +872,11 @@ public partial class App : Application
         menu.Items.Add(new Separator());
         _handsFreeItem = new MenuItem { Header = T("Диктовка без рук"), Command = new RelayCommand(() => ctx.Coordinator.ToggleHandsFree()) };
         menu.Items.Add(_handsFreeItem);
+        // The mouse as a microphone for other programs: on/off in one click, the state in the header of the item.
+        _mouseMicItem = new MenuItem { IsCheckable = true, Command = new RelayCommand(() => ctx.MouseMic.SetEnabled(!ctx.MouseMic.Enabled)) };
+        menu.Items.Add(_mouseMicItem);
+        _installMicItem = new MenuItem { Header = T("Установить микрофон VB-CABLE…"), Command = new RelayCommand(() => ctx.OpenPage("mic4apps")) };
+        menu.Items.Add(_installMicItem);
         menu.Items.Add(new MenuItem { Header = T("Вставить последнюю фразу"), Command = new RelayCommand(() => _ = ctx.Coordinator.PasteLastAsync()) });
         menu.Items.Add(new MenuItem { Header = T("История…"), Command = new RelayCommand(() => ctx.OpenPage("history")) });
         menu.Items.Add(new MenuItem { Header = T("Последние фразы…"), Command = new RelayCommand(OpenQuickMenu) });
@@ -834,6 +1038,11 @@ public partial class App : Application
         _statusItem.Header = _ctx.StatusLine;
         var recording = _ctx.Coordinator.State.Kind is DictationStateKind.Warming or DictationStateKind.Recording;
         _handsFreeItem.Header = recording ? T("Остановить и вставить текст") : T("Диктовка без рук");
+        // The mouse as a microphone for other programs: checked = on; the state in the header.
+        var mic = _ctx.MouseMic;
+        _mouseMicItem.IsChecked = mic.Enabled;
+        _mouseMicItem.Header = mic.Enabled ? T("Мышь — микрофон для программ") + " · " + mic.ShortText : T("Мышь — микрофон для программ");
+        _installMicItem.Visibility = mic.Cable?.IsVbCable == true ? Visibility.Collapsed : Visibility.Visible;
         var language = _ctx.Settings.Read(s => s.MicLinkLanguage);
         foreach (var (code, item) in _languageItems)
             item.IsChecked = code == language;
@@ -863,6 +1072,7 @@ public partial class App : Application
         try
         {
             _ctx?.Tray.Dispose();
+            _ctx?.MouseMic.Dispose();       // closes the microphone of the mouse and gives the default microphone back
             _ctx?.Mouse.Dispose();
             _keyboardHook?.Dispose();
             _quickMenu?.Close();

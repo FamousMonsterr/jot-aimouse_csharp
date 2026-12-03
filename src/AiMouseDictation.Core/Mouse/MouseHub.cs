@@ -147,8 +147,9 @@ public sealed class MouseHub : IDisposable
         return false;
     }
 
-    /// <summary>Sends a command report to the mouse. False when no writable mouse is connected.</summary>
-    public bool TrySendCommand(byte op)
+    /// <summary>Sends a command report to the mouse. False when no writable mouse is connected. A command that is
+    /// sent over and over (keeping the microphone open) is not written to the log every time.</summary>
+    public bool TrySendCommand(byte op, bool log = true)
     {
         HidFile? file;
         int len;
@@ -162,7 +163,8 @@ public sealed class MouseHub : IDisposable
         try
         {
             var ok = file.Write(MouseProtocol.BuildCommand(op, len));
-            AppLog.Info($"command 0x{op:X2} -> {(ok ? "sent" : "failed")}");
+            if (log)
+                AppLog.Info($"command 0x{op:X2} -> {(ok ? "sent" : "failed")}");
             return ok;
         }
         catch (Exception e)

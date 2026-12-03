@@ -10,6 +10,20 @@ public static class SampleData
 {
     private static QuickMenuEntry Entry(string text, string hint) => new(text, text, hint);
 
+    /// <summary>The cells of the quick menu in the pictures and the demo: what the real menu shows when everything
+    /// is in its usual state (nothing runs when they are clicked).</summary>
+    public static List<QuickTile> QuickTiles() =>
+    [
+        new(T("Мышь-микрофон"), T("вкл."), () => { }, Emphasized: true),
+        new(T("Диктовка без рук"), "", () => { }),
+        new(T("Вставить фразу"), "", () => { }),
+        new(T("История"), "", () => { }),
+        new(T("Язык"), "→ " + T("Английский"), () => { }),
+        new(T("Откуда звук"), T("мышь"), () => { }),
+        new(T("Настройки"), "", () => { }),
+        new(T("Своя команда"), T("назначить"), () => { }),
+    ];
+
     /// <summary>What the pill shows while the user is still speaking, and once the phrase is complete.</summary>
     public static string Draft() => T("давай созвонимся в час… нет, лучше в два часа, и напомни ему про отчёт по проекту");
     public static string Final() => T("давай созвонимся в два часа и напомни ему про отчёт по проекту");
