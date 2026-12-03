@@ -20,7 +20,7 @@ New-Item -ItemType Directory -Force -Path $render | Out-Null
 
 # One short run of the app per picture: the arguments, and the file the app writes.
 $shots = @(
-  @{ Args = @(); Files = @("pill-states.png", "quick-menu.png") },
+  @{ Args = @(); Files = @("pill-states.png", "quick-menu.png", "quick-menu-phrases.png") },
   @{ Args = @("--settings", "history"); Files = @("history.png") },
   @{ Args = @("--settings", "general"); Files = @("general.png") },
   @{ Args = @("--settings", "dictation"); Files = @("dictation.png") },

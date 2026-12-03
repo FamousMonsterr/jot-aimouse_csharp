@@ -7,6 +7,7 @@ using AiMouseDictation.Core.Dictionary;
 using AiMouseDictation.Core.Localization;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using System.Windows.Threading;
 using AiMouseDictation.App.Pill;
 using AiMouseDictation.App.Platform;
@@ -41,6 +42,8 @@ public partial class App : Application
     private KeyboardHook? _keyboardHook;
     private SystemMicrophoneCapture.DefaultDeviceWatcher? _microphoneWatcher;
     private QuickMenuController? _quickMenu;
+    /// <summary>What the router does with a button (the checks of the quick menu drive it without the mouse).</summary>
+    private Action<MouseKey, MouseAction, MouseGesture>? _route;
     private MenuItem _statusItem = null!;
     private MenuItem _handsFreeItem = null!;
     private MenuItem _mouseMicItem = null!;
@@ -170,16 +173,27 @@ public partial class App : Application
         // Long press on the Search button: the quick menu with the quick commands and the latest phrases.
         var handler = new MouseActionHandler(coordinator, insertion, () => Dispatcher.BeginInvoke(new Action(OpenQuickMenu)));
         QuickMenuController? menu = null;
-        var router = new MouseActionRouter((key, gesture) => settings.Read(s => s.Buttons).Resolve(key, gesture), (key, action, gesture) =>
+        void Route(MouseKey key, MouseAction action, MouseGesture gesture)
         {
-            // The menu is open: the Search button closes it instead of pressing Enter in the window the user works in.
-            if (menu is { IsOpen: true } && action is MouseAction.QuickPaste or MouseAction.PressEnter)
+            // The menu is open. The release of the very press that opened it changes nothing. A new press of the
+            // Search button closes it (a second hold never opens a second menu), and a click of it closes it instead
+            // of pressing Enter in the window the user works in. Any other press closes it and goes on (a dictation).
+            if (menu is { IsOpen: true })
             {
-                menu.Close();
-                return;
+                if (action is MouseAction.QuickPaste or MouseAction.PressEnter)
+                {
+                    if (gesture == MouseGesture.HoldUp)
+                        return;
+                    menu.Close();
+                    return;
+                }
+                if (gesture == MouseGesture.HoldDown)
+                    menu.Close();
             }
             handler.Handle(key, action, gesture);
-        })
+        }
+        _route = Route;
+        var router = new MouseActionRouter((key, gesture) => settings.Read(s => s.Buttons).Resolve(key, gesture), Route)
         {
             DoubleClickMs = settings.Read(s => s.DoubleClickMs),
             TestMode = settings.Read(s => s.ButtonTestMode),
@@ -329,7 +343,10 @@ public partial class App : Application
         }
         if (args.Contains("--demo-quickmenu"))
         {
-            StartQuickMenuDemo(args);
+            if (args.Contains("--router-test"))
+                StartQuickMenuRouterTest(args);
+            else
+                StartQuickMenuDemo(args);
             return;
         }
         if (args.Contains("--demo-vmic"))
@@ -799,6 +816,142 @@ public partial class App : Application
                 return;
             }
             await Task.Delay(6000);
+            Shutdown();
+        }), DispatcherPriority.ApplicationIdle);
+    }
+
+    /// <summary>The quick menu the way the buttons drive it, without the mouse: Search is held and released from a
+    /// thread of the pool (as the router does it) — the menu must stay after the release, and a second hold must
+    /// close it; clicks are posted to the menu's own window (a cell, the «×», the header of the phrases, a phrase);
+    /// a click elsewhere and the timeout close it; no menu window may be left on the screen. The menu is shown in a
+    /// corner of the screen for some ten seconds and takes the focus from nobody; nothing is inserted anywhere and
+    /// no command runs. The report goes to --out; the exit code tells whether everything held.</summary>
+    private void StartQuickMenuRouterTest(string[] args)
+    {
+        var menu = _quickMenu!;
+        var taken = "";
+        menu.InsertOverride = (text, _) =>
+        {
+            taken = text;
+            return InsertOutcome.Inserted;
+        };
+        menu.TileOverride = index =>
+        {
+            taken = $"cell {index + 1}";
+            return true;
+        };
+        // `--off-screen`: the window is beyond every screen (the user is at the computer and must not be disturbed);
+        // otherwise a corner of the screen, where a real click would be checked to reach the window.
+        var area = Screens.ForCursor();
+        menu.OffScreen = args.Contains("--off-screen");
+        var realPointer = args.Contains("--real-pointer");
+        menu.WatchClicks = false;        // the user's own clicks must not close the menu being checked
+        menu.Placement = menu.OffScreen ? (30000, 30000) : (area.Right - 8 - (int)(QuickMenuView.Width * area.Scale), area.Bottom - 8 - (int)(270 * area.Scale));
+        Dispatcher.BeginInvoke(new Action(async () =>
+        {
+            var report = new List<string>();
+            var failed = 0;
+            void Check(bool held, string what, string detail = "")
+            {
+                if (!held)
+                    failed++;
+                report.Add((held ? "ok   " : "FAIL ") + what + (held || detail.Length == 0 ? "" : " — " + detail));
+            }
+            async Task Press(MouseGesture gesture, int wait = 600)
+            {
+                await Task.Run(() => _route!(MouseKey.Secondary, MouseAction.QuickPaste, gesture));     // a thread of the pool, as the router acts
+                await Task.Delay(wait);
+            }
+            // A click posted to the menu's own window at this point of it; tells whether a real click there would reach it.
+            // A click on the menu at this point of it. With --real-pointer it is a true click of the pointer (the
+            // pointer is put back afterwards; only when the user is away); otherwise the menu is pressed the way its
+            // click handler does it — WPF ignores mouse messages of a window the pointer is not over. Tells whether a
+            // real click there would reach the menu: the drawn menu must be hit at that point, and nothing above it.
+            async Task<bool> Click(Point where)
+            {
+                if (menu.Window is not { View: { } view } window)
+                {
+                    Check(false, "the menu is open for a click", $"open={menu.IsOpen}");
+                    return false;
+                }
+                var drawn = VisualTreeHelper.HitTest(view, where)?.VisualHit == view;
+                if (!drawn)
+                    Check(false, "the drawn menu is hit at the point of the click", $"{where}");
+                if (realPointer)
+                {
+                    var (moves, downs) = (view.DebugMoves, view.DebugDowns);
+                    var what = "the point is not on the drawn menu";
+                    var clicked = false;
+                    if (drawn)
+                        (clicked, what) = await MenuProbe.RealClickAsync(window.Handle, where);
+                    report.Add($"     click: {what}; the menu got {view.DebugMoves - moves} moves, {view.DebugDowns - downs} presses");
+                    return clicked;
+                }
+                var reaches = menu.OffScreen || MenuProbe.WindowIsOnTopAt(window.Handle, where);
+                view.Press(where);
+                return drawn && reaches;
+            }
+
+            await Press(MouseGesture.HoldDown);
+            Check(menu.IsOpen, "Search held: the menu opens", $"open={menu.IsOpen}");
+            await Press(MouseGesture.HoldUp, 500);
+            Check(menu.IsOpen, "Search released: the menu stays");
+            Check(MenuProbe.WindowsOnScreen() == 1, "one menu window on the screen", $"{MenuProbe.WindowsOnScreen()}");
+            await Press(MouseGesture.HoldDown, 500);
+            Check(!menu.IsOpen, "Search held again: the menu closes");
+            Check(MenuProbe.WindowsOnScreen() == 0, "no menu window left on the screen", $"{MenuProbe.WindowsOnScreen()}");
+
+            await Press(MouseGesture.HoldDown);
+            var reaches = await Click(new Point(QuickMenuView.TileRect(2).Left + QuickMenuView.TileWidth / 2, QuickMenuView.TileRect(2).Top + QuickMenuView.TileHeight / 2));
+            Check(reaches, menu.OffScreen ? "a click on a cell is posted to the menu's own window" : "nothing is above the menu: a real click on a cell would reach it");
+            await Task.Delay(500);
+            Check(taken == "cell 3" && !menu.IsOpen, "a click on a cell runs it and closes the menu", $"got «{taken}»");
+
+            await Press(MouseGesture.HoldDown);
+            taken = "";
+            await Click(menu.Window?.View.CenterOfClose ?? default);
+            await Task.Delay(500);
+            Check(taken == "" && !menu.IsOpen, "the «×» closes the menu");
+
+            await Press(MouseGesture.HoldDown);
+            var view = menu.Window?.View;
+            var folded = WindowInterop.GetRect(menu.WindowHandle)?.Height ?? 0;
+            if (view is null)
+            {
+                Check(false, "the menu is open for the phrases", $"open={menu.IsOpen}");
+                view = new QuickMenuView();
+                view.SetItems(SampleData.QuickMenu(), SampleData.QuickTiles());
+            }
+            Check(!view.PhrasesOpen, "the latest phrases start folded");
+            await Click(view.CenterOfHeader);
+            await Task.Delay(700);
+            var handle = menu.WindowHandle;
+            var unfolded = WindowInterop.GetRect(handle)?.Height ?? 0;
+            Check(view.PhrasesOpen && unfolded > folded + 100, "a click on the header unfolds the phrases", $"{folded} → {unfolded} px");
+            var rect = WindowInterop.GetRect(handle) ?? default;
+            var screen = Screens.ForWindow(handle);
+            Check(menu.OffScreen || (rect.Top >= screen.Top && rect.Top + rect.Height <= screen.Bottom), "the unfolded menu stays whole on the screen", $"{rect.Top}..{rect.Top + rect.Height} of {screen.Top}..{screen.Bottom}");
+            await Click(view.CenterOfRow(0));
+            await Task.Delay(500);
+            Check(taken.Length > 0 && taken != "cell 3" && !menu.IsOpen, "a click on a phrase takes it and closes the menu", $"got «{taken}»");
+
+            await Press(MouseGesture.HoldDown);
+            menu.ClickElsewhere(0, 0);
+            await Task.Delay(500);
+            Check(!menu.IsOpen, "a click elsewhere closes the menu");
+
+            menu.Timeout = TimeSpan.FromMilliseconds(1500);
+            await Press(MouseGesture.HoldDown, 300);
+            Check(menu.IsOpen, "the menu opens once more");
+            await Task.Delay(2200);
+            Check(!menu.IsOpen, "the timeout closes the menu");
+            Check(MenuProbe.WindowsOnScreen() == 0, "at the end no menu window is on the screen", $"{MenuProbe.WindowsOnScreen()}");
+
+            report.Insert(0, $"quick menu router test: {report.Count(line => line.StartsWith("ok"))} held, {failed} failed");
+            if (args.Contains("--out"))
+                await File.WriteAllTextAsync(args[Array.IndexOf(args, "--out") + 1], string.Join(Environment.NewLine, report));
+            AppLog.Info(string.Join(" | ", report));
+            Environment.ExitCode = failed == 0 ? 0 : 1;
             Shutdown();
         }), DispatcherPriority.ApplicationIdle);
     }

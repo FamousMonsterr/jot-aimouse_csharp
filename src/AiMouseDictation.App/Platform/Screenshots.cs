@@ -58,7 +58,9 @@ public static class Screenshots
 
         var menu = new QuickMenuView();
         menu.SetItems(SampleData.QuickMenu(), SampleData.QuickTiles());
-        Save(Snap(menu), Path.Combine(dir, "quick-menu.png"));
+        Save(Snap(menu), Path.Combine(dir, "quick-menu.png"));            // as it opens: the phrases folded
+        menu.TogglePhrases();
+        Save(Snap(menu), Path.Combine(dir, "quick-menu-phrases.png"));    // the phrases unfolded
     }
 
     /// <summary>A window of the app as WPF itself draws its client area (with its padding, without the system frame). Independent
