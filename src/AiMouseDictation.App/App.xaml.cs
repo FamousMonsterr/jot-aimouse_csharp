@@ -777,6 +777,7 @@ public partial class App : Application
     private void StartQuickMenuDemo(string[] args)
     {
         _ctx.Settings.Update(s => s.HasCompletedOnboarding = true, save: false);
+        _keyboardHook.MenuOpen = () => false;      // a demo copy shares the keyboard with the user: their keys never close its menu
         var written = new TaskCompletionSource<string>();
         _quickMenu!.InsertOverride = (text, _) =>
         {
@@ -840,6 +841,7 @@ public partial class App : Application
             taken = $"cell {index + 1}";
             return true;
         };
+        _keyboardHook.MenuOpen = () => false;      // the user's keys must not close the menu being checked
         // `--off-screen`: the window is beyond every screen (the user is at the computer and must not be disturbed);
         // otherwise a corner of the screen, where a real click would be checked to reach the window.
         var area = Screens.ForCursor();
