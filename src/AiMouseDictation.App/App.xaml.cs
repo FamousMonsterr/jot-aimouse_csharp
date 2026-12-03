@@ -248,7 +248,10 @@ public partial class App : Application
         coordinator.StateChanged += (_, state) => Dispatcher.BeginInvoke(() =>
         {
             if (state.Kind == DictationStateKind.Warming)
+            {
                 quickMenu.Close();               // a new dictation dismisses the menu
+                Task.Run(FocusedInput.WarmForeground);     // ...and asks the window in front for its input field while the user speaks
+            }
             RefreshStatus();
         });
 
@@ -314,6 +317,18 @@ public partial class App : Application
         var updateTimer = new DispatcherTimer { Interval = TimeSpan.FromHours(6) };
         updateTimer.Tick += (_, _) => _ = updates.CheckAsync(automatic: true);
         updateTimer.Start();
+        // The graphics objects of this process (GDI/USER), written to the log every 10 minutes: a program that once ran out
+        // of them could neither draw nor open a window, and nothing said why.
+        var budgetTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(10) };
+        budgetTimer.Tick += (_, _) => AppLog.Info("resources: " + GuiBudget.Describe());
+        budgetTimer.Start();
+        AppLog.Info("resources: " + GuiBudget.Describe());
+        // Chromium (Electron apps such as the desktop chat one, Edge, Chrome) takes the accessibility tree of a window down
+        // after a few minutes without a single ask, and the next dictation then finds no input field. One ask every 3,5
+        // minutes keeps it up for the window in front.
+        var keepAlive = new DispatcherTimer { Interval = TimeSpan.FromSeconds(210) };
+        keepAlive.Tick += (_, _) => _ = Task.Run(FocusedInput.KeepAlive);
+        keepAlive.Start();
         _ = Task.Delay(TimeSpan.FromSeconds(20)).ContinueWith(_ => updates.CheckAsync(automatic: true), TaskScheduler.Default);
         if (shots)
         {
@@ -323,6 +338,19 @@ public partial class App : Application
                 s.HasCompletedOnboarding = true;
                 s.MicLinkLanguage = Text.IsEnglish ? "EN_US" : "RU_RU";       // the dictation language of the pictures follows the interface one
             }, save: false);
+            if (ArgValue(args, "--probe-search") is { } searchOut)
+            {
+                // A test asks for it: after `--probe-delay` milliseconds look for the input field of the window
+                // `--probe-window <handle in hex>` (which may stay behind everything) and write what was found. Nothing is focused.
+                Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(async () =>
+                {
+                    await Task.Delay(int.TryParse(ArgValue(args, "--probe-delay"), out var probeDelay) ? probeDelay : 3000);
+                    var target = Convert.ToInt64(ArgValue(args, "--probe-window") ?? "0", 16);
+                    File.WriteAllText(searchOut, FocusedInput.ProbeSearch((nint)target));
+                    Shutdown();
+                }));
+                return;
+            }
             if (ArgValue(args, "--focus-restore-probe") is { } probeOut)
             {
                 // A test asks for it: after `--probe-delay` milliseconds put the focus back into the last input field of the

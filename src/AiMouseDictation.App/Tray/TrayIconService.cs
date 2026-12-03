@@ -1,7 +1,11 @@
 using AiMouseDictation.App.Pill;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using AiMouseDictation.App.Design;
 using Hardcodet.Wpf.TaskbarNotification;
@@ -32,10 +36,17 @@ public sealed class TrayIconService : IDisposable
     ];
 
     private readonly DispatcherTimer _timer = new();
-    private readonly Dictionary<string, DrawingImage> _cache = [];
+    /// <summary>The animation frames as ready-made native icons, one per frame: the tray is given them by turn.</summary>
+    private readonly Dictionary<string, System.Drawing.Icon> _frames = [];
+    /// <summary>Frames of a theme that is no longer in use. They are disposed with the tray: the one last handed to the
+    /// tray must stay alive.</summary>
+    private readonly List<System.Drawing.Icon> _retired = [];
     private TrayVisual _visual = TrayVisual.Idle;
     private int _frame;
     private int _listeningIndex = 1;
+
+    [DllImport("user32.dll")]
+    private static extern int GetSystemMetrics(int index);
 
     public TaskbarIcon Icon { get; } = new();
 
@@ -43,7 +54,12 @@ public sealed class TrayIconService : IDisposable
     {
         Icon.ToolTipText = T("Диктовка AiMouse");
         _timer.Tick += (_, _) => Step();
-        Theme.Changed += () => { _cache.Clear(); Apply(); };
+        Theme.Changed += () =>
+        {
+            _retired.AddRange(_frames.Values);
+            _frames.Clear();
+            Apply();
+        };
         Apply();
     }
 
@@ -67,10 +83,10 @@ public sealed class TrayIconService : IDisposable
     }
     private bool _testMode;
 
-    private DrawingImage Render(double[] bars, double alpha)
+    private System.Drawing.Icon Render(double[] bars, double alpha)
     {
         var key = $"{string.Join(',', bars)}|{alpha:0.00}|{Theme.IsDark}|{_testMode}";
-        if (_cache.TryGetValue(key, out var cached))
+        if (_frames.TryGetValue(key, out var cached))
             return cached;
         var glyph = Theme.IsDark ? Colors.White : Colors.Black;
         var group = new DrawingGroup();
@@ -91,10 +107,59 @@ public sealed class TrayIconService : IDisposable
                 new SolidColorBrush(Color.FromArgb(255, 0xE8, 0x8B, 0x2A)), null,
                 new EllipseGeometry(new Point(17.2, 3.8), 2.6, 2.6)));
         group.Freeze();
-        var image = new DrawingImage(group);
-        image.Freeze();
-        _cache[key] = image;
-        return image;
+        var icon = ToNativeIcon(group);
+        _frames[key] = icon;
+        return icon;
+    }
+
+    /// <summary>
+    /// The drawing as a native icon, made once. The tray control builds a new icon whenever its image source changes:
+    /// four GDI objects and one icon handle for every animation frame, given back only when the garbage collector
+    /// reached them. After a day of dictations the program had all 10 000 GDI objects Windows allows a process,
+    /// and from then on nothing could be drawn and no window opened. Ready-made icons are only handed over.
+    /// </summary>
+    private static System.Drawing.Icon ToNativeIcon(DrawingGroup drawing)
+    {
+        var size = Math.Max(16, GetSystemMetrics(49));             // SM_CXSMICON: the tray's icon size at this display scaling
+        var bounds = drawing.Bounds;
+        if (bounds.IsEmpty)
+            bounds = new Rect(0, 0, 18, 18);
+        var scale = size / Math.Max(bounds.Width, bounds.Height);
+        var visual = new DrawingVisual();
+        using (var dc = visual.RenderOpen())
+        {
+            dc.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, size, size));
+            dc.PushTransform(new TranslateTransform((size - bounds.Width * scale) / 2 - bounds.X * scale, (size - bounds.Height * scale) / 2 - bounds.Y * scale));
+            dc.PushTransform(new ScaleTransform(scale, scale));
+            dc.DrawDrawing(drawing);
+            dc.Pop();
+            dc.Pop();
+        }
+        var bitmap = new RenderTargetBitmap(size, size, 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(visual);
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(bitmap));
+        using var png = new MemoryStream();
+        encoder.Save(png);
+        // An .ico file with one PNG inside — the form Windows keeps its own icons in. System.Drawing reads it and owns the handle.
+        using var ico = new MemoryStream();
+        using (var writer = new BinaryWriter(ico, Encoding.UTF8, leaveOpen: true))
+        {
+            writer.Write((ushort)0);
+            writer.Write((ushort)1);                                // an icon, not a cursor
+            writer.Write((ushort)1);                                // one image
+            writer.Write((byte)size);
+            writer.Write((byte)size);
+            writer.Write((byte)0);                                  // colours in the palette, reserved
+            writer.Write((byte)0);
+            writer.Write((ushort)1);                                // colour planes, bits per pixel
+            writer.Write((ushort)32);
+            writer.Write((int)png.Length);
+            writer.Write(6 + 16);                                   // the image starts after the header and its entry
+            writer.Write(png.GetBuffer(), 0, (int)png.Length);
+        }
+        ico.Position = 0;
+        return new System.Drawing.Icon(ico);
     }
 
     public void SetVisual(TrayVisual visual)
@@ -106,7 +171,7 @@ public sealed class TrayIconService : IDisposable
 
     private void Apply()
     {
-        Icon.IconSource = _visual switch
+        Icon.Icon = _visual switch
         {
             TrayVisual.Listening => Render(ListeningFrames[_frame % ListeningFrames.Length], 1.0),
             TrayVisual.Processing => Render(ProcessingFrames[_frame % ProcessingFrames.Length], 1.0),
@@ -140,6 +205,10 @@ public sealed class TrayIconService : IDisposable
     public void Dispose()
     {
         _timer.Stop();
-        Icon.Dispose();
+        Icon.Dispose();                                             // the tray lets go of the icon it was given
+        foreach (var icon in _frames.Values.Concat(_retired))
+            icon.Dispose();
+        _frames.Clear();
+        _retired.Clear();
     }
 }

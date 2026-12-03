@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Automation;
@@ -135,6 +136,110 @@ public static class FocusedInput
         }
     }
 
+    private const int WarmBudgetMs = 1500;
+
+    /// <summary>
+    /// Called when a dictation starts. Chromium — Electron apps such as desktop chats, Edge, Chrome — gives a window
+    /// its accessibility tree only while somebody keeps asking for it: after a pause the first ask finds no field.
+    /// The window in front is asked while the user is still speaking, and the field found is remembered for the
+    /// moment the text arrives. Nothing is focused here.
+    /// </summary>
+    public static void WarmForeground()
+    {
+        try
+        {
+            var window = GetForegroundWindow();
+            if (window == 0 || !IsChromium(window))
+                return;
+            lock (LastTextField)
+            {
+                if (LastTextField.TryGetValue(window, out var known) && IsAlive(known.Element))
+                    return;                                   // still there: the ask itself was made just now
+            }
+            var clock = Stopwatch.StartNew();
+            for (var attempt = 1; ; attempt++)
+            {
+                var found = Search(window, $"warm-up {attempt}, {clock.ElapsedMilliseconds} ms");
+                if (found is not null)
+                {
+                    GetWindowThreadProcessId(window, out var pid);
+                    lock (LastTextField)
+                        LastTextField[window] = new Remembered(found, (int)pid, DateTime.UtcNow);
+                    AppLog.Info($"focus: warm-up: the input field of 0x{window:X} is known ({clock.ElapsedMilliseconds} ms)");
+                    return;
+                }
+                if (clock.ElapsedMilliseconds + SearchStepMs >= WarmBudgetMs)
+                    break;
+                Thread.Sleep(SearchStepMs);
+                Touch(window);
+            }
+            AppLog.Info($"focus: warm-up: no input field in the window in front (0x{window:X}) after {clock.ElapsedMilliseconds} ms");
+        }
+        catch (Exception e)
+        {
+            AppLog.Info($"focus: warm-up: {e.GetType().Name}");
+        }
+    }
+
+    /// <summary>
+    /// Now and then while the program runs: a property of the field remembered for the window in front is read. That
+    /// one ask is enough for Chromium to keep the tree up; without it the tree is taken down after a few minutes of
+    /// silence and the next dictation has to wait for it.
+    /// </summary>
+    public static void KeepAlive()
+    {
+        try
+        {
+            var window = GetForegroundWindow();
+            if (window == 0)
+                return;
+            lock (LastTextField)
+            {
+                if (!LastTextField.TryGetValue(window, out var known))
+                    return;
+                GetWindowThreadProcessId(window, out var pid);
+                if (pid != known.ProcessId || !IsAlive(known.Element))
+                    LastTextField.Remove(window);             // it went away: the next dictation looks for another
+            }
+        }
+        catch (Exception e)
+        {
+            AppLog.Info($"focus: keep-alive: {e.GetType().Name}");
+        }
+    }
+
+    /// <summary>Can the field still be read? (A field of a window whose accessibility tree is down answers nothing.)</summary>
+    private static bool IsAlive(AutomationElement element)
+    {
+        try
+        {
+            _ = element.Current.ClassName;
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>For a check: asks the given window for its input field the way the warm-up does, and says what came of it.
+    /// Nothing is focused: a window of a test can stay behind everything.</summary>
+    public static string ProbeSearch(nint window)
+    {
+        var clock = Stopwatch.StartNew();
+        var found = Search(window, "probe");
+        string what;
+        try
+        {
+            what = found is null ? "nothing" : $"{found.Current.ControlType.ProgrammaticName} class '{found.Current.ClassName}' focusable={found.Current.IsKeyboardFocusable}";
+        }
+        catch (Exception e)
+        {
+            what = "a field that would not answer: " + e.GetType().Name;
+        }
+        return $"{found is not null} in {clock.ElapsedMilliseconds} ms: {what}";
+    }
+
     /// <summary>
     /// Puts the keyboard focus into the input field of the window in front: the one the user last worked in or — when
     /// nothing is remembered for this window, as with a user who dictates without ever clicking into the field — the field
@@ -143,39 +248,32 @@ public static class FocusedInput
     /// </summary>
     public static bool TryFocusInputField()
     {
+        var window = GetForegroundWindow();
+        if (window == 0)
+            return false;
         try
         {
-            var window = GetForegroundWindow();
-            if (window == 0)
-                return false;
-            Remembered? remembered = null;
-            lock (LastTextField)
-            {
-                if (LastTextField.TryGetValue(window, out var known) && (DateTime.UtcNow - known.At).TotalMinutes <= KeepMinutes)
-                    remembered = known;
-            }
-            if (remembered is not null)
-            {
-                GetWindowThreadProcessId(window, out var pid);
-                if (pid == remembered.ProcessId && IntoField(remembered.Element, "remembered"))
-                    return true;
-                lock (LastTextField)
-                    LastTextField.Remove(window);           // it went away or is no text field any more, or the window was reused by another program: look for another
-            }
-            var found = FindInputField(window);
-            if (found is not null)
-                return IntoField(found, "found by search");
+            if (IntoRemembered(window))
+                return true;
+            var found = Search(window, "try 1");
+            if (found is not null && IntoField(found, "found by search"))
+                return true;
             var edit = FindEditWindow(window);
-            if (edit == 0)
+            if (edit != 0)
             {
-                AppLog.Info($"focus: no input field found in the window in front (0x{window:X}), {LastTextField.Count} known");
-                return false;
+                FocusWindow(edit);
+                Thread.Sleep(60);
+                var now = CanTakeText();
+                AppLog.Info($"focus: into the edit box 0x{edit:X} of 0x{window:X} (found among the child windows): {Describe()} -> {now?.ToString() ?? "null"}");
+                return now == true;
             }
-            FocusWindow(edit);
-            Thread.Sleep(60);
-            var now = CanTakeText();
-            AppLog.Info($"focus: into the edit box 0x{edit:X} of 0x{window:X} (found among the child windows): {Describe()} -> {now?.ToString() ?? "null"}");
-            return now == true;
+            // Chromium — Electron apps such as desktop chats, Edge, Chrome — drops its accessibility tree when nobody has
+            // asked for it for a few minutes, and does not put it back for a single ask: after a pause every dictation
+            // found no field. Such a window is asked a few more times, with short waits, before the text is only copied.
+            if (IsChromium(window))
+                return SearchWithWaiting(window);
+            AppLog.Info($"focus: no input field found in the window in front (0x{window:X}), {LastTextField.Count} known");
+            return false;
         }
         catch (Exception e)
         {
@@ -202,14 +300,99 @@ public static class FocusedInput
         }
     }
 
+    private const int SearchBudgetMs = 2400;
+    private const int SearchStepMs = 200;
+
+    /// <summary>The window of a Chromium-based program (its class name starts with "Chrome_WidgetWin").</summary>
+    private static bool IsChromium(nint window)
+    {
+        var name = new StringBuilder(64);
+        _ = GetClassNameW(window, name, 64);
+        return name.ToString().StartsWith("Chrome_WidgetWin", StringComparison.Ordinal);
+    }
+
+    private static bool IntoRemembered(nint window)
+    {
+        Remembered? remembered;
+        lock (LastTextField)
+        {
+            if (!LastTextField.TryGetValue(window, out remembered) || (DateTime.UtcNow - remembered.At).TotalMinutes > KeepMinutes)
+                return false;
+        }
+        GetWindowThreadProcessId(window, out var pid);
+        if (pid == remembered.ProcessId && IntoField(remembered.Element, "remembered"))
+            return true;
+        lock (LastTextField)
+            LastTextField.Remove(window);               // it went away or is no text field any more, or the window was reused by another program: look for another
+        return false;
+    }
+
+    private static bool SearchWithWaiting(nint window)
+    {
+        var clock = Stopwatch.StartNew();
+        for (var attempt = 2; ; attempt++)
+        {
+            Thread.Sleep(SearchStepMs);
+            Touch(window);
+            var found = Search(window, $"try {attempt}, {clock.ElapsedMilliseconds} ms");
+            if (found is not null && IntoField(found, $"found by search, try {attempt}"))
+                return true;
+            if (clock.ElapsedMilliseconds + SearchStepMs >= SearchBudgetMs)
+                break;
+        }
+        AppLog.Info($"focus: no input field found in the window in front (0x{window:X}) in {clock.ElapsedMilliseconds} ms, {LastTextField.Count} known");
+        return false;
+    }
+
+    /// <summary>
+    /// The ask that makes Chromium build the tree of a page. A search only walks what is already there; the child
+    /// window Chromium keeps for a page (class Chrome_RenderWidgetHostHWND) has the page document as its accessible
+    /// object, so a property of that child is a question about the page — and Chromium answers questions about a
+    /// page by putting its tree up. The search that follows then finds the fields.
+    /// </summary>
+    private static void Touch(nint window)
+    {
+        var name = new StringBuilder(64);
+        EnumChildWindows(window, (hwnd, unused) =>
+        {
+            name.Clear();
+            _ = GetClassNameW(hwnd, name, 64);
+            if (!name.ToString().StartsWith("Chrome_RenderWidgetHost", StringComparison.Ordinal))
+                return true;
+            try
+            {
+                var type = AutomationElement.FromHandle(hwnd).Current.ControlType;
+            }
+            catch (Exception e)
+            {
+                AppLog.Info($"focus: the page window 0x{hwnd:X} would not answer: {e.GetType().Name}");
+            }
+            return true;
+        }, 0);
+    }
+
+    private static AutomationElement? Search(nint window, string how)
+    {
+        try
+        {
+            return FindInputField(window, how);
+        }
+        catch (Exception e)
+        {
+            AppLog.Info($"focus: the search ({how}) could not read the window in front (0x{window:X}): {e.GetType().Name}");
+            return null;
+        }
+    }
+
     /// <summary>
     /// The input field a dictation most likely belongs to in a window: the lowest visible text field on the screen — chat
     /// apps keep theirs at the bottom — that is not for passwords and not the text part of a combo box. Documents (a page,
     /// an editor) count only when the window has no text field and they do not cover nearly the whole window (focusing the
     /// page itself gives no caret). Null when the window has none.
     /// </summary>
-    private static AutomationElement? FindInputField(nint window)
+    private static AutomationElement? FindInputField(nint window, string how)
     {
+        var clock = Stopwatch.StartNew();
         var root = AutomationElement.FromHandle(window);
         var condition = new OrCondition(
             new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit),
@@ -220,6 +403,8 @@ public static class FocusedInput
         var bestDocumentBottom = -1.0;
         var windowRect = root.Current.BoundingRectangle;
         var seen = 0;
+        var unreadable = 0;
+        string? unreadableWhy = null;
         foreach (AutomationElement element in root.FindAll(TreeScope.Descendants, condition))
         {
             try
@@ -233,7 +418,7 @@ public static class FocusedInput
                     verdict = "the whole page";
                 seen++;
                 if (seen <= 12)                                 // a browser page can have dozens of fields
-                    AppLog.Info($"focus: search: {current.ControlType.ProgrammaticName.Replace("ControlType.", "")} class '{current.ClassName}' id '{current.AutomationId}' focusable={current.IsKeyboardFocusable} {rect.Width:F0}x{rect.Height:F0} -> {verdict}");
+                    AppLog.Info($"focus: search ({how}): {current.ControlType.ProgrammaticName.Replace("ControlType.", "")} class '{current.ClassName}' id '{current.AutomationId}' focusable={current.IsKeyboardFocusable} {rect.Width:F0}x{rect.Height:F0} -> {verdict}");
                 if (verdict.Length > 0)
                     continue;
                 if (current.ControlType == ControlType.Edit)
@@ -252,13 +437,18 @@ public static class FocusedInput
                     bestDocumentBottom = rect.Bottom;
                 }
             }
-            catch
+            catch (Exception e)
             {
-                // a field that went away while it was read
+                unreadable++;                                  // a field that went away while it was read — or a tree that is being taken down
+                unreadableWhy ??= e.GetType().Name;
             }
         }
         if (seen > 12)
-            AppLog.Info($"focus: search: … and {seen - 12} more");
+            AppLog.Info($"focus: search ({how}): … and {seen - 12} more");
+        if (seen == 0 && unreadable == 0)
+            AppLog.Info($"focus: search ({how}): no text field and no document in the window in front (0x{window:X}), {clock.ElapsedMilliseconds} ms");
+        if (unreadable > 0)
+            AppLog.Info($"focus: search ({how}): {unreadable} of {seen + unreadable} elements could not be read ({unreadableWhy}), {clock.ElapsedMilliseconds} ms");
         return bestEdit ?? bestDocument;
     }
 
