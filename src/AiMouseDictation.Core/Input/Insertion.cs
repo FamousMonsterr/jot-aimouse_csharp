@@ -124,9 +124,9 @@ public sealed class InsertionCoordinator(Func<InsertionMode> mode) : IInsertionC
             return InsertOutcome.FellBackToClipboard;
         }
         text = WithLeadingSpace(text);
-        var snapshot = Clipboard.Take();              // null: the clipboard is being read by someone, it will not be restored then
+        var snapshot = Clipboard.Take();              // null: the clipboard is being read by someone, or holds only what is not read (a picture alone) — it will not be restored then
         if (snapshot is null)
-            AppLog.Info("insert: the clipboard could not be read, the previous contents will not be restored");
+            AppLog.Info($"insert: the previous clipboard will not be restored, it holds: {Clipboard.Describe()}");
         var promise = DeferredText.Put(text);
         if (promise is null)
         {

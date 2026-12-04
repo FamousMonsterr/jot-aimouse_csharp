@@ -14,6 +14,10 @@ internal static partial class Native
     internal const uint WINEVENT_OUTOFCONTEXT = 0x0000;
     internal const uint GMEM_MOVEABLE = 0x0002;
     public const uint CF_UNICODETEXT = 13;
+    /// <summary>The clipboard formats whose data is not a block of memory but a drawing object: a bitmap, a palette, a
+    /// metafile — and the private formats made for such objects.</summary>
+    internal const uint CF_BITMAP = 2, CF_OWNERDISPLAY = 4, CF_PALETTE = 9, CF_ENHMETAFILE = 14, CF_DSPBITMAP = 0x0082, CF_DSPENHMETAFILE = 0x008E;
+    internal const uint CF_GDIOBJFIRST = 0x0300, CF_GDIOBJLAST = 0x03FF;
     internal const uint INPUT_KEYBOARD = 1;
     internal const uint KEYEVENTF_KEYUP = 0x0002;
     internal const uint KEYEVENTF_UNICODE = 0x0004;
@@ -105,6 +109,9 @@ internal static partial class Native
     [DllImport(User32)] internal static extern bool CloseClipboard();
     [DllImport(User32)] internal static extern nint SetClipboardData(uint format, nint data);
     [DllImport(User32)] internal static extern nint GetClipboardData(uint format);
+
+    [DllImport(User32, CharSet = CharSet.Unicode)]
+    internal static extern int GetClipboardFormatNameW(uint format, StringBuilder name, int max);
     [DllImport(User32)] internal static extern uint EnumClipboardFormats(uint format);
     [DllImport(User32)] internal static extern uint GetClipboardSequenceNumber();
     [DllImport(User32)] internal static extern bool IsClipboardFormatAvailable(uint format);
@@ -222,8 +229,51 @@ public static class Clipboard
         public static readonly Snapshot Empty = new([]);
     }
 
+    /// <summary>
+    /// The clipboard formats whose data is a drawing object rather than a block of memory: a bitmap (what a screenshot
+    /// leaves), a palette, a metafile, and the private formats made for such objects. Their handles are never asked for a
+    /// size: GlobalSize does not fail on them — it ends the process with «heap corruption» (found on 2026-12-04 with a dump:
+    /// the dictation right after two screenshots). Nothing is lost by leaving them out: whoever pastes gets the picture
+    /// through the bitmap formats that do carry memory (CF_DIB, CF_DIBV5), and the system makes a bitmap from them.
+    /// </summary>
+    private static bool IsDrawingObject(uint format) =>
+        format is Native.CF_BITMAP or Native.CF_OWNERDISPLAY or Native.CF_PALETTE or Native.CF_ENHMETAFILE or Native.CF_DSPBITMAP or Native.CF_DSPENHMETAFILE
+        || (format >= Native.CF_GDIOBJFIRST && format <= Native.CF_GDIOBJLAST);
+
+    /// <summary>
+    /// The registered formats through which a program that uses OLE for the clipboard keeps its objects. They mean something
+    /// only while that program is the owner of the clipboard: put back from here (after a dictation), they hand every later
+    /// reader the objects of a program that is not the owner — and once this program has ended, of nobody at all. Such a
+    /// clipboard, from an owner that was gone, could not be read for minutes on 2026-12-04 (the reads died on a block that
+    /// was whole when the clipboard had settled). Everything needed to paste — the text, the picture, the HTML — stands in
+    /// the other formats.
+    /// </summary>
+    private static bool IsOleBookkeeping(uint format)
+    {
+        if (format < 0xC000)
+            return false;
+        var name = new StringBuilder(128);
+        if (Native.GetClipboardFormatNameW(format, name, name.Capacity) <= 0)
+            return false;
+        var text = name.ToString();
+        return text.StartsWith("Ole ", StringComparison.OrdinalIgnoreCase)
+               || text is "DataObject" or "Embedded Object" or "Embed Source" or "Link Source" or "Link Source Descriptor" or "Object Descriptor" or "ObjectLink" or "OwnerLink" or "Hyperlink";
+    }
+
+    /// <summary>
+    /// Is the handle shaped like a block of this process's memory — what the data of every other clipboard format is? The
+    /// system hands out something else only for the formats skipped above. As a second line, for a private format of some
+    /// program that carries a drawing object under a number of its own: in the 64-bit program the heap lies above 4 gigabytes,
+    /// while the handle of a drawing object is a 32-bit number — such a value is left alone. Nothing can be asked of a
+    /// doubtful value first: GlobalSize ends the process with «heap corruption» and HeapValidate with an access violation
+    /// (both tried on 2026-12-04).
+    /// </summary>
+    private static bool LooksLikeMemory(nint handle) => !Environment.Is64BitProcess || ((long)handle >> 32) != 0;
+
     /// <summary>The clipboard as it is now. Null when it could not be opened (a program is reading it): nothing may be
-    /// restored then — an empty snapshot put back would wipe the user's clipboard.</summary>
+    /// restored then — an empty snapshot put back would wipe the user's clipboard. Null also when the clipboard holds
+    /// only things that are not read here (a picture alone): the dictated text then stays on the clipboard instead of
+    /// wiping the picture.</summary>
     public static Snapshot? Take()
     {
         if (!OperatingSystem.IsWindows())
@@ -239,15 +289,21 @@ public static class Clipboard
         try
         {
             var items = new List<(uint, byte[])>();
+            var any = false;
             uint format = 0;
             while ((format = Native.EnumClipboardFormats(format)) != 0)
             {
+                any = true;
+                if (IsDrawingObject(format))
+                    continue;                 // a bitmap and the like: its handle is not memory at all
+                if (IsOleBookkeeping(format))
+                    continue;                 // the objects of the program that owns the clipboard: not ours to give back
                 var handle = Native.GetClipboardData(format);
-                if (handle == 0)
+                if (!LooksLikeMemory(handle))
                     continue;
                 var size = Native.GlobalSize(handle);
                 if (size == 0 || size > 64 * 1024 * 1024)
-                    continue;                 // not a movable block (bitmap, metafile) or absurdly large
+                    continue;                 // empty, or absurdly large
                 var pointer = Native.GlobalLock(handle);
                 if (pointer == 0)
                     continue;
@@ -262,7 +318,43 @@ public static class Clipboard
                     Native.GlobalUnlock(handle);
                 }
             }
+            if (any && items.Count == 0)
+                return null;                  // there is something, only nothing of it is read here: putting an empty snapshot back would wipe it
             return new Snapshot(items);
+        }
+        finally
+        {
+            Native.CloseClipboard();
+        }
+    }
+
+    /// <summary>For the checks and the log: the formats on the clipboard now, with what became of each.</summary>
+    public static string Describe()
+    {
+        if (!OperatingSystem.IsWindows())
+            return "not Windows";
+        for (var attempt = 0; ; attempt++)
+        {
+            if (Native.OpenClipboard(0))
+                break;
+            if (attempt == 19)
+                return "not readable now";
+            Thread.Sleep(25);
+        }
+        try
+        {
+            var parts = new List<string>();
+            uint format = 0;
+            while ((format = Native.EnumClipboardFormats(format)) != 0)
+            {
+                var name = new StringBuilder(128);
+                if (format >= 0xC000)
+                    _ = Native.GetClipboardFormatNameW(format, name, name.Capacity);
+                var handle = Native.GetClipboardData(format);
+                var what = IsDrawingObject(format) ? "a drawing object" : IsOleBookkeeping(format) ? "OLE bookkeeping, left out" : handle == 0 ? "no data" : LooksLikeMemory(handle) ? $"{Native.GlobalSize(handle)} bytes" : "not memory";
+                parts.Add($"{format:X}{(name.Length > 0 ? " '" + name + "'" : "")}: {what}");
+            }
+            return parts.Count == 0 ? "empty" : string.Join(", ", parts);
         }
         finally
         {

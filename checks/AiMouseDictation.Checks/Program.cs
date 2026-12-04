@@ -84,6 +84,10 @@ public static class Program
                 return await CoverAsync(args.Length > 1 ? args[1] : Path.Combine(AppContext.BaseDirectory, "AiMouseDictation.exe"), args.Contains("--off-screen"));
             case "creds":
                 return CredentialCheck();
+            case "clipboard-bitmap":
+                return await ClipboardBitmapAsync();
+            case "clipboard-put-bitmap":
+                return PutBitmap(args.Length > 1 ? int.Parse(args[1]) : 8);
             case "miclink-langs":
                 return await MicLinkLanguagesAsync(args.Length > 1 ? args[1] : "", args.Length > 2 ? args[2].Split(',') : ["EN_US"]);
             default:
@@ -903,6 +907,15 @@ public static class Program
         [StructLayout(LayoutKind.Sequential)] internal struct RECT { public int Left, Top, Right, Bottom; }
         [StructLayout(LayoutKind.Sequential)] internal struct POINT { public int X, Y; }
         [DllImport("user32.dll")] internal static extern bool GetWindowRect(nint hwnd, out RECT rect);
+        [DllImport("user32.dll")] internal static extern nint SetClipboardData(uint format, nint data);
+        [DllImport("user32.dll")] internal static extern bool EmptyClipboard();
+        [DllImport("gdi32.dll")] internal static extern nint CreateDIBSection(nint dc, ref BITMAPINFO info, uint usage, out nint bits, nint section, uint offset);
+        [StructLayout(LayoutKind.Sequential)] internal struct RGBQUAD { public byte Blue, Green, Red, Reserved; }
+        [StructLayout(LayoutKind.Sequential)] internal struct BITMAPINFO
+        {
+            public uint Size; public int Width, Height; public ushort Planes, BitCount; public uint Compression, ImageSize; public int Xppm, Yppm; public uint ColorsUsed, ColorsImportant;
+            public RGBQUAD Colors;
+        }
         [DllImport("user32.dll")] internal static extern bool GetLastInputInfo(ref LASTINPUTINFO info);
         [StructLayout(LayoutKind.Sequential)]
         internal struct GUITHREADINFO
@@ -2037,6 +2050,92 @@ public static class Program
         Check(CredentialStore.Normalize("  abc\r\n") == "abc" && CredentialStore.Normalize(" \t") is null && CredentialStore.Normalize(null) is null,
             "credentials: the spaces around a key are cut off, and spaces alone are no key");
         return _failed == failedBefore ? 0 : 1;
+    }
+
+    /// <summary>A picture on the clipboard, the way a screenshot leaves it. Until 2026-12-04 reading such a clipboard ended the
+    /// process: the size of the handle of a bitmap was asked with GlobalSize, which answers that with «heap corruption» (a
+    /// dictation right after two screenshots crashed; found with a dump). The picture is put by another copy of this check —
+    /// the data of another program arrives differently from our own — read through the store of the program, put back, and the
+    /// user's clipboard is restored at the end. The user's clipboard is replaced only when it could be read first.</summary>
+    private static async Task<int> ClipboardBitmapAsync()
+    {
+        var failedBefore = _failed;
+        var own = Clipboard.Take();                                   // whatever is there now, it must not end the process
+        Console.WriteLine($"     the clipboard now: {Clipboard.Describe()}");
+        if (own is null && Clipboard.Describe() != "empty")
+        {
+            Console.WriteLine("     the clipboard holds something that could not be read: not touched");
+            return 2;
+        }
+        var helper = Process.Start(Environment.ProcessPath!, "clipboard-put-bitmap 20")!;
+        try
+        {
+            await Task.Delay(800);
+            Console.WriteLine($"     with the picture: {Clipboard.Describe()}");
+            var snapshot = Clipboard.Take();
+            Check(snapshot is not null && TextOf(snapshot) == "Picture check 42", "clipboard bitmap: the text next to a picture on the clipboard is read");
+            Check(snapshot?.Items.All(item => item.Format != 2 && item.Format != 9 && item.Format != 14) ?? false, "clipboard bitmap: no drawing object is among what was read");
+            Check(Clipboard.Set(snapshot), "clipboard bitmap: what was read is put back");
+            Check(TextOf(Clipboard.Take()) == "Picture check 42", "clipboard bitmap: after putting it back the text is still there");
+            await Task.Delay(600);
+        }
+        finally
+        {
+            if (!helper.HasExited)
+                helper.Kill();
+        }
+        Clipboard.Set(own);
+        var restored = Clipboard.Take();
+        Check(own is null ? restored is null || restored.Items.Count == 0 : restored is not null && restored.Items.Count == own.Items.Count, $"clipboard bitmap: the user's clipboard is back ({restored?.Items.Count ?? 0} formats of {own?.Items.Count ?? 0})");
+        return _failed == failedBefore ? 0 : 1;
+    }
+
+    /// <summary>Puts a small picture on the clipboard the way a screenshot does — a bitmap (CF_BITMAP, with CF_DIB and CF_DIBV5
+    /// made from it) — together with a text, and stays alive for a while: the data belongs to this process until it ends.</summary>
+    private static int PutBitmap(int seconds)
+    {
+        var info = new Native.BITMAPINFO
+        {
+            Size = (uint)Marshal.SizeOf<BITMAPINFOHEADERForSize>(),
+            Width = 32, Height = 32, Planes = 1, BitCount = 32,
+        };
+        var bitmap = Native.CreateDIBSection(0, ref info, 0, out var bits, 0, 0);
+        if (bitmap == 0 || bits == 0)
+        {
+            Console.WriteLine("FAIL could not make a bitmap");
+            return 1;
+        }
+        for (var i = 0; i < 32 * 32; i++)
+            Marshal.WriteInt32(bits, i * 4, unchecked((int)0xFF3366CC));
+        var text = Clipboard.TextOnly("Picture check 42");
+        if (!Native.OpenClipboard(0))
+        {
+            Console.WriteLine("FAIL could not open the clipboard");
+            return 1;
+        }
+        try
+        {
+            Native.EmptyClipboard();
+            _ = Native.SetClipboardData(2, bitmap);                // CF_BITMAP: a drawing object, not a block of memory
+            foreach (var (format, data) in text.Items)
+            {
+                var block = Marshal.AllocHGlobal(data.Length);
+                Marshal.Copy(data, 0, block, data.Length);
+                _ = Native.SetClipboardData(format, block);        // the system owns the block from now on
+            }
+        }
+        finally
+        {
+            Native.CloseClipboard();
+        }
+        Thread.Sleep(TimeSpan.FromSeconds(seconds));
+        return 0;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BITMAPINFOHEADERForSize
+    {
+        public uint Size; public int Width, Height; public ushort Planes, BitCount; public uint Compression, ImageSize; public int Xppm, Yppm; public uint ColorsUsed, ColorsImportant;
     }
 
     [DllImport("user32.dll")] private static extern nint WindowFromPoint(Native.POINT point);
