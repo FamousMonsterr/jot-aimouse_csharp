@@ -156,6 +156,8 @@ public partial class App : Application
         // The field the user last worked in, per window: the focus goes back there before a paste when nothing text-capable has it.
         FocusedInput.StartTracking();
         InsertionCoordinator.FocusRestore = FocusedInput.TryFocusInputField;
+        // A Chromium page that shows UI Automation nothing is asked again after its window was covered for a moment.
+        FocusedInput.Reveal = Cover.Over;
         // The space in front of dictated text when the caret stands after other text (the setting is read at every insertion).
         InsertionCoordinator.TextBeforeCaret = () => settings.Read(s => s.InsertLeadingSpace) ? FocusedInput.TextBeforeCaret() : null;
         var insertion = new InsertionCoordinator(() => settings.Read(s => s.Insertion));
@@ -375,7 +377,8 @@ public partial class App : Application
             if (s.Buttons.SecondaryHold == MouseAction.Disabled)
                 s.Buttons.SecondaryHold = MouseAction.QuickPaste;
         }, save: true, nameof(AppSettings.QuickPasteMenuDefaultApplied));
-        pill.Start();
+        if (!args.Contains("--cover-probe"))
+            pill.Start();                      // the cover probe shows nothing of its own: only the cover it was asked for
         // The microphone of the mouse for other programs: it opens by itself when the setting, the mouse and a cable allow it.
         // (A test or screenshot copy shares the mouse with the real program and leaves its microphone alone.)
         if (!demoRun)
@@ -426,6 +429,24 @@ public partial class App : Application
                     var target = Convert.ToInt64(ArgValue(args, "--probe-window") ?? "0", 16);
                     File.WriteAllText(searchOut, FocusedInput.ProbeSearch((nint)target));
                     Shutdown();
+                }));
+                return;
+            }
+            if (ArgValue(args, "--cover-probe") is { } coverOut)
+            {
+                // A test asks for it: after `--probe-delay` milliseconds cover the window `--probe-window <handle in hex>`
+                // for a moment, the way a page that shows nothing is covered, and write what came of it.
+                Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(async () =>
+                {
+                    await Task.Delay(int.TryParse(ArgValue(args, "--probe-delay"), out var probeDelay) ? probeDelay : 3000);
+                    var target = Convert.ToInt64(ArgValue(args, "--probe-window") ?? "0", 16);
+                    _ = Task.Run(() =>
+                    {
+                        var clock = System.Diagnostics.Stopwatch.StartNew();
+                        var done = Cover.Over((nint)target);
+                        File.WriteAllText(coverOut, $"{done} in {clock.ElapsedMilliseconds} ms: {Cover.LastReport}");
+                        Dispatcher.Invoke(Shutdown);
+                    });
                 }));
                 return;
             }

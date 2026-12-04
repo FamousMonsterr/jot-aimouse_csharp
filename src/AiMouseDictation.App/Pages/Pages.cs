@@ -727,6 +727,44 @@ public static class Pages
 
     // ---------------------------------------------------------------- keys
 
+    /// <summary>«Сохранить» for an API key: the key goes to the Credential Manager. An empty field does not replace a saved
+    /// key, and a refusal is said in the status line of the card — not as an error over the whole window (the first save
+    /// attempt of a user ended in such a dialog and nothing told what to do).</summary>
+    private static void SaveKey(AppContext ctx, string target, PasswordBox field, TextBlock status)
+    {
+        try
+        {
+            if (CredentialStore.Normalize(field.Password) is not { } key)
+            {
+                status.Text = T("Поле пустое: вставьте ключ и нажмите «Сохранить».");
+                return;
+            }
+            CredentialStore.Set(target, key);
+            ctx.Engines.Keys.Refresh();
+            field.Clear();
+            status.Text = T("Сохранено.");
+        }
+        catch (Exception e)
+        {
+            AppLog.Error($"key: not saved to the Credential Manager ({target})", e);
+            status.Text = T("Не удалось сохранить ключ: {0}", e.Message);
+        }
+    }
+
+    /// <summary>«Проверить»: what the service says about the key, in the status line; a failed check is said there too.</summary>
+    private static async Task CheckKey(TextBlock status, Func<CancellationToken, Task<bool>> check)
+    {
+        try
+        {
+            status.Text = await check(CancellationToken.None) ? T("Ключ работает.") : T("Ключ не подходит или нет сети.");
+        }
+        catch (Exception e)
+        {
+            AppLog.Error("key: the check failed", e);
+            status.Text = T("Проверка не удалась: {0}", e.Message);
+        }
+    }
+
     private static UIElement Keys(AppContext ctx)
     {
         var deepgramStatus = Ui.Text("", JotUI.Label, wrap: true);
@@ -735,24 +773,14 @@ public static class Pages
         var geminiKey = Ui.Password(T("Ключ Gemini (Google AI Studio)"));
         var deepgramKeyCard = Ui.Card(T("Ключ Deepgram API"),
             Ui.Subtitle(T("Хранится в диспетчере учётных данных Windows и отправляется только Deepgram.")),
-            Ui.Horizontal(deepgramKey, Ui.Button(T("Сохранить"), () =>
-            {
-                CredentialStore.Set(CredentialStore.DeepgramTarget, deepgramKey.Password);
-                ctx.Engines.Keys.Refresh();
-                deepgramStatus.Text = T("Сохранено.");
-            }, primary: true),
-            Ui.Button(T("Проверить"), async () => deepgramStatus.Text = await new DeepgramService(ctx.Settings, ctx.Engines.Keys).ValidateKeyAsync(CancellationToken.None) ? T("Ключ работает.") : T("Ключ не подходит или нет сети.")),
+            Ui.Horizontal(deepgramKey, Ui.Button(T("Сохранить"), () => SaveKey(ctx, CredentialStore.DeepgramTarget, deepgramKey, deepgramStatus), primary: true),
+            Ui.Button(T("Проверить"), () => _ = CheckKey(deepgramStatus, token => new DeepgramService(ctx.Settings, ctx.Engines.Keys).ValidateKeyAsync(token))),
             Ui.Button(T("Удалить"), () => { CredentialStore.Delete(CredentialStore.DeepgramTarget); ctx.Engines.Keys.Refresh(); deepgramStatus.Text = T("Ключ удалён."); })),
             deepgramStatus);
         var geminiKeyCard = Ui.Card(T("Ключ Gemini API"),
             Ui.Subtitle(T("Хранится в диспетчере учётных данных Windows и отправляется только Google.")),
-            Ui.Horizontal(geminiKey, Ui.Button(T("Сохранить"), () =>
-            {
-                CredentialStore.Set(CredentialStore.GeminiTarget, geminiKey.Password);
-                ctx.Engines.Keys.Refresh();
-                geminiStatus.Text = T("Сохранено.");
-            }, primary: true),
-            Ui.Button(T("Проверить"), async () => geminiStatus.Text = await ctx.Engines.Gemini.ValidateKeyAsync(CancellationToken.None) ? T("Ключ работает.") : T("Ключ не подходит или нет сети.")),
+            Ui.Horizontal(geminiKey, Ui.Button(T("Сохранить"), () => SaveKey(ctx, CredentialStore.GeminiTarget, geminiKey, geminiStatus), primary: true),
+            Ui.Button(T("Проверить"), () => _ = CheckKey(geminiStatus, token => ctx.Engines.Gemini.ValidateKeyAsync(token))),
             Ui.Button(T("Удалить"), () => { CredentialStore.Delete(CredentialStore.GeminiTarget); ctx.Engines.Keys.Refresh(); geminiStatus.Text = T("Ключ удалён."); })),
             geminiStatus);
         deepgramStatus.Text = CredentialStore.Get(CredentialStore.DeepgramTarget) is { } dk ? T("Сохранён ключ ({0} символов).", Count(dk.Length, "символ", "символа", "символов", "character", "characters")) : T("Ключа нет.");

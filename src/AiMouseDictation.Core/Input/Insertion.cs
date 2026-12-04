@@ -32,10 +32,10 @@ public sealed class InsertionCoordinator(Func<InsertionMode> mode) : IInsertionC
     public static Func<bool?>? FocusCheck;
 
     /// <summary>The app's way to put the focus back into the input field the user last worked in, in the window in front, when
-    /// no text field has the focus. True when it succeeded — the paste goes ahead then. Null: the window in front is a page
-    /// that shows nothing to UI Automation (a Chromium window right after its start) — nothing can be focused from here, and
-    /// the page decides where the text goes. False: there is no field to put it in, the text is only copied. Null when
-    /// nothing is installed.</summary>
+    /// no text field has the focus. True when it succeeded — the paste goes ahead then. False: there is no field to put it in.
+    /// Null: the window in front is a page that shows nothing to UI Automation (a Chromium window right after its start) —
+    /// nothing can be focused or checked from there; the text is only copied, exactly as with false. Null when nothing
+    /// is installed.</summary>
     public static Func<bool?>? FocusRestore;
 
     /// <summary>The app's look at the text that stands before the caret in the focused field; null when it cannot be told.
@@ -101,19 +101,21 @@ public sealed class InsertionCoordinator(Func<InsertionMode> mode) : IInsertionC
     /// <summary>Clipboard + Ctrl+V. First the look at the focus: with no input field focused the keystroke would go
     /// nowhere (found with a desktop chat app that takes the focus out of its input box once a message is sent: pastes
     /// in a row were reported as inserted and never appeared). The focus is put back into the field the user last worked
-    /// in; when that cannot be done, the text goes to the clipboard with a notice instead. One case is left to the page:
-    /// a Chromium window whose page shows nothing to UI Automation — chat apps keep their input box focused by
-    /// themselves, and nothing could be focused or checked from here anyway. The text is promised rather than put on the
-    /// clipboard, so that the program in front can be seen taking it; when nobody does, the text stays on the clipboard
-    /// for the user to paste by hand.</summary>
+    /// in; when that cannot be done, the text goes to the clipboard with a notice instead. That holds for a Chromium page
+    /// that shows nothing to UI Automation too: a keystroke sent there «for the page to decide» went nowhere three times
+    /// on 2026-12-04, was reported as inserted, and the previous clipboard was put back over the dictated text.</summary>
     private InsertOutcome Paste(string text)
     {
         var focus = FocusCheck?.Invoke();
-        var pageDecides = false;
         if (focus == false && FocusRestore is not null)
         {
-            focus = FocusRestore();                      // true: the focus is in a field again; false: nowhere to put it
-            pageDecides = focus is null;                 // a page that shows nothing to UI Automation
+            focus = FocusRestore();                      // true: the focus is in a field again; false: nowhere to put it; null: a page that shows nothing
+            if (focus is null)
+            {
+                CopyToClipboard(text);
+                AppLog.Info($"insert: {text.Length} chars not pasted, the page in front shows nothing to UI Automation: {ForegroundDescription()}");
+                return InsertOutcome.FellBackToClipboard;
+            }
         }
         if (focus == false)
         {
@@ -122,8 +124,6 @@ public sealed class InsertionCoordinator(Func<InsertionMode> mode) : IInsertionC
             return InsertOutcome.FellBackToClipboard;
         }
         text = WithLeadingSpace(text);
-        if (pageDecides)
-            AppLog.Info($"insert: {text.Length} chars go to what the page in front keeps focused (the page shows nothing to UI Automation): {ForegroundDescription()}");
         var snapshot = Clipboard.Take();              // null: the clipboard is being read by someone, it will not be restored then
         if (snapshot is null)
             AppLog.Info("insert: the clipboard could not be read, the previous contents will not be restored");
@@ -146,7 +146,7 @@ public sealed class InsertionCoordinator(Func<InsertionMode> mode) : IInsertionC
         var free = Clipboard.WaitUntilFree(TimeSpan.FromMilliseconds(500));   // still read by someone: the paste would fail silently
         var sent = free && KeyboardInput.Paste();
         var pasted = sent && (!watched || promise.WaitUntilRead(TimeSpan.FromSeconds(1.5)));
-        AppLog.Info($"insert: {text.Length} chars, Ctrl+V to {ForegroundDescription()}: clipboard free after {clock.ElapsedMilliseconds} ms, sent={sent} taken={(watched ? pasted.ToString() : "not watched")}, sequence={sequence}, focus={(pageDecides ? "page decides" : focus?.ToString() ?? "unchecked")}");
+        AppLog.Info($"insert: {text.Length} chars, Ctrl+V to {ForegroundDescription()}: clipboard free after {clock.ElapsedMilliseconds} ms, sent={sent} taken={(watched ? pasted.ToString() : "not watched")}, sequence={sequence}, focus={focus?.ToString() ?? "unchecked"}");
         if (!pasted)
             return InsertOutcome.FellBackToClipboard;      // the text is still on the clipboard: "Copied — press Ctrl+V"
         Clipboard.RestoreAfter(snapshot, sequence, text, RestoreDelay);

@@ -51,8 +51,13 @@ public static class CredentialStore
     public const string DeepgramTarget = "AiMouseDictation/deepgram-api-key";
     public const string GeminiTarget = "AiMouseDictation/gemini-api-key";
 
+    /// <summary>
+    /// A value type, and it has to stay one: a class handed to CredWriteW by ref does not arrive in Windows as this
+    /// structure at all, and every save was refused with «invalid parameter» (87) — found on 2026-12-04, when a key was
+    /// saved for the first time. The same fields as a struct are written.
+    /// </summary>
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private sealed class CREDENTIAL
+    private struct CREDENTIAL
     {
         public uint Flags;
         public uint Type;
@@ -97,6 +102,14 @@ public static class CredentialStore
         {
             CredFree(pointer);
         }
+    }
+
+    /// <summary>The key as it is stored: without the spaces and the line break that copying a key leaves around it.
+    /// Null when there is nothing to store — an empty field must not replace a saved key.</summary>
+    public static string? Normalize(string? secret)
+    {
+        var key = secret?.Trim() ?? "";
+        return key.Length == 0 ? null : key;
     }
 
     public static void Set(string target, string secret)

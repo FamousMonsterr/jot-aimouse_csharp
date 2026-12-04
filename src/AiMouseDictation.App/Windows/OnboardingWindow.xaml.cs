@@ -3,6 +3,7 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
 using AiMouseDictation.App.Design;
+using AiMouseDictation.Core;
 using AiMouseDictation.Core.Audio;
 using AiMouseDictation.Core.Mouse;
 using AiMouseDictation.Core.Platform;
@@ -147,10 +148,30 @@ public partial class OnboardingWindow : Window
         var status = Ui.Text("", JotUI.Label, wrap: true);
         var card = Ui.Card(T("Ключи (необязательно)"),
             Ui.Subtitle(T("Облако MicLink уже работает. Ключи нужны только для движков Deepgram и Gemini; сохранить можно и позже в настройках.")),
-            Ui.Horizontal(deepgram, Ui.Button(T("Сохранить Deepgram"), () => { CredentialStore.Set(CredentialStore.DeepgramTarget, deepgram.Password); status.Text = T("Ключ Deepgram сохранён."); })),
-            Ui.Horizontal(gemini, Ui.Button(T("Сохранить Gemini"), () => { CredentialStore.Set(CredentialStore.GeminiTarget, gemini.Password); status.Text = T("Ключ Gemini сохранён."); })),
+            Ui.Horizontal(deepgram, Ui.Button(T("Сохранить Deepgram"), () => Save(CredentialStore.DeepgramTarget, deepgram, T("Ключ Deepgram сохранён.")))),
+            Ui.Horizontal(gemini, Ui.Button(T("Сохранить Gemini"), () => Save(CredentialStore.GeminiTarget, gemini, T("Ключ Gemini сохранён.")))),
             status);
         return Ui.Stack(card);
+
+        void Save(string target, PasswordBox field, string saved)
+        {
+            try
+            {
+                if (CredentialStore.Normalize(field.Password) is not { } key)
+                {
+                    status.Text = T("Поле пустое: вставьте ключ и нажмите «Сохранить».");
+                    return;
+                }
+                CredentialStore.Set(target, key);
+                field.Clear();
+                status.Text = saved;
+            }
+            catch (Exception e)
+            {
+                AppLog.Error($"key: not saved to the Credential Manager ({target})", e);
+                status.Text = T("Не удалось сохранить ключ: {0}", e.Message);
+            }
+        }
     }
 
     private UIElement MouseStep()

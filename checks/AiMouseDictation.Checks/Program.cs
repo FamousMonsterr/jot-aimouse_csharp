@@ -80,6 +80,10 @@ public static class Program
                 return await PillFullScreenAsync(args[1], args[2]);
             case "focus-restore":
                 return await FocusRestoreAsync(args.Length > 1 ? args[1] : Path.Combine(AppContext.BaseDirectory, "AiMouseDictation.exe"));
+            case "cover":
+                return await CoverAsync(args.Length > 1 ? args[1] : Path.Combine(AppContext.BaseDirectory, "AiMouseDictation.exe"), args.Contains("--off-screen"));
+            case "creds":
+                return CredentialCheck();
             case "miclink-langs":
                 return await MicLinkLanguagesAsync(args.Length > 1 ? args[1] : "", args.Length > 2 ? args[2].Split(',') : ["EN_US"]);
             default:
@@ -91,6 +95,7 @@ public static class Program
                 Check(PackageUnit(), "virtual microphone: the VB-CABLE package is the original one the program knows");
                 Check(LeadingSpaceUnit(), "leading space: a space in front of dictated text only when the caret stands after other words");
                 Check(FullScreenUnit(), "full screen: only a frameless window over a whole monitor is full screen");
+                Check(CredentialCheck() == 0, "credentials: a key is written to the Credential Manager, read back and deleted (a record of the check's own name)");
                 Console.WriteLine($"unit checks: {_passed} passed, {_failed} failed");
                 return _failed == 0 ? 0 : 1;
         }
@@ -895,6 +900,9 @@ public static class Program
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] internal static extern int GetWindowTextW(nint hwnd, StringBuilder text, int max);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] internal static extern nint SendMessageW(nint hwnd, uint msg, nint wparam, nint lparam);
         [DllImport("user32.dll")] internal static extern nint GetForegroundWindow();
+        [StructLayout(LayoutKind.Sequential)] internal struct RECT { public int Left, Top, Right, Bottom; }
+        [StructLayout(LayoutKind.Sequential)] internal struct POINT { public int X, Y; }
+        [DllImport("user32.dll")] internal static extern bool GetWindowRect(nint hwnd, out RECT rect);
         [DllImport("user32.dll")] internal static extern bool GetLastInputInfo(ref LASTINPUTINFO info);
         [StructLayout(LayoutKind.Sequential)]
         internal struct GUITHREADINFO
@@ -2002,6 +2010,190 @@ public static class Program
         return condition();
     }
 
+    /// <summary>The Credential Manager through the store of the program: a key is written, read back and deleted. The record
+    /// carries a name of the check's own; the user's keys are not touched. (Until 2026-12-04 every save was refused with
+    /// «invalid parameter» — a class handed to CredWriteW by ref — and nothing checked it.)</summary>
+    private static int CredentialCheck()
+    {
+        var failedBefore = _failed;
+        var target = "AiMouseDictation-probe/check-" + Guid.NewGuid().ToString("N")[..8];
+        const string key = "0123456789abcdef0123456789abcdef01234567";
+        try
+        {
+            CredentialStore.Set(target, key);
+            Check(CredentialStore.Get(target) == key, "credentials: a key is written and read back unchanged");
+            CredentialStore.Set(target, "второй ключ");
+            Check(CredentialStore.Get(target) == "второй ключ", "credentials: another key takes the place of the first one");
+            CredentialStore.Delete(target);
+            Check(CredentialStore.Get(target) is null, "credentials: a deleted key is gone");
+            CredentialStore.Delete(target);                    // what is not there any more: no word of complaint
+        }
+        catch (Exception e)
+        {
+            Console.WriteLine($"FAIL credentials: {e.GetType().Name}: {e.Message}");
+            _failed++;
+            try { CredentialStore.Delete(target); } catch { }
+        }
+        Check(CredentialStore.Normalize("  abc\r\n") == "abc" && CredentialStore.Normalize(" \t") is null && CredentialStore.Normalize(null) is null,
+            "credentials: the spaces around a key are cut off, and spaces alone are no key");
+        return _failed == failedBefore ? 0 : 1;
+    }
+
+    [DllImport("user32.dll")] private static extern nint WindowFromPoint(Native.POINT point);
+    [DllImport("user32.dll")] private static extern nint GetAncestor(nint hwnd, uint flags);
+
+    private static bool SameRect(nint window, Native.RECT rect) => Native.GetWindowRect(window, out var own) && own.Left == rect.Left && own.Top == rect.Top && own.Right == rect.Right && own.Bottom == rect.Bottom;
+
+    /// <summary>The visible top-level windows of a process: handle, title, place.</summary>
+    private static List<(nint, string, Native.RECT)> WindowsOf(int pid)
+    {
+        var found = new List<(nint, string, Native.RECT)>();
+        Native.EnumWindows((hwnd, _) =>
+        {
+            var thread = Native.GetWindowThreadProcessId(hwnd, out var owner);
+            if (owner == pid && Native.IsWindowVisible(hwnd) && GetAncestor(hwnd, 2) == hwnd && Native.GetWindowRect(hwnd, out var rect))
+            {
+                var text = new StringBuilder(128);
+                _ = Native.GetWindowTextW(hwnd, text, text.Capacity);
+                found.Add((hwnd, text.ToString(), rect));
+            }
+            return true;
+        }, 0);
+        return found;
+    }
+
+    /// <summary>A visible top-level window of a process with that title (0 when there is none).</summary>
+    private static nint TopWindowOf(int pid, string title)
+    {
+        nint found = 0;
+        Native.EnumWindows((hwnd, _) =>
+        {
+            var thread = Native.GetWindowThreadProcessId(hwnd, out var owner);
+            if (found == 0 && owner == pid && Native.IsWindowVisible(hwnd) && GetAncestor(hwnd, 2) == hwnd)
+            {
+                var text = new StringBuilder(128);
+                _ = Native.GetWindowTextW(hwnd, text, text.Capacity);
+                if (text.ToString() == title)
+                    found = hwnd;
+            }
+            return true;
+        }, 0);
+        return found;
+    }
+
+    /// <summary>A window of this process with a title bar, shown at the given place (with `ex` = 0x80 it gets no taskbar button).</summary>
+    private static async Task<nint> FramedWindowAsync(string title, int x, int y, int width, int height, uint ex = 0)
+    {
+        const string cls = "AiMouseCoverCheck";
+        var created = new TaskCompletionSource<nint>();
+        var thread = new Thread(() =>
+        {
+            var instance = Native.GetModuleHandleW(null);
+            Native.WNDCLASSW wc = new()
+            {
+                Style = 0,
+                WndProc = (hwnd, msg, w, l) => Native.DefWindowProcW(hwnd, msg, w, l),
+                Instance = instance,
+                ClassName = cls,
+            };
+            Native.RegisterClassW(ref wc);
+            const uint overlappedWindow = 0x00CF0000, visible = 0x10000000;
+            var window = Native.CreateWindowExW(ex, cls, title, overlappedWindow | visible, x, y, width, height, 0, 0, instance, 0);
+            created.SetResult(window);
+            Native.MSG msg;
+            while (Native.GetMessageW(out msg, 0, 0, 0) > 0)
+            {
+                Native.TranslateMessage(ref msg);
+                Native.DispatchMessageW(ref msg);
+            }
+        }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        return await created.Task;
+    }
+
+    /// <summary>The cover over a page that shows nothing: a copy of the app in its probe mode covers a window of this check for a
+    /// moment. Read from the windows themselves: the cover lies exactly over the window, the window in front stays the one it
+    /// was, the cover stays about two seconds and is gone afterwards. With `--off-screen` the window stands far outside every
+    /// monitor and is not brought to the front: nothing appears on the user's screen, and the window in front is the user's own
+    /// — the check can run while the user works (a click of the user's during the two seconds reads as a changed window then).</summary>
+    private static async Task<int> CoverAsync(string exe, bool offScreen)
+    {
+        var failedBefore = _failed;
+        if (!File.Exists(exe))
+        {
+            Console.WriteLine($"FAIL no app at {exe}");
+            _failed++;
+            return 1;
+        }
+        var data = Path.Combine(Path.GetTempPath(), "aimouse-cover-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(data);
+        var result = Path.Combine(data, "cover.txt");
+        // Off screen: above the top edge of the monitor, near enough for the system (it puts no window further than 32768 pixels
+        // from the origin, in the screen pixels of the program, which are fewer than the check's by the monitor's scale).
+        var target = await FramedWindowAsync("AiMouse cover check", offScreen ? 200 : 160, offScreen ? -3000 : 160, 560, 360, offScreen ? 0x80u : 0u);
+        var inFront = offScreen || await BringToFrontAsync(target);
+        Check(inFront, "cover: the test window is in front");
+        if (!inFront)
+        {
+            Directory.Delete(data, true);
+            return 1;
+        }
+        _ = Native.GetWindowRect(target, out var rect);
+        var middle = new Native.POINT { X = (rect.Left + rect.Right) / 2, Y = (rect.Top + rect.Bottom) / 2 };
+        var before = Native.GetForegroundWindow();
+        var copy = StartDemo(exe, $"--shots --cover-probe \"{result}\" --probe-window 0x{(long)target:X} --probe-delay 1200", data);
+        nint cover = 0;
+        var exact = false;
+        var covered = false;                                  // only on screen: the point asked lies outside every monitor otherwise
+        var kept = true;
+        DateTime first = DateTime.MinValue, last = DateTime.MinValue;
+        List<(nint, string, Native.RECT)> seen = [];
+        var until = DateTime.UtcNow.AddSeconds(10);
+        while (DateTime.UtcNow < until && !copy.HasExited)
+        {
+            var current = TopWindowOf(copy.Id, "AiMouseDictation");
+            if (current != 0)
+            {
+                cover = current;
+                _ = Native.GetWindowRect(current, out var place);
+                if (!exact)
+                    seen = [(current, "the cover", place)];
+                exact |= SameRect(current, rect);
+                covered |= GetAncestor(WindowFromPoint(middle), 2) == current;
+                first = first == DateTime.MinValue ? DateTime.UtcNow : first;
+                last = DateTime.UtcNow;
+            }
+            if (Native.GetForegroundWindow() != before)
+                kept = false;
+            if (!exact && WindowsOf(copy.Id) is { Count: > 0 } now)
+                seen = now;                                 // the last picture with windows in it: an exited copy has none
+            await Task.Delay(30);
+        }
+        var held = last == DateTime.MinValue ? 0 : (last - first).TotalMilliseconds;
+        try { await copy.WaitForExitAsync(new CancellationTokenSource(TimeSpan.FromSeconds(15)).Token); }
+        catch (OperationCanceledException) { }
+        if (!exact)
+            Console.WriteLine($"     the copy says: {(File.Exists(result) ? File.ReadAllText(result) : "nothing (no result file)")}; files: {string.Join(", ", Directory.GetFiles(data).Select(Path.GetFileName))}");
+        if (!exact)
+            foreach (var (hwnd, title, r) in seen)
+                Console.WriteLine($"     window 0x{hwnd:X} '{title}' {r.Left},{r.Top}-{r.Right},{r.Bottom}; the test window {rect.Left},{rect.Top}-{rect.Right},{rect.Bottom}");
+        Check(cover != 0, "cover: the copy laid a window over the test window");
+        Check(exact, "cover: the cover lies exactly over the window");
+        Check(offScreen || covered, "cover: the middle of the window is covered");
+        Check(kept, "cover: the window in front did not change while the cover was on");
+        Check(held is >= 1200 and <= 4500, $"cover: the cover stays about two seconds (seen for {held:F0} ms)");
+        try { await copy.WaitForExitAsync(new CancellationTokenSource(TimeSpan.FromSeconds(15)).Token); }
+            catch (OperationCanceledException) { }
+        Check(copy.HasExited, "cover: the copy finished by itself");
+        if (copy.HasExited && !offScreen)
+            Check(GetAncestor(WindowFromPoint(middle), 2) == target, "cover: after the cover the test window is in view again");
+        else
+            copy.Kill();                                      // the copy of the check, by its own process object
+        try { Directory.Delete(data, true); } catch { }
+        return _failed == failedBefore ? 0 : 1;
+    }
+
     /// <summary>The resting indicator steps aside while a full-screen program is in front, and the pill of a dictation is shown all the
     /// same. A copy of the app in its demo modes (its own data folder, nothing inserted) with a frameless window over the whole monitor in
     /// front; read from the copy's own log and from its windows.</summary>
@@ -2334,8 +2526,9 @@ public static class Program
                 Check(outcome == InsertOutcome.FrontmostChanged || outcome == InsertOutcome.FellBackToClipboard, $"paste live: with no text field focused the text is only copied (got {outcome})");
                 Check(outcome == InsertOutcome.FrontmostChanged || EditText(editBox) == "", "paste live: nothing landed in the edit box");
                 Check(outcome == InsertOutcome.FrontmostChanged || TextOf(Clipboard.Take()) == text, "paste live: the text stays on the clipboard for a manual paste");
-                // 1b. The look says no text field has the focus, and the app answers null — a Chromium window whose page shows nothing to UI
-                // Automation: the page decides. The field here is focused the way a chat app does it itself, without the look knowing.
+                // 1b. The look says no text field has the focus, and the app answers null — a Chromium page that shows nothing to UI
+                // Automation. Nothing is sent then: three dictations into such a page went nowhere on 2026-12-04 and were reported
+                // as inserted, and the previous clipboard was put back over them. The text is kept, whoever in the page has the focus.
                 Clipboard.Set(snapshot);
                 focusInAField = false;
                 InsertionCoordinator.FocusRestore = () => null;
@@ -2344,24 +2537,17 @@ public static class Program
                 outcome = Front() == InsertOutcome.Inserted ? insertion.InsertIntoForeground(text) : InsertOutcome.FrontmostChanged;
                 await Task.Delay(100);
                 InsertionCoordinator.FocusRestore = null;
-                Check(outcome == InsertOutcome.Inserted && EditText(editBox) == text, $"paste live: a page that shows nothing to UI Automation: the text goes to what the page keeps focused (got {outcome}, '{EditText(editBox)}')");
-                Native.SetWindowTextW(editBox, "");
-                await Task.Delay(1700);
-                var afterPage = TextOf(Clipboard.Take());
-                Check(afterPage == snapshotText, $"paste live: the user's clipboard is back after the page decided ({(afterPage == text ? "still the pasted text" : "something else, " + afterPage.Length + " chars")})");
-                // 1c. The same answer with nothing focused in the page: the keystroke reaches the page, nobody takes the text. When the take can
-                // be watched, the text is kept on the clipboard; when a program reads every new clipboard at once, the keystroke is trusted as always.
-                Clipboard.Set(snapshot);
+                Check(outcome == InsertOutcome.FellBackToClipboard && EditText(editBox) == "", $"paste live: a page that shows nothing to UI Automation with a field focused: no keystroke is sent, the box stays empty (got {outcome}, '{EditText(editBox)}')");
+                Check(TextOf(Clipboard.Take()) == text, "paste live: the text stays on the clipboard for the user");
+                // 1c. The same answer with nothing focused in the page.
                 Native.SendMessageW(testWindow, WM_FOCUS_EDIT, 0, 0);
                 await Task.Delay(200);
                 InsertionCoordinator.FocusRestore = () => null;
                 outcome = Front() == InsertOutcome.Inserted ? insertion.InsertIntoForeground(text) : InsertOutcome.FrontmostChanged;
                 await Task.Delay(100);
                 InsertionCoordinator.FocusRestore = null;
-                var trusted = observed;                                        // a program that reads every new clipboard at once makes the take invisible: the keystroke is trusted then
-                Check(outcome == (observed ? InsertOutcome.Inserted : InsertOutcome.FellBackToClipboard) && EditText(editBox) == "", $"paste live: the page decided and nothing was focused: nobody took the text{(observed ? " (the keystroke is trusted: the take is not watched here)" : ", it stays on the clipboard")} (got {outcome}, '{EditText(editBox)}')");
-                if (!trusted)
-                    Check(TextOf(Clipboard.Take()) == text, "paste live: the text nobody took stays on the clipboard");
+                Check(outcome == InsertOutcome.FellBackToClipboard && EditText(editBox) == "", $"paste live: a page that shows nothing and nothing focused: no keystroke is sent (got {outcome}, '{EditText(editBox)}')");
+                Check(TextOf(Clipboard.Take()) == text, "paste live: the text stays on the clipboard for the user (second time)");
                 await Task.Delay(1700);
                 // 2. The focus is in the edit box: real Ctrl+V keystrokes, the user's clipboard back a second later — three times.
                 Clipboard.Set(snapshot);                       // the copy of round 1 off the clipboard: the snapshot below is the user's again

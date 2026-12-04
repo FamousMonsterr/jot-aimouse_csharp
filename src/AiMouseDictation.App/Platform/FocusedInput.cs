@@ -4,6 +4,7 @@ using System.Text;
 using System.Windows.Automation;
 using System.Windows.Automation.Text;
 using AiMouseDictation.Core;
+using AiMouseDictation.Core.Platform;
 
 namespace AiMouseDictation.App.Platform;
 
@@ -22,6 +23,17 @@ public static class FocusedInput
     /// <summary>The field the user last typed in, per window: where the focus goes back when nothing text-capable has it.</summary>
     private static readonly Dictionary<nint, Remembered> LastTextField = [];
     private static bool _tracking;
+
+    /// <summary>
+    /// The app's way to hide the window in front for a moment and show it again: an opaque window of our own is laid over
+    /// it and taken away. A Chromium page that shows UI Automation nothing at all builds its tree when its window is
+    /// hidden and shown again (seen twice on 2026-12-04: a desktop chat app that showed nothing for a quarter of an hour
+    /// had its whole tree after another program had covered it) — whatever else was asked of it brought nothing back.
+    /// Tried once per window until a field has been found in that window again (or ten minutes have passed).
+    /// </summary>
+    public static Func<nint, bool>? Reveal;
+    private static readonly Dictionary<nint, DateTime> Revealed = [];
+    private const double RevealAgainMinutes = 10;
 
     [DllImport("user32.dll")]
     private static extern nint GetForegroundWindow();
@@ -51,6 +63,9 @@ public static class FocusedInput
 
     [DllImport("user32.dll")]
     private static extern bool IsWindowEnabled(nint hwnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsIconic(nint hwnd);
 
     [DllImport("user32.dll")]
     private static extern nint GetParent(nint hwnd);
@@ -185,7 +200,9 @@ public static class FocusedInput
     /// <summary>
     /// Now and then while the program runs: a property of the field remembered for the window in front is read. That
     /// one ask is enough for Chromium to keep the tree up; without it the tree is taken down after a few minutes of
-    /// silence and the next dictation has to wait for it.
+    /// silence and the next dictation has to wait for it. When nothing is remembered for the window in front, the
+    /// window is asked once: its field may have been looked for only while its page showed nothing (right after the
+    /// start of a desktop chat app), and the tree has come back since — a field found now is kept alive from here on.
     /// </summary>
     public static void KeepAlive()
     {
@@ -196,12 +213,23 @@ public static class FocusedInput
                 return;
             lock (LastTextField)
             {
-                if (!LastTextField.TryGetValue(window, out var known))
+                if (LastTextField.TryGetValue(window, out var known))
+                {
+                    GetWindowThreadProcessId(window, out var pid);
+                    if (pid != known.ProcessId || !IsAlive(known.Element))
+                        LastTextField.Remove(window);             // it went away: the next dictation looks for another
                     return;
-                GetWindowThreadProcessId(window, out var pid);
-                if (pid != known.ProcessId || !IsAlive(known.Element))
-                    LastTextField.Remove(window);             // it went away: the next dictation looks for another
+                }
             }
+            if (!IsChromium(window))
+                return;
+            var found = Search(window, "keep-alive", quiet: true);
+            if (found is null)
+                return;
+            GetWindowThreadProcessId(window, out var owner);
+            lock (LastTextField)
+                LastTextField[window] = new Remembered(found, (int)owner, DateTime.UtcNow);
+            AppLog.Info($"focus: keep-alive: the input field of 0x{window:X} is now known");
         }
         catch (Exception e)
         {
@@ -246,7 +274,8 @@ public static class FocusedInput
     /// nothing is remembered for this window, as with a user who dictates without ever clicking into the field — the field
     /// a search finds. Chat apps take the focus out of their input box once a message is sent; the next dictation would go
     /// nowhere. False when there is no such field or it refuses the focus. Null when the window is a Chromium page that
-    /// shows nothing to UI Automation: nothing can be focused from here, and the page decides where the text goes.
+    /// shows nothing to UI Automation even after the window was hidden and shown once: nothing can be focused from here,
+    /// and the text is only copied.
     /// </summary>
     public static bool? TryFocusInputField()
     {
@@ -331,6 +360,37 @@ public static class FocusedInput
 
     private static bool? SearchWithWaiting(nint window)
     {
+        var verdict = SearchRound(window);
+        if (verdict is not null || Reveal is null)
+            return verdict;                 // false: the page shows elements, only no usable field — hiding the window would not change that
+        // The page shows UI Automation nothing at all. Such a page showed its whole tree again after its window had been
+        // covered by another program, so the window is covered once by our own opaque window and asked again.
+        lock (Revealed)
+        {
+            if ((Revealed.TryGetValue(window, out var at) && (DateTime.UtcNow - at).TotalMinutes < RevealAgainMinutes) || GetForegroundWindow() != window || !CanCover(window))
+                return null;
+            Revealed[window] = DateTime.UtcNow;
+        }
+        AppLog.Info($"focus: the page of 0x{window:X} shows nothing; the window is covered for a moment and shown again: {PageLook(window)}");
+        try
+        {
+            AppLog.Info($"focus: the cover {(Reveal(window) ? "was laid over the window" : "could not be laid over the window")}");
+        }
+        catch (Exception e)
+        {
+            AppLog.Info($"focus: the cover did not work: {e.GetType().Name}");
+        }
+        verdict = GetForegroundWindow() == window ? SearchRound(window) : null;
+        AppLog.Info($"focus: after the cover: {(verdict is null ? "the page still shows nothing: " + PageLook(window) : verdict.ToString())}");
+        return verdict;
+    }
+
+    /// <summary>The window may be covered: it is on screen (not minimised) and no program is running full screen in front —
+    /// a film or a game must not have a rectangle flashed over it.</summary>
+    private static bool CanCover(nint window) => IsWindowVisible(window) && !IsIconic(window) && !FullScreen.InFront();
+
+    private static bool? SearchRound(nint window)
+    {
         var clock = Stopwatch.StartNew();
         for (var attempt = 2; ; attempt++)
         {
@@ -351,9 +411,8 @@ public static class FocusedInput
     /// Chrome_RenderWidgetHostHWND). When that page shows UI Automation nothing of the kinds looked for — no field, no
     /// document, not one — the tree of the page is simply not built (seen for a quarter of an hour after a restart of a
     /// desktop chat app: six dictations in a row found nothing, while the page itself worked). Nothing can be focused or
-    /// checked from here then. But such a window is a page the keyboard already belongs to, and chat apps keep their input
-    /// box focused by themselves: null — the page decides where the text goes. When the page does show elements, only no
-    /// usable field, the keystroke would go nowhere: false.
+    /// checked from here then: null. When the page does show elements, only no usable field, the keystroke would go
+    /// nowhere: false.
     /// </summary>
     private static bool? PageVerdict(nint window)
     {
@@ -441,11 +500,17 @@ public static class FocusedInput
         }, 0);
     }
 
-    private static AutomationElement? Search(nint window, string how)
+    private static AutomationElement? Search(nint window, string how, bool quiet = false)
     {
         try
         {
-            return FindInputField(window, how);
+            var found = FindInputField(window, how, quiet);
+            if (found is not null)
+            {
+                lock (Revealed)
+                    Revealed.Remove(window);             // the page shows its field again: the next time it shows nothing, the window may be covered again
+            }
+            return found;
         }
         catch (Exception e)
         {
@@ -461,7 +526,7 @@ public static class FocusedInput
     /// an editor) count only when the window has no text field and they do not cover nearly the whole window (focusing the
     /// page itself gives no caret). Null when the window has none.
     /// </summary>
-    private static AutomationElement? FindInputField(nint window, string how)
+    private static AutomationElement? FindInputField(nint window, string how, bool quiet = false)
     {
         var clock = Stopwatch.StartNew();
         var root = AutomationElement.FromHandle(window);
@@ -488,7 +553,7 @@ public static class FocusedInput
                 if (verdict.Length == 0 && IsThePageItself(current))
                     verdict = "the whole page";
                 seen++;
-                if (seen <= 12)                                 // a browser page can have dozens of fields
+                if (seen <= (quiet ? 3 : 12))                // a browser page can have dozens of fields; the quiet ask of the keep-alive says less
                     AppLog.Info($"focus: search ({how}): {current.ControlType.ProgrammaticName.Replace("ControlType.", "")} class '{current.ClassName}' id '{current.AutomationId}' focusable={current.IsKeyboardFocusable} {rect.Width:F0}x{rect.Height:F0} -> {verdict}");
                 if (verdict.Length > 0)
                     continue;
@@ -514,10 +579,10 @@ public static class FocusedInput
                 unreadableWhy ??= e.GetType().Name;
             }
         }
-        if (seen > 12)
-            AppLog.Info($"focus: search ({how}): … and {seen - 12} more");
+        if (seen > (quiet ? 3 : 12))
+            AppLog.Info($"focus: search ({how}): … and {seen - (quiet ? 3 : 12)} more");
         _lastSearchSeen = seen + unreadable;
-        if (seen == 0 && unreadable == 0)
+        if (!quiet && seen == 0 && unreadable == 0)
             AppLog.Info($"focus: search ({how}): no text field and no document in the window in front (0x{window:X}), {clock.ElapsedMilliseconds} ms");
         if (unreadable > 0)
             AppLog.Info($"focus: search ({how}): {unreadable} of {seen + unreadable} elements could not be read ({unreadableWhy}), {clock.ElapsedMilliseconds} ms");
@@ -627,12 +692,18 @@ public static class FocusedInput
         {
             var focused = AutomationElement.FocusedElement;
             if (focused is null)
+            {
+                AppLog.Info("caret: no focused element");
                 return null;
+            }
             if (focused.TryGetCurrentPattern(TextPattern.Pattern, out var raw) && raw is TextPattern pattern)
             {
                 var selection = pattern.GetSelection();
                 if (selection is null || selection.Length == 0)
+                {
+                    AppLog.Info("caret: the text pattern of the focused element tells no selection");
                     return null;                             // the caret is not in this element
+                }
                 var caret = selection[0];
                 caret.MoveEndpointByRange(TextPatternRangeEndpoint.End, caret, TextPatternRangeEndpoint.Start);   // collapsed where the selection begins
                 var head = pattern.DocumentRange.Clone();      // from the start of the text up to the caret
@@ -651,7 +722,10 @@ public static class FocusedInput
             }
             var handle = (nint)focused.Current.NativeWindowHandle;
             if (handle == 0 || !IsEditClass(ClassOf(handle)))
+            {
+                AppLog.Info($"caret: the focused element has no text pattern and is not an edit box (window 0x{handle:X}, class '{(handle == 0 ? "" : ClassOf(handle))}')");
                 return null;
+            }
             var text = TextBeforeCaretOfEdit(handle);
             AppLog.Info($"caret: {(text is null ? "not readable" : DescribeLength(text))} before the caret (edit box 0x{handle:X})");
             return text;
