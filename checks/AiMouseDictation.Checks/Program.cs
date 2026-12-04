@@ -74,6 +74,10 @@ public static class Program
                 return await PasteAsync(live: false);
             case "paste-live":
                 return await PasteAsync(live: true);
+            case "fullscreen":
+                return await FullScreenAsync();
+            case "pill-fullscreen":
+                return await PillFullScreenAsync(args[1], args[2]);
             case "focus-restore":
                 return await FocusRestoreAsync(args.Length > 1 ? args[1] : Path.Combine(AppContext.BaseDirectory, "AiMouseDictation.exe"));
             case "miclink-langs":
@@ -85,6 +89,8 @@ public static class Program
                 Check(StringsCheck(), "strings: every Russian text of the sources has its English, with the same holes, and nothing Russian is left outside Text");
                 Check(VirtualMicUnit(), "virtual microphone: cables by name, key combinations, the audio ring, the settings");
                 Check(PackageUnit(), "virtual microphone: the VB-CABLE package is the original one the program knows");
+                Check(LeadingSpaceUnit(), "leading space: a space in front of dictated text only when the caret stands after other words");
+                Check(FullScreenUnit(), "full screen: only a frameless window over a whole monitor is full screen");
                 Console.WriteLine($"unit checks: {_passed} passed, {_failed} failed");
                 return _failed == 0 ? 0 : 1;
         }
@@ -1627,6 +1633,68 @@ public static class Program
         Check(lines.ElementAtOrDefault(2) == "Inserted" && shown.Contains("\"t\":\"" + pasted + "\""), $"chromium: the paste went into the text area (got {lines.ElementAtOrDefault(2)}, page shows {shown.Substring(Math.Min(title.Length, shown.Length))})");
         Check(lines.ElementAtOrDefault(3) == "True" && shown.Contains("\"e\":\"Enter/13\""), $"chromium: Enter arrived at the page (got {lines.ElementAtOrDefault(3)}, page shows {shown.Substring(Math.Min(title.Length, shown.Length))})");
         Check(TextOf(Clipboard.Take()) == TextOf(clipboard), "chromium: the user's clipboard is back");
+        await ChromiumCaretAsync(exe, title, pasted);
+    }
+
+    /// <summary>The space in front of dictated text, in a page of Edge: the page itself focuses its text area — once empty, once with
+    /// «Старый текст» before the caret. Expected: no space at the start; a space after other words; the app's look at the text before
+    /// the caret says the same. The window is closed afterwards.</summary>
+    private static async Task ChromiumCaretAsync(string exe, string title, string pasted)
+    {
+        const uint WM_CLOSE = 0x0010;
+        var edge = new[] { @"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", @"C:\Program Files\Microsoft\Edge\Application\msedge.exe" }.FirstOrDefault(File.Exists);
+        if (edge is null)
+            return;
+        var failedBefore = _failed;
+        var clipboard = Clipboard.Take();
+        const string old = "Старый текст";
+        foreach (var withText in new[] { false, true })
+        {
+            var page = Path.Combine(Path.GetTempPath(), "AiMouseDictation-caret-check.html");
+            File.WriteAllText(page, "<!doctype html><html><head><meta charset='utf-8'><title>" + title + "</title></head><body style='font:16px sans-serif;padding:16px'>" +
+                "<p>Test page of AiMouse Dictation: nothing here is sent anywhere.</p>" +
+                "<textarea id='t' style='width:520px;height:90px'></textarea>" +
+                "<script>const t = document.getElementById('t'); let enter = '';" +
+                (withText ? "t.value = '" + old + "';" : "") +
+                "const show = () => { document.title = '" + title + " | ' + JSON.stringify({ t: t.value, e: enter }); };" +
+                "t.addEventListener('input', show); t.addEventListener('focus', show);" +
+                "show(); setTimeout(() => { t.focus(); t.setSelectionRange(t.value.length, t.value.length); show(); }, 300);</script></body></html>");
+            nint window = 0;
+            var lines = Array.Empty<string>();
+            try
+            {
+                using var launcher = Process.Start(new ProcessStartInfo(edge, "--app=\"" + new Uri(page).AbsoluteUri + "\"") { UseShellExecute = false });
+                launcher?.WaitForExit(10000);
+                var until = DateTime.UtcNow.AddSeconds(25);
+                while (window == 0 && DateTime.UtcNow < until)
+                {
+                    window = FindWindowByTitle(title);
+                    if (window == 0)
+                        await Task.Delay(200);
+                }
+                if (window == 0)
+                {
+                    Check(false, "chromium caret: the test page opened in an Edge window of its own");
+                    return;
+                }
+                await Task.Delay(1500);
+                var before = WindowTitle(window);
+                lines = await ProbeAsync(exe, window, focusTheField: false, extra: "--probe-caret");
+                await Task.Delay(1700);
+                var shown = WindowTitle(window);
+                var expected = withText ? old + " " + pasted : pasted;
+                Check(shown.Contains("\"t\":\"" + expected + "\""), $"chromium caret {(withText ? "after other words" : "at the start")}: the text area reads the dictated text{(withText ? " with a space in front" : " without a space")} (page showed {before.Substring(Math.Min(title.Length, before.Length))}, shows {shown.Substring(Math.Min(title.Length, shown.Length))})");
+                Check(lines.ElementAtOrDefault(4) == (withText ? "\"" + old[^1..] + "\"" : "\"\""), $"chromium caret {(withText ? "after other words" : "at the start")}: the app saw {(withText ? "the last character of the old text" : "nothing")} before the caret (got {lines.ElementAtOrDefault(4)})");
+            }
+            finally
+            {
+                if (window != 0)
+                    Native.PostMessageW(window, WM_CLOSE, 0, 0);
+                Clipboard.Set(clipboard);
+                try { File.Delete(page); } catch { }
+            }
+        }
+        _ = failedBefore;
     }
 
     private static string WindowTitle(nint window)
@@ -1674,7 +1742,7 @@ public static class Program
         var lines = File.Exists(probe) ? File.ReadAllLines(probe) : [];
         if (File.Exists(probe))
             File.Delete(probe);
-        if (lines.FirstOrDefault() == "False")
+        if (lines.FirstOrDefault() is "False" or "null")
         {
             // Why the app found no field: its own lines about the focus.
             var appLog = Path.Combine(Path.GetTempPath(), "AiMouseDictation-shots", "app.log");
@@ -1683,6 +1751,313 @@ public static class Program
                     Console.WriteLine("     app: " + line[11..]);
         }
         return lines;
+    }
+
+    /// <summary>The space in front of dictated text: a pure decision on what stands before the caret, and the defaults of the settings.</summary>
+    private static bool LeadingSpaceUnit()
+    {
+        var ok = true;
+        void C(bool condition, string name)
+        {
+            if (!condition) ok = false;
+            Check(condition, name);
+        }
+        C(LeadingSpace.Needed("как дела", "Привет"), "leading space: after other words a space goes in front");
+        C(!LeadingSpace.Needed("как дела", ""), "leading space: at the start of the field nothing is added");
+        C(!LeadingSpace.Needed("как дела", null), "leading space: when the caret cannot be told nothing is added");
+        C(!LeadingSpace.Needed("как дела", "Привет "), "leading space: after a space nothing is added");
+        C(!LeadingSpace.Needed("как дела", "Привет\r\n"), "leading space: at the start of a new line nothing is added");
+        C(!LeadingSpace.Needed("как дела", "«"), "leading space: after an opening quote the text begins at once");
+        C(!LeadingSpace.Needed("дела", "кто-"), "leading space: a compound word is not split");
+        C(!LeadingSpace.Needed("или", "и/"), "leading space: after a slash nothing is added");
+        C(!LeadingSpace.Needed(".", "Привет"), "leading space: before punctuation no space");
+        C(!LeadingSpace.Needed("», — сказал", "«Привет"), "leading space: a closing quote goes at once");
+        C(!LeadingSpace.Needed(" как дела", "Привет"), "leading space: text that begins with a space of its own is left alone");
+        C(LeadingSpace.Needed("— как дела", "Привет"), "leading space: after a word a dash keeps its space");
+        C(LeadingSpace.Needed("5", "2 + 3 ="), "leading space: a number after a formula gets its space");
+        C(!LeadingSpace.Needed("", "Привет") && !LeadingSpace.Needed(null, "Привет"), "leading space: no text, no space");
+        C(LeadingSpace.Apply("как дела", "Привет") == " как дела", "leading space: applied");
+        C(LeadingSpace.Apply("как дела", "") == "как дела", "leading space: not applied at the start");
+        var defaults = new AppSettings();
+        C(defaults.InsertLeadingSpace && defaults.HideIndicatorFullScreen, "settings: the space before the text and hiding in full screen are on by default");
+        return ok;
+    }
+
+    /// <summary>The full-screen rule on its own, and the real geometry test on the desktop window (it covers its monitor).</summary>
+    private static bool FullScreenUnit()
+    {
+        var ok = true;
+        void C(bool condition, string name)
+        {
+            if (!condition) ok = false;
+            Check(condition, name);
+        }
+        C(FullScreen.LooksFullScreen(coversMonitor: true, hasTitleBar: false, hasFrame: false), "full screen: a frameless window over the whole monitor is full screen");
+        C(!FullScreen.LooksFullScreen(true, true, true), "full screen: a maximised window keeps its title bar and is not full screen");
+        C(!FullScreen.LooksFullScreen(true, false, true), "full screen: a frame over the whole monitor is a window, not full screen");
+        C(!FullScreen.LooksFullScreen(false, false, false), "full screen: a small frameless window (a menu, a tooltip) is not full screen");
+        if (OperatingSystem.IsWindows())
+        {
+            C(FullScreen.CoversMonitor(Native.GetDesktopWindow()), "full screen: the desktop window is seen to cover its monitor (real geometry)");
+            C(!FullScreen.CoversMonitor(0), "full screen: no window covers no monitor");
+        }
+        return ok;
+    }
+
+    [StructLayout(LayoutKind.Sequential)] private struct RECT { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] private struct MONITORINFO { public uint cbSize; public RECT rcMonitor, rcWork; public uint dwFlags; }
+    [DllImport("user32.dll")] private static extern nint MonitorFromWindow(nint hwnd, uint flags);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool GetMonitorInfoW(nint monitor, ref MONITORINFO info);
+    [DllImport("user32.dll")] private static extern bool SetWindowPos(nint hwnd, nint after, int x, int y, int width, int height, uint flags);
+
+    /// <summary>Is a full-screen program in front? With real windows of this process: a frameless window laid over a whole monitor and brought
+    /// to the front (only once the user has not touched keyboard or mouse for a few seconds) must count as full screen; a window with a
+    /// title bar maximised over the same monitor must not; a small window must not.</summary>
+    private static async Task<int> FullScreenAsync()
+    {
+        var failedBefore = _failed;
+        const string cls = "AiMouseFullScreenCheck";
+        var created = new TaskCompletionSource<(nint Frameless, nint Framed)>();
+        var thread = new Thread(() =>
+        {
+            var instance = Native.GetModuleHandleW(null);
+            Native.WNDCLASSW wc = new()
+            {
+                Style = 0,
+                WndProc = (hwnd, msg, w, l) => Native.DefWindowProcW(hwnd, msg, w, l),
+                Instance = instance,
+                ClassName = cls,
+            };
+            Native.RegisterClassW(ref wc);
+            var frameless = Native.CreateWindowExW(0x80, cls, "AiMouse full screen check", 0x80000000, 0, 0, 10, 10, 0, 0, instance, 0);   // WS_EX_TOOLWINDOW, WS_POPUP
+            var framed = Native.CreateWindowExW(0, cls, "AiMouse maximised check", 0x10CF0000, 200, 200, 520, 160, 0, 0, instance, 0);
+            created.SetResult((frameless, framed));
+            Native.MSG msg;
+            while (Native.GetMessageW(out msg, 0, 0, 0) > 0)
+            {
+                Native.TranslateMessage(ref msg);
+                Native.DispatchMessageW(ref msg);
+            }
+        }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        var (full, framed) = await created.Task;
+        var info = new MONITORINFO { cbSize = (uint)Marshal.SizeOf<MONITORINFO>() };
+        _ = GetMonitorInfoW(MonitorFromWindow(full, 2), ref info);
+        var m = info.rcMonitor;
+        Console.WriteLine($"     the monitor of the test window: {m.Left},{m.Top} {m.Right - m.Left}x{m.Bottom - m.Top}");
+        _ = SetWindowPos(full, 0, m.Left, m.Top, m.Right - m.Left, m.Bottom - m.Top, 0x0004 | 0x0010);   // no z-order change, no activation
+        try
+        {
+            Check(FullScreen.CoversMonitor(full), "full screen live: the frameless window covers its monitor");
+            await WaitUntilIdleAsync();
+            async Task<bool> Front(nint window)
+            {
+                Native.ShowWindow(window, 5);
+                if (!Native.SetForegroundWindow(window))
+                {
+                    Native.INPUT alt = new() { type = 1 };
+                    alt.u.ki.Vk = 0x12;
+                    Native.INPUT altUp = alt;
+                    altUp.u.ki.Flags = 2;
+                    Native.SendInput(2, [alt, altUp], Marshal.SizeOf<Native.INPUT>());
+                    _ = Native.SetForegroundWindow(window);
+                }
+                var until = DateTime.UtcNow.AddSeconds(5);
+                while (Native.GetForegroundWindow() != window && DateTime.UtcNow < until)
+                    await Task.Delay(50);
+                await Task.Delay(500);                                           // the shell needs a moment to see the change too
+                return Native.GetForegroundWindow() == window;
+            }
+            Check(await Front(full), "full screen live: the frameless window is in front");
+            Check(FullScreen.InFront(), $"full screen live: a frameless window over the whole monitor in front counts as full screen ({FullScreen.Describe()})");
+            Check(await Front(framed), "full screen live: the small window with a title bar is in front");
+            Check(!FullScreen.InFront(), $"full screen live: a small window is not full screen ({FullScreen.Describe()})");
+            Native.ShowWindow(framed, 3);                                       // SW_MAXIMIZE
+            await Task.Delay(700);
+            Check(await Front(framed), "full screen live: the maximised window is in front");
+            Console.WriteLine($"     the maximised window covers its monitor: {FullScreen.CoversMonitor(framed)} (it leaves the taskbar its strip)");
+            Check(!FullScreen.InFront(), $"full screen live: a maximised window with a title bar is not full screen ({FullScreen.Describe()})");
+        }
+        finally
+        {
+            Native.PostMessageW(full, 0x0010, 0, 0);
+            Native.PostMessageW(framed, 0x0010, 0, 0);
+        }
+        return _failed == failedBefore ? 0 : 1;
+    }
+
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(nint hwnd);
+
+    /// <summary>A frameless window of this process, hidden, laid over the whole monitor it is created on.</summary>
+    private static async Task<nint> FramelessMonitorWindowAsync()
+    {
+        const string cls = "AiMouseFullScreenPillCheck";
+        var created = new TaskCompletionSource<nint>();
+        var thread = new Thread(() =>
+        {
+            var instance = Native.GetModuleHandleW(null);
+            Native.WNDCLASSW wc = new()
+            {
+                Style = 0,
+                WndProc = (hwnd, msg, w, l) => Native.DefWindowProcW(hwnd, msg, w, l),
+                Instance = instance,
+                ClassName = cls,
+            };
+            Native.RegisterClassW(ref wc);
+            var window = Native.CreateWindowExW(0x80, cls, "AiMouse full screen check", 0x80000000, 0, 0, 10, 10, 0, 0, instance, 0);
+            var info = new MONITORINFO { cbSize = (uint)Marshal.SizeOf<MONITORINFO>() };
+            _ = GetMonitorInfoW(MonitorFromWindow(window, 2), ref info);
+            var m = info.rcMonitor;
+            _ = SetWindowPos(window, 0, m.Left, m.Top, m.Right - m.Left, m.Bottom - m.Top, 0x0004 | 0x0010);
+            created.SetResult(window);
+            Native.MSG msg;
+            while (Native.GetMessageW(out msg, 0, 0, 0) > 0)
+            {
+                Native.TranslateMessage(ref msg);
+                Native.DispatchMessageW(ref msg);
+            }
+        }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        return await created.Task;
+    }
+
+    private static async Task<bool> BringToFrontAsync(nint window)
+    {
+        Native.ShowWindow(window, 5);
+        if (!Native.SetForegroundWindow(window))
+        {
+            Native.INPUT alt = new() { type = 1 };
+            alt.u.ki.Vk = 0x12;
+            Native.INPUT altUp = alt;
+            altUp.u.ki.Flags = 2;
+            Native.SendInput(2, [alt, altUp], Marshal.SizeOf<Native.INPUT>());
+            _ = Native.SetForegroundWindow(window);
+        }
+        var until = DateTime.UtcNow.AddSeconds(5);
+        while (Native.GetForegroundWindow() != window && DateTime.UtcNow < until)
+            await Task.Delay(50);
+        return Native.GetForegroundWindow() == window;
+    }
+
+    /// <summary>The visible top-level windows of a process.</summary>
+    private static int VisibleWindows(int pid)
+    {
+        var count = 0;
+        Native.EnumWindows((hwnd, _) =>
+        {
+            var thread = Native.GetWindowThreadProcessId(hwnd, out var owner);   // not "_ =": the lambda parameter of that name is a real variable
+            if (owner == pid && Native.IsWindowVisible(hwnd))
+                count++;
+            return true;
+        }, 0);
+        return count;
+    }
+
+    /// <summary>A copy of the app in a demo mode: its own data folder, nothing is inserted anywhere, the mouse is shared without being used.</summary>
+    private static Process StartDemo(string exe, string arguments, string data)
+    {
+        var start = new ProcessStartInfo(exe, arguments) { UseShellExecute = false };
+        start.Environment["AIMOUSE_DATA_DIR"] = data;
+        return Process.Start(start)!;
+    }
+
+    private static string[] Lines(string data)
+    {
+        var path = Path.Combine(data, "app.log");
+        if (!File.Exists(path))
+            return [];
+        try
+        {
+            // The copy holds its log open while it writes: shared read, and an empty answer for the moment when even that is refused.
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(stream, Encoding.UTF8);
+            return reader.ReadToEnd().Split('\n').Select(l => l.TrimEnd()).Where(l => l.Length > 0).ToArray();
+        }
+        catch (IOException)
+        {
+            return [];
+        }
+    }
+
+    private static string[] PillLines(string data) => Lines(data).Where(l => l.Contains("pill")).ToArray();
+
+    /// <summary>The lines after the first one that contains the marker.</summary>
+    private static string[] After(string[] lines, string marker)
+    {
+        var at = Array.FindIndex(lines, l => l.Contains(marker));
+        return at < 0 ? [] : lines[(at + 1)..];
+    }
+
+    private static async Task<bool> UntilAsync(Func<bool> condition, int milliseconds)
+    {
+        var until = DateTime.UtcNow.AddMilliseconds(milliseconds);
+        while (DateTime.UtcNow < until)
+        {
+            if (condition())
+                return true;
+            await Task.Delay(150);
+        }
+        return condition();
+    }
+
+    /// <summary>The resting indicator steps aside while a full-screen program is in front, and the pill of a dictation is shown all the
+    /// same. A copy of the app in its demo modes (its own data folder, nothing inserted) with a frameless window over the whole monitor in
+    /// front; read from the copy's own log and from its windows.</summary>
+    private static async Task<int> PillFullScreenAsync(string exe, string wav)
+    {
+        var failedBefore = _failed;
+        if (!File.Exists(exe) || !File.Exists(wav))
+        {
+            Console.WriteLine($"FAIL pill full screen: no app at {exe} or no recording at {wav}");
+            return 1;
+        }
+        var full = await FramelessMonitorWindowAsync();
+        var temp = Path.Combine(Path.GetTempPath(), "AiMouseDictation-pill-fullscreen-" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            // A. the resting pill: shown, hidden under a full-screen window, shown again.
+            var data = Path.Combine(temp, "a");
+            using var demo = StartDemo(exe, "--demo-hover --hold", data);
+            Check(await UntilAsync(() => PillLines(data).Any(l => l.Contains("pill shown")), 30000), "pill full screen: the demo copy showed its resting indicator");
+            Check(VisibleWindows(demo.Id) >= 1, "pill full screen: the resting indicator is on screen with no full-screen program in front");
+            await WaitUntilIdleAsync();
+            Check(await BringToFrontAsync(full), "pill full screen: the full-screen window is in front");
+            Check(await UntilAsync(() => PillLines(data).Any(l => l.Contains("steps aside")), 8000), $"pill full screen: the copy saw the full-screen program in front: {PillLines(data).LastOrDefault()}");
+            await Task.Delay(600);
+            Check(VisibleWindows(demo.Id) == 0, $"pill full screen: the resting indicator is gone while the full-screen program is in front ({VisibleWindows(demo.Id)} windows visible)");
+            Native.PostMessageW(full, 0x0010, 0, 0);
+            Check(await UntilAsync(() => PillLines(data).Any(l => l.Contains("is back")), 8000), $"pill full screen: the copy saw the full-screen program go: {PillLines(data).LastOrDefault()}");
+            await Task.Delay(600);
+            Check(VisibleWindows(demo.Id) >= 1, "pill full screen: the resting indicator is on screen again");
+            if (!demo.HasExited)
+                demo.Kill();
+            await Task.Delay(500);
+
+            // B. a dictation: the pill is shown over the full-screen program; when the program is gone the resting indicator returns after it.
+            full = await FramelessMonitorWindowAsync();
+            var data2 = Path.Combine(temp, "b");
+            using var demo2 = StartDemo(exe, $"--demo-wav \"{wav}\" --out \"{Path.Combine(temp, "text.txt")}\"", data2);
+            await Task.Delay(300);
+            Check(await BringToFrontAsync(full), "pill full screen: the full-screen window is in front before the dictation starts");
+            Check(await UntilAsync(() => PillLines(data2).Any(l => l.Contains("steps aside")), 30000), $"pill full screen: the copy began with a full-screen program in front: {PillLines(data2).LastOrDefault()}");
+            Check(!PillLines(data2).Any(l => l.Contains("state=IdleDot")), "pill full screen: the resting indicator was not shown under the full-screen program");
+            Check(await UntilAsync(() => Lines(data2).Any(l => l.Contains("-> Warming")), 30000), $"pill full screen: the dictation began: {Lines(data2).LastOrDefault()}");
+            await Task.Delay(400);
+            Check(VisibleWindows(demo2.Id) >= 1 && !After(Lines(data2), "-> Warming").Any(l => l.Contains("pill hide")), $"pill full screen: the pill of the dictation is on screen over the full-screen program ({VisibleWindows(demo2.Id)} window visible, nothing hidden since the dictation began)");
+            Native.PostMessageW(full, 0x0010, 0, 0);
+            Check(await UntilAsync(() => PillLines(data2).Any(l => l.Contains("is back")), 60000), $"pill full screen: after the dictation, with the full-screen program gone, the resting indicator is back: {PillLines(data2).LastOrDefault()}");
+            foreach (var line in Lines(data2).Where(l => l.Contains("pill") || l.Contains("-> ")))
+                Console.WriteLine("     " + line[11..]);
+            await demo2.WaitForExitAsync();
+        }
+        finally
+        {
+            try { Native.PostMessageW(full, 0x0010, 0, 0); } catch { }
+            try { Directory.Delete(temp, true); } catch { }
+        }
+        return _failed == failedBefore ? 0 : 1;
     }
 
     private static nint FocusedHandle(nint window)
@@ -1777,6 +2152,24 @@ public static class Program
         }
         Check(lines.FirstOrDefault() == "True" && lines.ElementAtOrDefault(2) == "Inserted" && text == pasted, $"focus restore: a window whose field was never focused: the field is found and the paste goes into it (got {lines.FirstOrDefault() ?? "no answer"} {lines.ElementAtOrDefault(2)}, '{text}')");
         Check(TextOf(Clipboard.Take()) == clipboardText, "focus restore: the user's clipboard is back (second round)");
+        // A third window: the field holds «Старый текст» and the caret stands at its end — the dictated text gets a space in front.
+        const string old = "Старый текст";
+        var filled = await CreateAsync("AiMouse focus check: text before the caret");
+        try
+        {
+            Native.SetWindowTextW(filled.Edit, old);
+            Native.SendMessageW(filled.Edit, 0x00B1, (nint)old.Length, (nint)old.Length);   // EM_SETSEL: the caret after the last character (a plain edit box does not know −1 = the end)
+            lines = await ProbeAsync(exe, filled.Window, focusTheField: true, extra: "--probe-caret");
+            await Task.Delay(1700);
+            text = EditText(filled.Edit);
+        }
+        finally
+        {
+            Native.PostMessageW(filled.Window, WM_CLOSE, 0, 0);
+        }
+        Check(lines.FirstOrDefault() == "True" && text == old + " " + pasted, $"focus restore: with other text before the caret the dictated text gets a space in front (got {lines.FirstOrDefault() ?? "no answer"}, '{text}')");
+        Check(lines.ElementAtOrDefault(4) == "\"" + old[^1..] + "\"" || lines.ElementAtOrDefault(4) == "\"" + old + "\"", $"focus restore: the app saw what stands before the caret (got {lines.ElementAtOrDefault(4)})");
+        Check(TextOf(Clipboard.Take()) == clipboardText, "focus restore: the user's clipboard is back (third round)");
         await ChromiumPhaseAsync(exe);
         return _failed == failedBefore ? 0 : 1;
     }
@@ -1832,7 +2225,7 @@ public static class Program
                 {
                     if (msg == WM_FOCUS_EDIT)
                     {
-                        Native.SetFocus(editBox);
+                        Native.SetFocus(wparam == 0 ? hwnd : editBox);
                         return (nint)1;
                     }
                     return Native.DefWindowProcW(hwnd, msg, wparam, lparam);
@@ -1941,9 +2334,38 @@ public static class Program
                 Check(outcome == InsertOutcome.FrontmostChanged || outcome == InsertOutcome.FellBackToClipboard, $"paste live: with no text field focused the text is only copied (got {outcome})");
                 Check(outcome == InsertOutcome.FrontmostChanged || EditText(editBox) == "", "paste live: nothing landed in the edit box");
                 Check(outcome == InsertOutcome.FrontmostChanged || TextOf(Clipboard.Take()) == text, "paste live: the text stays on the clipboard for a manual paste");
+                // 1b. The look says no text field has the focus, and the app answers null — a Chromium window whose page shows nothing to UI
+                // Automation: the page decides. The field here is focused the way a chat app does it itself, without the look knowing.
+                Clipboard.Set(snapshot);
+                focusInAField = false;
+                InsertionCoordinator.FocusRestore = () => null;
+                Native.SendMessageW(testWindow, WM_FOCUS_EDIT, 1, 0);
+                await Task.Delay(200);
+                outcome = Front() == InsertOutcome.Inserted ? insertion.InsertIntoForeground(text) : InsertOutcome.FrontmostChanged;
+                await Task.Delay(100);
+                InsertionCoordinator.FocusRestore = null;
+                Check(outcome == InsertOutcome.Inserted && EditText(editBox) == text, $"paste live: a page that shows nothing to UI Automation: the text goes to what the page keeps focused (got {outcome}, '{EditText(editBox)}')");
+                Native.SetWindowTextW(editBox, "");
+                await Task.Delay(1700);
+                var afterPage = TextOf(Clipboard.Take());
+                Check(afterPage == snapshotText, $"paste live: the user's clipboard is back after the page decided ({(afterPage == text ? "still the pasted text" : "something else, " + afterPage.Length + " chars")})");
+                // 1c. The same answer with nothing focused in the page: the keystroke reaches the page, nobody takes the text. When the take can
+                // be watched, the text is kept on the clipboard; when a program reads every new clipboard at once, the keystroke is trusted as always.
+                Clipboard.Set(snapshot);
+                Native.SendMessageW(testWindow, WM_FOCUS_EDIT, 0, 0);
+                await Task.Delay(200);
+                InsertionCoordinator.FocusRestore = () => null;
+                outcome = Front() == InsertOutcome.Inserted ? insertion.InsertIntoForeground(text) : InsertOutcome.FrontmostChanged;
+                await Task.Delay(100);
+                InsertionCoordinator.FocusRestore = null;
+                var trusted = observed;                                        // a program that reads every new clipboard at once makes the take invisible: the keystroke is trusted then
+                Check(outcome == (observed ? InsertOutcome.Inserted : InsertOutcome.FellBackToClipboard) && EditText(editBox) == "", $"paste live: the page decided and nothing was focused: nobody took the text{(observed ? " (the keystroke is trusted: the take is not watched here)" : ", it stays on the clipboard")} (got {outcome}, '{EditText(editBox)}')");
+                if (!trusted)
+                    Check(TextOf(Clipboard.Take()) == text, "paste live: the text nobody took stays on the clipboard");
+                await Task.Delay(1700);
                 // 2. The focus is in the edit box: real Ctrl+V keystrokes, the user's clipboard back a second later — three times.
                 Clipboard.Set(snapshot);                       // the copy of round 1 off the clipboard: the snapshot below is the user's again
-                Native.SendMessageW(testWindow, WM_FOCUS_EDIT, 0, 0);
+                Native.SendMessageW(testWindow, WM_FOCUS_EDIT, 1, 0);
                 focusInAField = true;
                 await Task.Delay(200);
                 Console.WriteLine($"     keyboard focus after the switch: {FocusOf(testWindow)}");

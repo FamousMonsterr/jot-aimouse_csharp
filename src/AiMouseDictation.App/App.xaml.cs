@@ -156,6 +156,8 @@ public partial class App : Application
         // The field the user last worked in, per window: the focus goes back there before a paste when nothing text-capable has it.
         FocusedInput.StartTracking();
         InsertionCoordinator.FocusRestore = FocusedInput.TryFocusInputField;
+        // The space in front of dictated text when the caret stands after other text (the setting is read at every insertion).
+        InsertionCoordinator.TextBeforeCaret = () => settings.Read(s => s.InsertLeadingSpace) ? FocusedInput.TextBeforeCaret() : null;
         var insertion = new InsertionCoordinator(() => settings.Read(s => s.Insertion));
         var hub = new MouseHub();
         var engines = new EngineFactory(settings, paths);
@@ -435,9 +437,11 @@ public partial class App : Application
                 {
                     await Task.Delay(int.TryParse(ArgValue(args, "--probe-delay"), out var probeDelay) ? probeDelay : 3000);
                     var restored = FocusedInput.TryFocusInputField();
+                    // With `--probe-caret`: what stands before the caret in the focused field, read after the focus is where it goes.
+                    var caret = args.Contains("--probe-caret") ? FocusedInput.TextBeforeCaret() : null;
                     var outcome = args.Contains("--probe-paste") ? _ctx.Insertion.InsertIntoForeground("Focus restore check 42") : (InsertOutcome?)null;
                     var entered = args.Contains("--probe-enter") ? _ctx.Insertion.PressEnter() : (bool?)null;
-                    File.WriteAllLines(probeOut, [restored.ToString(), FocusedInput.Describe(), outcome?.ToString() ?? "", entered?.ToString() ?? ""]);
+                    File.WriteAllLines(probeOut, [restored?.ToString() ?? "null", FocusedInput.Describe(), outcome?.ToString() ?? "", entered?.ToString() ?? "", caret is null ? "unreadable" : "\"" + caret + "\""]);
                     Shutdown();
                 }));
                 return;

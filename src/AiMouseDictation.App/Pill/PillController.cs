@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Threading;
 using AiMouseDictation.App.Design;
 using AiMouseDictation.App.Sound;
+using AiMouseDictation.Core.Platform;
 using AiMouseDictation.Core.Sessions;
 using AiMouseDictation.Core.Storage;
 using static AiMouseDictation.Core.Localization.Text;
@@ -43,9 +44,11 @@ public sealed class PillController(DictationCoordinator coordinator, SettingsSto
     private readonly PillModel _model = new();
     private readonly DispatcherTimer _elapsedTimer = new() { Interval = TimeSpan.FromSeconds(0.5) };
     private readonly DispatcherTimer _dismissTimer = new();
+    private readonly DispatcherTimer _fullScreenTimer = new() { Interval = TimeSpan.FromMilliseconds(700) };
     private DateTimeOffset _sessionStartedAt;
     private DateTimeOffset _processingAt;
     private bool _slow;
+    private bool _hiddenByFullScreen;
     private Notice? _queuedNotice;
 
     public PillModel Model => _model;
@@ -89,6 +92,12 @@ public sealed class PillController(DictationCoordinator coordinator, SettingsSto
             _dismissTimer.Stop();
             Derive();
         };
+        _fullScreenTimer.Tick += (_, _) =>
+        {
+            // The window in front changes without a word to us: a game starts, a film goes full screen, F11 in a browser.
+            if ((_model.State.Kind is PillKind.IdleDot or PillKind.Hidden) && _hiddenByFullScreen != RestingStepsAside())
+                SetIdle();
+        };
         coordinator.StateChanged += (previous, next) => Application.Current.Dispatcher.BeginInvoke(() => OnState(previous, next));
         coordinator.NoticeRaised += notice => Application.Current.Dispatcher.BeginInvoke(() => ShowNotice(notice));
         coordinator.PartialChanged += partial =>
@@ -114,6 +123,7 @@ public sealed class PillController(DictationCoordinator coordinator, SettingsSto
         SetIdle();
         Window?.ShowPill();
         SetTray(TrayVisual.Idle);
+        _fullScreenTimer.Start();
     }
 
     private static string Badge(string? language) => language?.ToUpperInvariant() switch
@@ -129,10 +139,21 @@ public sealed class PillController(DictationCoordinator coordinator, SettingsSto
         _elapsedTimer.Stop();
         _model.Partial = "";
         _model.Elapsed = 0;
-        _model.State = settings.Read(s => s.ShowIdleIndicator) ? new PillState(PillKind.IdleDot) : new PillState(PillKind.Hidden);
+        var shown = settings.Read(s => s.ShowIdleIndicator);
+        var fullScreen = shown && RestingStepsAside();
+        if (fullScreen != _hiddenByFullScreen)
+            AiMouseDictation.Core.AppLog.Info(fullScreen
+                ? $"pill: a full-screen program is in front, the resting indicator steps aside: {FullScreen.Describe()}"
+                : "pill: no full-screen program in front any more, the resting indicator is back");
+        _hiddenByFullScreen = fullScreen;
+        _model.State = shown && !fullScreen ? new PillState(PillKind.IdleDot) : new PillState(PillKind.Hidden);
         Window?.Retarget();
         Window?.SetClickThrough(false);
     }
+
+    /// <summary>A game, a film, a video in the browser: while the user is not dictating, nothing of ours lies over the picture.
+    /// The pill of a dictation itself is shown whatever is in front.</summary>
+    private bool RestingStepsAside() => settings.Read(s => s.HideIndicatorFullScreen) && FullScreen.InFront();
 
     private void ApplyState(PillState state, bool clickThrough)
     {
@@ -311,7 +332,7 @@ public sealed class PillController(DictationCoordinator coordinator, SettingsSto
             Window.Reposition();
             return;
         }
-        if (name is nameof(AppSettings.ShowIdleIndicator) or nameof(AppSettings.IdleIndicatorAtTop) or "IdleIndicator")
+        if (name is nameof(AppSettings.ShowIdleIndicator) or nameof(AppSettings.IdleIndicatorAtTop) or nameof(AppSettings.HideIndicatorFullScreen) or "IdleIndicator")
         {
             if (Window is not null)
                 Window.IdleAtTop = settings.Read(s => s.IdleIndicatorAtTop);

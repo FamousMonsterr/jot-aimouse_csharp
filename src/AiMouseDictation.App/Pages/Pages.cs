@@ -672,6 +672,8 @@ public static class Pages
                 s.ShowIdleIndicator = v != IdleIndicatorPlace.Hidden;
                 s.IdleIndicatorAtTop = v == IdleIndicatorPlace.Top;
             }, "IdleIndicator"), IdlePlaceName)),
+            Ui.Row(Ui.Text(T("Прятать индикатор в полноэкранном режиме")), Ui.Toggle("", S(ctx, s => s.HideIndicatorFullScreen), v => Set(ctx, s => s.HideIndicatorFullScreen = v, nameof(AppSettings.HideIndicatorFullScreen)))),
+            Ui.Subtitle(T("В игре, фильме или видео во весь экран индикатор покоя не показывается. Плашка записи появляется, когда нажата голосовая кнопка, и уходит, когда диктовка закончена.")),
             Ui.Row(Ui.Text(T("Положение плашки")), Ui.Button(T("Вернуть на место"), () => Set(ctx, s =>
             {
                 s.PillRestingOffsetX = 0; s.PillRestingOffsetY = 0;
@@ -680,6 +682,8 @@ public static class Pages
             Ui.Subtitle(T("Индикатор покоя и плашку записи можно перетащить: зажмите левую кнопку мыши на индикаторе или на плашке режима «без рук» и переместите. Новое место запоминается.")),
             Ui.Row(Ui.Text(T("Вставка текста")), Ui.Combo(Enum.GetValues<InsertionMode>(), S(ctx, s => s.Insertion), v => Set(ctx, s => s.Insertion = v, nameof(AppSettings.Insertion)),
                 v => v == InsertionMode.Type ? T("Посимвольный набор (без буфера)") : T("Через буфер обмена (Ctrl+V)"))),
+            Ui.Row(Ui.Text(T("Отделять пробелом от уже написанного")), Ui.Toggle("", S(ctx, s => s.InsertLeadingSpace), v => Set(ctx, s => s.InsertLeadingSpace = v, nameof(AppSettings.InsertLeadingSpace)))),
+            Ui.Subtitle(T("Если курсор стоит после других слов, перед продиктованным текстом ставится пробел — новое не прилипает к старому. В начале поля, после пробела, перевода строки или скобки пробел не ставится.")),
             Ui.Row(Ui.Text(T("Запускать вместе с Windows")), Ui.Toggle("", S(ctx, s => s.LaunchAtStartup), v => { Autostart.Set(v); Set(ctx, s => s.LaunchAtStartup = v, nameof(AppSettings.LaunchAtStartup)); })),
             Ui.Button(T("Запустить мастер настройки…"), ctx.ShowOnboarding));
 

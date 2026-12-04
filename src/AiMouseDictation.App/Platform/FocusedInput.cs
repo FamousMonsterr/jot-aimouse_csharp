@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Automation;
+using System.Windows.Automation.Text;
 using AiMouseDictation.Core;
 
 namespace AiMouseDictation.App.Platform;
@@ -237,16 +238,17 @@ public static class FocusedInput
         {
             what = "a field that would not answer: " + e.GetType().Name;
         }
-        return $"{found is not null} in {clock.ElapsedMilliseconds} ms: {what}";
+        return $"{found is not null} in {clock.ElapsedMilliseconds} ms: {what}{(found is null ? "; " + PageLook(window) : "")}";
     }
 
     /// <summary>
     /// Puts the keyboard focus into the input field of the window in front: the one the user last worked in or — when
     /// nothing is remembered for this window, as with a user who dictates without ever clicking into the field — the field
     /// a search finds. Chat apps take the focus out of their input box once a message is sent; the next dictation would go
-    /// nowhere. False when there is no such field or it refuses the focus.
+    /// nowhere. False when there is no such field or it refuses the focus. Null when the window is a Chromium page that
+    /// shows nothing to UI Automation: nothing can be focused from here, and the page decides where the text goes.
     /// </summary>
-    public static bool TryFocusInputField()
+    public static bool? TryFocusInputField()
     {
         var window = GetForegroundWindow();
         if (window == 0)
@@ -327,7 +329,7 @@ public static class FocusedInput
         return false;
     }
 
-    private static bool SearchWithWaiting(nint window)
+    private static bool? SearchWithWaiting(nint window)
     {
         var clock = Stopwatch.StartNew();
         for (var attempt = 2; ; attempt++)
@@ -341,7 +343,75 @@ public static class FocusedInput
                 break;
         }
         AppLog.Info($"focus: no input field found in the window in front (0x{window:X}) in {clock.ElapsedMilliseconds} ms, {LastTextField.Count} known");
-        return false;
+        return PageVerdict(window);
+    }
+
+    /// <summary>
+    /// The window in front is Chromium and no field was found. A Chromium window carries its page as a child window (class
+    /// Chrome_RenderWidgetHostHWND). When that page shows UI Automation nothing of the kinds looked for — no field, no
+    /// document, not one — the tree of the page is simply not built (seen for a quarter of an hour after a restart of a
+    /// desktop chat app: six dictations in a row found nothing, while the page itself worked). Nothing can be focused or
+    /// checked from here then. But such a window is a page the keyboard already belongs to, and chat apps keep their input
+    /// box focused by themselves: null — the page decides where the text goes. When the page does show elements, only no
+    /// usable field, the keystroke would go nowhere: false.
+    /// </summary>
+    private static bool? PageVerdict(nint window)
+    {
+        AppLog.Info($"focus: the window in front (0x{window:X}) is Chromium: {PageLook(window)}");
+        var page = PageWindow(window, out _);
+        return page != 0 && _lastSearchSeen == 0 ? null : false;
+    }
+
+    /// <summary>For the log and the probe: of what a Chromium window is made and what its page shows to UI Automation.</summary>
+    public static string PageLook(nint window)
+    {
+        if (!IsChromium(window))
+            return "not a Chromium window";
+        var page = PageWindow(window, out var classes);
+        return $"{classes}" + (page == 0 ? "" : $"; page 0x{page:X}: {PageSummary(page)}; the last search met {_lastSearchSeen} text fields and documents");
+    }
+
+    /// <summary>The number of text fields and documents the last search met under a window (-1 when it could not read the window).</summary>
+    private static int _lastSearchSeen = -1;
+
+    /// <summary>The page of a Chromium window: its child window of the class Chrome_RenderWidgetHostHWND (the first one), with
+    /// all child windows of the window by class for the log. 0 when the window has none — an ordinary program, or a Chromium
+    /// window whose page is hidden at the moment (it gives its page window up while it is covered by other windows).</summary>
+    private static nint PageWindow(nint window, out string classes)
+    {
+        nint page = 0;
+        var counts = new Dictionary<string, int>();
+        var name = new StringBuilder(64);
+        EnumChildWindows(window, (hwnd, _) =>
+        {
+            name.Clear();
+            _ = GetClassNameW(hwnd, name, 64);
+            var cls = name.ToString();
+            counts[cls] = counts.TryGetValue(cls, out var n) ? n + 1 : 1;
+            if (page == 0 && cls.StartsWith("Chrome_RenderWidgetHost", StringComparison.Ordinal))
+                page = hwnd;
+            return true;
+        }, 0);
+        classes = counts.Count == 0 ? "no child windows" : string.Join(", ", counts.OrderByDescending(kv => kv.Value).Select(kv => $"'{kv.Key}' x{kv.Value}"));
+        return page;
+    }
+
+    /// <summary>What UI Automation sees in a page: the kind of its root and how many elements stand under it. The walk asks
+    /// every element what it is — the kind of ask that makes Chromium put the tree of a page up.</summary>
+    private static string PageSummary(nint page)
+    {
+        try
+        {
+            var clock = Stopwatch.StartNew();
+            var root = AutomationElement.FromHandle(page);
+            var kind = root.Current.ControlType.ProgrammaticName.Replace("ControlType.", "");
+            var count = root.FindAll(TreeScope.Descendants, Condition.TrueCondition).Count;
+            return $"{count} elements under a {kind} ({clock.ElapsedMilliseconds} ms)";
+        }
+        catch (Exception e)
+        {
+            return "would not answer: " + e.GetType().Name;
+        }
     }
 
     /// <summary>
@@ -379,6 +449,7 @@ public static class FocusedInput
         }
         catch (Exception e)
         {
+            _lastSearchSeen = -1;
             AppLog.Info($"focus: the search ({how}) could not read the window in front (0x{window:X}): {e.GetType().Name}");
             return null;
         }
@@ -445,6 +516,7 @@ public static class FocusedInput
         }
         if (seen > 12)
             AppLog.Info($"focus: search ({how}): … and {seen - 12} more");
+        _lastSearchSeen = seen + unreadable;
         if (seen == 0 && unreadable == 0)
             AppLog.Info($"focus: search ({how}): no text field and no document in the window in front (0x{window:X}), {clock.ElapsedMilliseconds} ms");
         if (unreadable > 0)
@@ -469,10 +541,7 @@ public static class FocusedInput
         EnumChildWindows(window, (hwnd, _) =>
         {
             var cls = Class(hwnd);
-            var isEdit = cls.Equals("Edit", StringComparison.OrdinalIgnoreCase) || cls.Equals("_WwG", StringComparison.OrdinalIgnoreCase)
-                         || cls.StartsWith("RICHEDIT", StringComparison.OrdinalIgnoreCase) || cls.StartsWith("WindowsForms10.Edit", StringComparison.OrdinalIgnoreCase)
-                         || cls.StartsWith("WindowsForms10.RichEdit", StringComparison.OrdinalIgnoreCase) || cls.StartsWith("TextBox", StringComparison.OrdinalIgnoreCase);
-            if (!isEdit || !IsWindowVisible(hwnd) || !IsWindowEnabled(hwnd))
+            if (!IsEditClass(cls) || !IsWindowVisible(hwnd) || !IsWindowEnabled(hwnd))
                 return true;
             var parent = GetParent(hwnd);
             var parentClass = parent == 0 ? "" : Class(parent);
@@ -487,6 +556,12 @@ public static class FocusedInput
         }, 0);
         return best;
     }
+
+    /// <summary>A window class that is an edit box: the plain one, Rich Edit, the text parts of combo-less controls, Word's text window.</summary>
+    private static bool IsEditClass(string cls) =>
+        cls.Equals("Edit", StringComparison.OrdinalIgnoreCase) || cls.Equals("_WwG", StringComparison.OrdinalIgnoreCase)
+        || cls.StartsWith("RICHEDIT", StringComparison.OrdinalIgnoreCase) || cls.StartsWith("WindowsForms10.Edit", StringComparison.OrdinalIgnoreCase)
+        || cls.StartsWith("WindowsForms10.RichEdit", StringComparison.OrdinalIgnoreCase) || cls.StartsWith("TextBox", StringComparison.OrdinalIgnoreCase);
 
     private static bool InComboBox(AutomationElement element)
     {
@@ -530,6 +605,107 @@ public static class FocusedInput
         {
             if (attached)
                 _ = AttachThreadInput(own, target, on: false);
+        }
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern nint SendMessageTimeoutW(nint hwnd, uint message, nint wParam, nint lParam, uint flags, uint timeout, out nint result);
+
+    private const uint EM_GETSEL = 0x00B0, WM_GETTEXT = 0x000D, SMTO_ABORTIFHUNG = 0x0002;
+    private const int MaxEditText = 65536;
+
+    /// <summary>
+    /// The text that stands before the caret in the focused field — for the space in front of dictated text. Read through
+    /// UI Automation's text pattern (pages of Chromium programs, editors of modern apps), or, for the edit boxes of
+    /// ordinary programs, through the edit box itself. Only the end matters: through the text pattern the one character
+    /// before the caret is read, and "" when the caret is at the very start. Null when it cannot be told — then no space
+    /// is added.
+    /// </summary>
+    public static string? TextBeforeCaret()
+    {
+        try
+        {
+            var focused = AutomationElement.FocusedElement;
+            if (focused is null)
+                return null;
+            if (focused.TryGetCurrentPattern(TextPattern.Pattern, out var raw) && raw is TextPattern pattern)
+            {
+                var selection = pattern.GetSelection();
+                if (selection is null || selection.Length == 0)
+                    return null;                             // the caret is not in this element
+                var caret = selection[0];
+                caret.MoveEndpointByRange(TextPatternRangeEndpoint.End, caret, TextPatternRangeEndpoint.Start);   // collapsed where the selection begins
+                var head = pattern.DocumentRange.Clone();      // from the start of the text up to the caret
+                head.MoveEndpointByRange(TextPatternRangeEndpoint.End, caret, TextPatternRangeEndpoint.Start);
+                var atStart = head.CompareEndpoints(TextPatternRangeEndpoint.Start, caret, TextPatternRangeEndpoint.Start) == 0;
+                var before = "";
+                if (!atStart)
+                {
+                    _ = caret.MoveEndpointByUnit(TextPatternRangeEndpoint.Start, TextUnit.Character, -1);
+                    before = caret.GetText(-1) ?? "";
+                    if (before.Length == 0)
+                        before = "…";                         // something stands before the caret, the field does not say what
+                }
+                AppLog.Info($"caret: {DescribeLength(before)} before the caret (text pattern)");
+                return before;
+            }
+            var handle = (nint)focused.Current.NativeWindowHandle;
+            if (handle == 0 || !IsEditClass(ClassOf(handle)))
+                return null;
+            var text = TextBeforeCaretOfEdit(handle);
+            AppLog.Info($"caret: {(text is null ? "not readable" : DescribeLength(text))} before the caret (edit box 0x{handle:X})");
+            return text;
+        }
+        catch (Exception e)
+        {
+            AppLog.Info($"caret: the text before the caret could not be read: {e.GetType().Name}");
+            return null;
+        }
+    }
+
+    private static string DescribeLength(string text) => text.Length == 0 ? "nothing" : $"{text.Length} char{(text.Length == 1 ? "" : "s")}";
+
+    private static string ClassOf(nint hwnd)
+    {
+        var name = new StringBuilder(64);
+        _ = GetClassNameW(hwnd, name, 64);
+        return name.ToString();
+    }
+
+    /// <summary>What stands before the caret in an edit box of an ordinary program: where the selection begins (EM_GETSEL) and the
+    /// text up to there. Null when the box does not tell.</summary>
+    private static string? TextBeforeCaretOfEdit(nint edit)
+    {
+        var selection = Marshal.AllocHGlobal(8);
+        try
+        {
+            Marshal.WriteInt32(selection, 0, 0);
+            Marshal.WriteInt32(selection, 4, 0);
+            if (SendMessageTimeoutW(edit, EM_GETSEL, selection, selection + 4, SMTO_ABORTIFHUNG, 200, out _) == 0)
+                return null;
+            var start = Marshal.ReadInt32(selection);
+            if (start < 0)
+                return null;
+            if (start == 0)
+                return "";
+            if (start > MaxEditText)
+                return "…";                                 // a long text stands before the caret; its end is not worth reading
+            var block = Marshal.AllocHGlobal((nint)(start + 1) * 2);
+            try
+            {
+                if (SendMessageTimeoutW(edit, WM_GETTEXT, (nint)(start + 1), block, SMTO_ABORTIFHUNG, 200, out _) == 0)
+                    return null;
+                var text = Marshal.PtrToStringUni(block) ?? "";
+                return text.Length >= start ? text[..start] : text;
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(block);
+            }
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(selection);
         }
     }
 

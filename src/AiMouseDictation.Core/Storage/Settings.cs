@@ -178,7 +178,16 @@ public sealed class AppSettings
     public double PillRestingOffsetY { get; set; } = 0;
     public double PillWorkingOffsetX { get; set; } = 0;
     public double PillWorkingOffsetY { get; set; } = 0;
+    /// <summary>The resting indicator (and the expanded «Диктовать» button) steps aside while a full-screen program is in
+    /// front — a game, a film, a video in the browser: nothing of ours lies over the picture. The pill comes back the
+    /// moment the voice button is pressed and leaves again when the dictation is over. A maximised window keeps its title
+    /// bar and is not full screen.</summary>
+    public bool HideIndicatorFullScreen { get; set; } = true;
     public InsertionMode Insertion { get; set; } = InsertionMode.Paste;
+    /// <summary>A space is put before the dictated text when the caret stands after other text, so that the new words do
+    /// not stick to the old ones («Привет» + «как дела» → «Привет как дела»). Nothing is added at the start of the field,
+    /// after a space or a line break, after an opening bracket or quote, or when the text begins with punctuation.</summary>
+    public bool InsertLeadingSpace { get; set; } = true;
     /// <summary>Keep audio recordings: -1 never, 0 forever, otherwise days.</summary>
     public int AudioRetentionDays { get; set; } = 7;
     public bool HistoryEnabled { get; set; } = true;
