@@ -5,6 +5,7 @@ using System.Windows.Media;
 using System.Windows.Threading;
 using AiMouseDictation.App.Design;
 using AiMouseDictation.Core;
+using AiMouseDictation.Core.Pill;
 using static AiMouseDictation.Core.Localization.Text;
 
 namespace AiMouseDictation.App.Pill;
@@ -110,44 +111,14 @@ public sealed class PillView : FrameworkElement
         }
         else
         {
+            if (!Animating)
+                _lastFrame = null;    // an animation that begins after a pause: its first frame is an ordinary one, not a late one
             Animating = true;
         }
         InvalidateMeasure();
         InvalidateVisual();
         if (Animating)
             AnimationWanted?.Invoke();
-    }
-
-    /// <summary>Damped spring, integrated in fixed sub-steps so a late frame can never make it diverge.</summary>
-    private static void Spring(double target, ref double x, ref double v, double k, double c, double dt, ref bool active)
-    {
-        if (k == 0)
-        {
-            x = target;
-            v = 0;
-            return;
-        }
-        const double step = 1.0 / 240;
-        var remaining = Math.Max(0, dt);
-        while (remaining > 1e-9)
-        {
-            var h = Math.Min(step, remaining);
-            var a = k * (target - x) - c * v;
-            v += a * h;
-            x += v * h;
-            remaining -= h;
-        }
-        x = Math.Clamp(x, 0, Math.Max(target, 600));
-        v = Math.Clamp(v, -4000, 4000);
-        if (Math.Abs(x - target) < 0.25 && Math.Abs(v) < 4)
-        {
-            x = target;
-            v = 0;
-        }
-        else
-        {
-            active = true;
-        }
     }
 
     /// <summary>Advances the animation by one frame.</summary>
@@ -157,6 +128,38 @@ public sealed class PillView : FrameworkElement
         var dt = _lastFrame is { } last ? Math.Clamp((now - last).TotalSeconds, 0.001, 0.1) : 1 / 30.0;
         _lastFrame = now;
         Step(dt);
+    }
+
+    /// <summary>Advances the animation by one frame that lasted <paramref name="dt"/> seconds — for the check of the pop,
+    /// which must not wait for real frames.</summary>
+    public void Advance(double dt) => Step(dt);
+
+    /// <summary>
+    /// The check of the pop of the check mark: a pill that has finished processing shows the mark, and its frames last
+    /// what <paramref name="frameSeconds"/> says — the two late frames of 2026-12-08 and ordinary ones. Every frame is
+    /// laid out and drawn the way the window does it; nothing is shown. Returns the smallest and the biggest width the
+    /// mark was drawn at, and the number of frames.
+    /// </summary>
+    public static (double Smallest, double Biggest, int Frames) PopProbe(IEnumerable<double> frameSeconds)
+    {
+        var model = new PillModel { State = new PillState(PillKind.Processing) };
+        var view = new PillView(model);
+        view.Retarget();
+        view.Settle(0);
+        model.State = new PillState(PillKind.Success, Words: 33);
+        view.Retarget();
+        double smallest = double.MaxValue, biggest = 0;
+        var frames = 0;
+        foreach (var dt in frameSeconds)
+        {
+            view.Advance(dt);
+            view.Measure(new Size(700, 120));
+            view.Arrange(new Rect(0, 0, 700, 120));
+            smallest = Math.Min(smallest, view.PillRect.Width);
+            biggest = Math.Max(biggest, view.PillRect.Width);
+            frames++;
+        }
+        return (smallest, biggest, frames);
     }
 
     /// <summary>Brings the animation to its end at once, in fixed steps, and lets the waveform react to the level
@@ -181,16 +184,20 @@ public sealed class PillView : FrameworkElement
         }
         var active = false;
         var before = (_w, _h);
-        Spring(_tw, ref _w, ref _vw, _k, _c, dt, ref active);
-        Spring(_th, ref _h, ref _vh, _k, _c, dt, ref active);
+        if (PillSpring.Step(_tw, ref _w, ref _vw, _k, _c, dt))
+            active = true;
+        if (PillSpring.Step(_th, ref _h, ref _vh, _k, _c, dt))
+            active = true;
         _w = Math.Max(0, _w);          // an underdamped spring can overshoot below zero at the start
         _h = Math.Max(0, _h);
         if (_successScale < 0.999)
         {
-            var a = 385 * (1 - _successScale) - 31.4 * _successV;
-            _successV += a * dt;
-            _successScale += _successV * dt;
-            active = true;
+            // The pop of the mark is a spring of the same family, in the same fixed sub-steps. It used to take one step a
+            // frame: two late frames (50 ms, then 100 ms) threw it below zero, and a rectangle of a negative size ended
+            // the drawing with an error dialog (2026-12-08 22:48). It rests only right at the target: a size settles
+            // within a quarter of a pixel, a scale has no pixel to be lenient about.
+            if (PillSpring.Step(1, ref _successScale, ref _successV, 385, 31.4, dt, settle: 0.001, settleSpeed: 0.05))
+                active = true;
         }
         else
         {
@@ -297,7 +304,10 @@ public sealed class PillView : FrameworkElement
 
         if (kind == PillKind.Success)
         {
-            pill = new Rect((ActualWidth - PillHeight * _successScale) / 2, pillTop + (PillHeight - PillHeight * _successScale) / 2, PillHeight * _successScale, PillHeight * _successScale);
+            // The pop draws the mark between nothing and its full size, whatever the spring holds at the moment — a rectangle
+            // is never given a negative size (the last line behind the spring, see PillSpring).
+            var scale = Math.Clamp(_successScale, 0, 1);
+            pill = new Rect((ActualWidth - PillHeight * scale) / 2, pillTop + (PillHeight - PillHeight * scale) / 2, PillHeight * scale, PillHeight * scale);
             radius = pill.Height / 2;
             PillRect = pill;
             var glass = new SolidColorBrush(Color.FromArgb(0xD8, surface.R, surface.G, surface.B));
@@ -312,7 +322,7 @@ public sealed class PillView : FrameworkElement
                 ctx.LineTo(new Point(r.Right - r.Width * 0.02, r.Top + r.Height * 0.15), true, false);
             }
             geo.Freeze();
-            dc.DrawGeometry(null, new Pen(Theme.Success, 2.5 * _successScale) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round }, geo);
+            dc.DrawGeometry(null, new Pen(Theme.Success, 2.5 * scale) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round }, geo);
             if (words)
             {
                 var label = Format(Count(state.Words ?? 0, "слово", "слова", "слов", "word", "words"), JotUI.LabelSmall, onSurfaceVariant);

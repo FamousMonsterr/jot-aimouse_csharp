@@ -21,6 +21,7 @@ using AiMouseDictation.Core.History;
 using AiMouseDictation.Core.Input;
 using AiMouseDictation.Core.Localization;
 using AiMouseDictation.Core.Mouse;
+using AiMouseDictation.Core.Pill;
 using AiMouseDictation.Core.Platform;
 using AiMouseDictation.Core.Sessions;
 using AiMouseDictation.Core.Storage;
@@ -88,6 +89,8 @@ public static class Program
                 return await ClipboardBitmapAsync();
             case "clipboard-put-bitmap":
                 return PutBitmap(args.Length > 1 ? int.Parse(args[1]) : 8);
+            case "pill-pop":
+                return await PillPopAsync(args.Length > 1 ? args[1] : Path.Combine(AppContext.BaseDirectory, "AiMouseDictation.exe"));
             case "miclink-langs":
                 return await MicLinkLanguagesAsync(args.Length > 1 ? args[1] : "", args.Length > 2 ? args[2].Split(',') : ["EN_US"]);
             default:
@@ -99,6 +102,7 @@ public static class Program
                 Check(PackageUnit(), "virtual microphone: the VB-CABLE package is the original one the program knows");
                 Check(LeadingSpaceUnit(), "leading space: a space in front of dictated text only when the caret stands after other words");
                 Check(FullScreenUnit(), "full screen: only a frameless window over a whole monitor is full screen");
+                Check(PillSpringUnit(), "pill spring: the sizes of the pill stay inside their range on late frames");
                 Check(CredentialCheck() == 0, "credentials: a key is written to the Credential Manager, read back and deleted (a record of the check's own name)");
                 Console.WriteLine($"unit checks: {_passed} passed, {_failed} failed");
                 return _failed == 0 ? 0 : 1;
@@ -2021,6 +2025,140 @@ public static class Program
             await Task.Delay(150);
         }
         return condition();
+    }
+
+    /// <summary>The spring of the pill under late frames. The maths of one step a frame (up to 0.1.18) stands here as the
+    /// witness of the defect: two late frames — 50 ms, then 100 ms — threw the scale of the check mark's pop below zero, and
+    /// a rectangle of a negative size ended the drawing with an error dialog (2026-12-08 22:48). The spring in fixed
+    /// sub-steps stays inside its range on the frames of that evening, on frames of 100 ms and on twenty thousand patterns
+    /// of frames drawn by lot; a value that is no number is put to the target instead of the drawing.</summary>
+    private static bool PillSpringUnit()
+    {
+        var ok = true;
+        void C(bool condition, string name)
+        {
+            if (!condition) ok = false;
+            Check(condition, name);
+        }
+
+        // as it was until 0.1.18: one Euler step a frame
+        static (double X, double V) OldStep(double x, double v, double dt)
+        {
+            v += (385 * (1 - x) - 31.4 * v) * dt;
+            return (x + v * dt, v);
+        }
+        var (oldX, oldV) = OldStep(0.6, 0, 0.05);
+        (oldX, oldV) = OldStep(oldX, oldV, 0.1);
+        C(oldX < 0, "pill spring: the witness — one step a frame goes below zero on two late frames of 50 and 100 ms");
+
+        // the pop of the mark: the spring of the stiffness 385 and the damping 31.4 from 0.6 to 1
+        (double Lowest, double Highest, double End, int Frames) Pop(IEnumerable<double> frames)
+        {
+            double x = 0.6, v = 0, lowest = x, highest = x;
+            var count = 0;
+            foreach (var dt in frames)
+            {
+                PillSpring.Step(1, ref x, ref v, 385, 31.4, dt, settle: 0.001, settleSpeed: 0.05);
+                lowest = Math.Min(lowest, x);
+                highest = Math.Max(highest, x);
+                count++;
+            }
+            return (lowest, highest, x, count);
+        }
+        const int ordinary = 30;
+        var evening = Pop([0.05, 0.1, .. Enumerable.Repeat(1 / 30.0, ordinary)]);
+        C(evening.Lowest >= 0 && evening.Highest <= 1.01, $"pill spring: the evening of 2026-12-08 — the scale stays within 0…1.01 ({evening.Lowest:0.000}…{evening.Highest:0.000})");
+        C(evening.End == 1, $"pill spring: the evening of 2026-12-08 — the mark ends at its full size ({evening.End:0.000})");
+        var slow = Pop(Enumerable.Repeat(0.1, 12));
+        C(slow.Lowest >= 0 && slow.Highest <= 1.01 && slow.End == 1, $"pill spring: twelve frames of 100 ms — the same ({slow.Lowest:0.000}…{slow.Highest:0.000}, ends {slow.End:0.000})");
+        var random = new Random(20261208);
+        var lowest = 1.0;
+        var highest = 0.0;
+        var ended = 0;
+        const int patterns = 20000;
+        for (var i = 0; i < patterns; i++)
+        {
+            var frames = new double[ordinary + 2];
+            for (var f = 0; f < frames.Length; f++)
+                frames[f] = random.Next(4) == 0 ? random.NextDouble() * 0.1 : 1 / 60.0;
+            var run = Pop(frames);
+            lowest = Math.Min(lowest, run.Lowest);
+            highest = Math.Max(highest, run.Highest);
+            if (run.End == 1)
+                ended++;
+        }
+        C(lowest >= 0 && highest <= 1.01, $"pill spring: {patterns} patterns of frames by lot — the scale stays within 0…1.01 ({lowest:0.000}…{highest:0.000})");
+        C(ended == patterns, $"pill spring: {patterns} patterns of frames by lot — the mark ends at its full size every time ({ended})");
+
+        // the shape of the pill: 48 from nothing, a frame of 100 ms and then the ordinary ones
+        double w = 0, speed = 0, lowestW = 0, highestW = 0;
+        var still = true;
+        for (var f = 0; f < 90 && still; f++)
+        {
+            still = PillSpring.Step(48, ref w, ref speed, 385, 31.4, f == 0 ? 0.1 : 1 / 30.0);
+            lowestW = Math.Min(lowestW, w);
+            highestW = Math.Max(highestW, w);
+        }
+        C(!still && w == 48 && lowestW >= 0 && highestW <= 49, $"pill spring: the shape comes to 48 from nothing and stays inside 0…49 ({lowestW:0.00}…{highestW:0.00})");
+        w = 3;
+        speed = 7;
+        still = PillSpring.Step(116, ref w, ref speed, 0, 0, 0.1);
+        C(!still && w == 116 && speed == 0, "pill spring: the stiffness 0 jumps to the target without speed");
+        w = double.NaN;
+        speed = 0;
+        still = PillSpring.Step(48, ref w, ref speed, 385, 31.4, 0.1);
+        C(!still && w == 48, "pill spring: a value that is no number is put to the target, not handed to the drawing");
+        return ok;
+    }
+
+    /// <summary>The pop of the check mark in the real program under the late frames of 2026-12-08: a demo copy lays its pill
+    /// out and draws it frame by frame — the way the window does it — and says what it drew. Nothing is shown, nothing is
+    /// pasted: the check can run while the user works.</summary>
+    private static async Task<int> PillPopAsync(string exe)
+    {
+        if (!File.Exists(exe))
+        {
+            Console.WriteLine($"FAIL no app at {exe}");
+            _failed++;
+            return 1;
+        }
+        var good = true;
+        foreach (var (name, frames) in new[]
+        {
+            ("the evening of 2026-12-08", "50,100," + string.Join(",", Enumerable.Repeat("33", 18))),
+            ("twelve frames of 100 ms", string.Join(",", Enumerable.Repeat("100", 12))),
+        })
+        {
+            var data = Path.Combine(Path.GetTempPath(), "aimouse-pill-pop-" + Guid.NewGuid().ToString("N")[..8]);
+            Directory.CreateDirectory(data);
+            var report = Path.Combine(data, "pop.txt");
+            using var copy = StartDemo(exe, $"--shots --pill-pop-probe \"{report}\" --probe-frames {frames}", data);
+            try { await copy.WaitForExitAsync(new CancellationTokenSource(TimeSpan.FromSeconds(60)).Token); }
+            catch (OperationCanceledException) { }
+            if (!copy.HasExited)
+            {
+                copy.Kill();
+                Check(false, $"pill pop ({name}): the demo copy did not end by itself");
+                good = false;
+                continue;
+            }
+            var text = File.Exists(report) ? File.ReadAllText(report).Trim() : "";
+            Console.WriteLine($"     the copy says ({name}): {(text.Length > 0 ? text : "nothing (no result file)")}");
+            var match = Regex.Match(text, @"^drawn (\d+) frames: the mark (-?\d+(?:\.\d+)?)…(-?\d+(?:\.\d+)?) px wide$");
+            var drawn = match.Success && int.Parse(match.Groups[1].Value) == frames.Split(',').Length;
+            Check(drawn && copy.ExitCode == 0, $"pill pop ({name}): every frame is laid out and drawn, and the copy ends by itself");
+            good &= drawn && copy.ExitCode == 0;
+            if (match.Success)
+            {
+                var smallest = double.Parse(match.Groups[2].Value, CultureInfo.InvariantCulture);
+                var biggest = double.Parse(match.Groups[3].Value, CultureInfo.InvariantCulture);
+                Check(smallest >= 0, $"pill pop ({name}): the mark is never drawn narrower than nothing ({smallest:0.0})");
+                Check(biggest <= 48.01, $"pill pop ({name}): the mark is never drawn wider than the pill ({biggest:0.0})");
+                good &= smallest >= 0 && biggest <= 48.01;
+            }
+            try { Directory.Delete(data, true); } catch { }
+        }
+        return good ? 0 : 1;
     }
 
     /// <summary>The Credential Manager through the store of the program: a key is written, read back and deleted. The record

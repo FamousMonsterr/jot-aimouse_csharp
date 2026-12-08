@@ -1,5 +1,6 @@
 using AiMouseDictation.Core.Input;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using AiMouseDictation.App.Design;
 using AiMouseDictation.Core;
@@ -69,9 +70,10 @@ public partial class App : Application
         }
 
         // `--shots` (the README screenshots): a throwaway data folder, so the sample history never reaches the user's own.
-        // `--check-driver` (the package of the virtual microphone prepared the way the program does it) needs no data
-        // folder either: it gets the same throwaway one, so nothing is written into the journal of the user's copy.
-        var shots = args.Contains("--shots") || args.Contains("--check-driver");
+        // `--check-driver` (the package of the virtual microphone prepared the way the program does it) and `--pill-pop-probe`
+        // (the pop of the check mark under late frames) need no data folder either: they get the same throwaway one, so
+        // nothing is written into the journal of the user's copy.
+        var shots = args.Contains("--shots") || args.Contains("--check-driver") || args.Contains("--pill-pop-probe");
         var paths = new AppPaths(shots ? Path.Combine(Path.GetTempPath(), "AiMouseDictation-shots") : null);
         if (shots && Directory.Exists(paths.Root))
             Directory.Delete(paths.Root, true);
@@ -377,8 +379,8 @@ public partial class App : Application
             if (s.Buttons.SecondaryHold == MouseAction.Disabled)
                 s.Buttons.SecondaryHold = MouseAction.QuickPaste;
         }, save: true, nameof(AppSettings.QuickPasteMenuDefaultApplied));
-        if (!args.Contains("--cover-probe"))
-            pill.Start();                      // the cover probe shows nothing of its own: only the cover it was asked for
+        if (!args.Contains("--cover-probe") && !args.Contains("--pill-pop-probe"))
+            pill.Start();                      // those two probes show nothing of their own: only what they were asked for
         // The microphone of the mouse for other programs: it opens by itself when the setting, the mouse and a cable allow it.
         // (A test or screenshot copy shares the mouse with the real program and leaves its microphone alone.)
         if (!demoRun)
@@ -428,6 +430,30 @@ public partial class App : Application
                     await Task.Delay(int.TryParse(ArgValue(args, "--probe-delay"), out var probeDelay) ? probeDelay : 3000);
                     var target = Convert.ToInt64(ArgValue(args, "--probe-window") ?? "0", 16);
                     File.WriteAllText(searchOut, FocusedInput.ProbeSearch((nint)target));
+                    Shutdown();
+                }));
+                return;
+            }
+            if (ArgValue(args, "--pill-pop-probe") is { } popOut)
+            {
+                // A test asks for it: the pop of the check mark after an insertion, its frames as long as `--probe-frames`
+                // says in milliseconds (the default is the evening of 2026-12-08: two late frames, then ordinary ones).
+                // Nothing is shown — the pill is laid out and drawn, and that is what threw the error dialog.
+                Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+                {
+                    var frames = (ArgValue(args, "--probe-frames") ?? "50,100,33,33,33,33,33,33,33,33,33,33")
+                        .Split(',', StringSplitOptions.RemoveEmptyEntries).Select(ms => double.Parse(ms, CultureInfo.InvariantCulture) / 1000).ToArray();
+                    string report;
+                    try
+                    {
+                        var (smallest, biggest, count) = PillView.PopProbe(frames);
+                        report = $"drawn {count} frames: the mark {smallest.ToString("0.0", CultureInfo.InvariantCulture)}…{biggest.ToString("0.0", CultureInfo.InvariantCulture)} px wide";
+                    }
+                    catch (Exception e)
+                    {
+                        report = $"{e.GetType().Name}: {e.Message}";
+                    }
+                    File.WriteAllText(popOut, report);
                     Shutdown();
                 }));
                 return;
