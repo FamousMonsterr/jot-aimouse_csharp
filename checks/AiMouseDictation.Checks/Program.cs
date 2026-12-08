@@ -2224,6 +2224,24 @@ public static class Program
                 C(Says(values, "exit-leaving", false), "the badge has faded away by the end of its going");
                 C(Says(values, "draw-failure-contained", true), "a frame that cannot be drawn stays inside the pill: it is caught, and the next frame is drawn again");
                 C(clockMs is >= 50 and <= 1900 && Says(values, "clock-animating", false) && clockScale == 1, $"by the clock the pop ends by itself and the badge rests at its full size ({clockMs:0} ms)");
+                // 0.1.21: every other change of the state goes the same way (the copy of 0.1.20 has no such lines).
+                if (Number(values, "changes") > 0)
+                {
+                    foreach (var (change, width) in new[] { ("listen", 200.0), ("process", 132.0), ("error", double.NaN), ("dot", 40.0), ("show", 40.0) })
+                    {
+                        var first = Number(values, change + "-width-first");
+                        var end = Number(values, change + "-width-end");
+                        var smallestChange = Number(values, change + "-smallest");
+                        var largestChange = Number(values, change + "-largest");
+                        C(Number(values, change + "-opacity-start") == 0 && first == end && smallestChange >= 0 && largestChange <= 600.01
+                            && Number(values, change + "-opacity-end") == 1 && Says(values, change + "-leaving", false),
+                            $"«{change}» comes in fully transparent and at its full size ({first:0.0} px from the first frame on), is fully there at the end, and what went is gone");
+                        if (!double.IsNaN(width))
+                            C(first == width, $"«{change}» has Jot's width ({first:0.0} px)");
+                    }
+                    C(Says(values, "hide-animating", false) && Says(values, "hide-leaving", false), "«hide»: what was shown fades away, and the pill rests");
+                    C(Says(values, "show-animating", false), "«show»: the resting dot has come in and rests");
+                }
             }
             else
             {
@@ -2321,7 +2339,8 @@ public static class Program
                 var exitY = Number(v, "bottom-exit-y");
                 var popHeight = Number(v, "bottom-pop-height");
                 var exitHeight = Number(v, "bottom-exit-height");
-                E(Says(v, "bottom-exit-hooked", true) && exitMs is >= 50 and <= 1500 && exitFrames >= 2,
+                E(Says(v, "bottom-exit-hooked", true) && exitMs is >= 50 and <= 1500 && exitFrames >= 2
+                    && (!v.ContainsKey("bottom-listen-ms") || Number(v, "bottom-exit-ghosts-at-once") == 1),
                     $"the badge goes away under the frames of the screen too — {exitFrames:0} in {exitMs:0} ms");
                 E(popY == exitY && Number(v, "bottom-exit-y-at-once") == exitY && popHeight == exitHeight + 22 * scale,
                     $"from processing to the check mark to the resting dot the band keeps its place (top {popY:0} all along; the words stand {22 * scale:0} px lower)");
@@ -2331,18 +2350,48 @@ public static class Program
             else
             {
                 var exitY = Number(v, "top-exit-y");
-                E(Says(v, "top-exit-hooked", false) && exitMs <= 100, "after the check mark the resting indicator does not fade: it goes to the top edge at once");
+                // Since 0.1.21 the resting indicator fades in at the top edge; the badge makes way — nothing fades out where it was.
+                E(v.ContainsKey("top-listen-ms")
+                    ? Number(v, "top-exit-ghosts-at-once") == 0 && Number(v, "top-exit-y-at-once") == exitY
+                    : Says(v, "top-exit-hooked", false) && exitMs <= 100,
+                    "after the check mark the resting indicator goes to the top edge at once: nothing fades out where the badge was");
                 E(Math.Abs(exitY - (Number(v, "top-area-top") + 24 * scale)) <= 1 && exitY < Number(v, "top-pop-y"),
                     $"and stands 24 DIP below the top edge, as after a start ({exitY:0} px)");
+            }
+            // 0.1.21: every other change of the state goes the same way (the copy of 0.1.20 has no such lines).
+            if (v.ContainsKey(edge + "-listen-ms"))
+            {
+                // In place (at the bottom edge always; at the top one for the working states) what was shown goes on fading
+                // where it was; where the window changes its edge, nothing can.
+                foreach (var (change, inPlace) in new[] { ("listen", edge == "bottom"), ("process", true), ("error", true), ("dot", edge == "bottom") })
+                {
+                    var changeMs = Number(v, edge + "-" + change + "-ms");
+                    E(Says(v, edge + "-" + change + "-hooked", true) && changeMs is >= 50 and <= 1500
+                        && Number(v, edge + "-" + change + "-ghosts-at-once") == (inPlace ? 1 : 0) && Says(v, edge + "-" + change + "-leaving", false),
+                        $"«{change}» comes in like the check mark — {Number(v, edge + "-" + change + "-screen-frames"):0} frames of the screen in {changeMs:0} ms; "
+                        + (inPlace ? "what was shown fades out where it was" : "the window changes its edge: nothing fades out where it was"));
+                }
+                var bandY = Number(v, edge + "-exit-y");
+                E(Number(v, edge + "-listen-y") == Number(v, edge + "-pop-y") && Number(v, edge + "-process-y") == Number(v, edge + "-listen-y")
+                    && Number(v, edge + "-error-y") == Number(v, edge + "-listen-y") && Number(v, edge + "-dot-y") == bandY,
+                    "recording, processing and the error stand where the pill stood, and the resting dot where it stood");
+                E(Says(v, edge + "-hide-hooked", true) && Number(v, edge + "-hide-ms") is >= 50 and <= 1500 && Says(v, edge + "-hide-leaving", false)
+                    && Says(v, edge + "-hide-window-visible-at-once", true) && Says(v, edge + "-hide-window-visible", false) && Says(v, edge + "-hide-smooth", false),
+                    "when the pill hides, what was shown fades out first — the window stays for it — and then the window goes by itself");
+                E(Says(v, edge + "-show-hooked", true) && Number(v, edge + "-show-ms") is >= 50 and <= 1500 && Says(v, edge + "-show-window-visible", true)
+                    && Says(v, edge + "-show-leaving", false) && Says(v, edge + "-show-smooth", false) && Number(v, edge + "-final-y") == bandY,
+                    "and when it comes back, the resting dot fades in where it stands");
             }
         }
         try { Directory.Delete(data, true); } catch { }
         return good ? 0 : 1;
     }
 
-    /// <summary>The pop as pictures for eyes — the check mark coming in and going away, half a second each, in both themes,
-    /// with the words of a long dictation and without: eight sheets. The check sees that they are there; whether they are
-    /// pretty is for the one who looks at them. Nothing is shown on the screen.</summary>
+    /// <summary>The pill's changes of state as pictures for eyes — the check mark coming in and going away, and since 0.1.21
+    /// every other change (the dot → recording, recording → processing, the words staying while processing begins, processing →
+    /// an error, the error → the dot, the dot → away, away → the dot), half a second each, in both themes: eight sheets, and
+    /// twenty-two since 0.1.21. The check sees that they are there; whether they are pretty is for the one who looks at them.
+    /// Nothing is shown on the screen.</summary>
     private static async Task<int> PillFramesAsync(string exe, string dir)
     {
         if (!File.Exists(exe))
@@ -2359,11 +2408,14 @@ public static class Program
         var ended = await RunDemo(copy);
         var text = File.Exists(report) ? File.ReadAllText(report).Trim() : "";
         Console.WriteLine($"     the copy says: {(text.Length > 0 ? OneLine(text) : "nothing (no result file)")}");
-        var sheets = new[] { "pop", "exit", "pop-zoom-plain", "pop-zoom-words" }
-            .SelectMany(kind => new[] { "light", "dark" }.Select(theme => Path.Combine(dir, $"{kind}-{theme}.png")))
-            .ToArray();
+        var kinds = new[] { "pop", "exit", "pop-zoom-plain", "pop-zoom-words" }.ToList();
+        if (Values(text).ContainsKey("changes"))       // 0.1.21 on: the other changes of the state
+            kinds.AddRange(new[] { "DotToListening", "ListeningToProcessing", "WordsToCorrection", "ProcessingToError", "ErrorToDot", "DotToHidden", "HiddenToDot" }
+                .Select(change => "change-" + change));
+        var sheets = kinds.SelectMany(kind => new[] { "light", "dark" }.Select(theme => Path.Combine(dir, $"{kind}-{theme}.png"))).ToArray();
         var ok = ended && copy.ExitCode == 0 && Values(text).ContainsKey("pictures");
-        Check(ok && sheets.All(sheet => File.Exists(sheet) && new FileInfo(sheet).Length > 5000), "pill frames: the eight sheets of the pop are drawn, in both themes");
+        Check(ok && sheets.All(sheet => File.Exists(sheet) && new FileInfo(sheet).Length > 5000),
+            $"pill frames: the {kinds.Count * 2} sheets of the changes of the pill are drawn, in both themes");
         foreach (var sheet in sheets)
             Console.WriteLine($"     {(File.Exists(sheet) ? new FileInfo(sheet).Length.ToString("N0") + " bytes" : "missing")}  {sheet}");
         try { Directory.Delete(data, true); } catch { }

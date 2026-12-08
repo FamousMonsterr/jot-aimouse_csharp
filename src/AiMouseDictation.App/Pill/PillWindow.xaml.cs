@@ -3,6 +3,7 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 using AiMouseDictation.Core.Platform;
+using AiMouseDictation.Core.Sessions;
 using AiMouseDictation.App.Design;
 
 namespace AiMouseDictation.App.Pill;
@@ -116,16 +117,18 @@ public partial class PillWindow : Window
     {
         var kind = _view.Model.State.Kind;
         var before = _lastKind;              // what was shown until now (the model already holds the new state)
-        // With the resting indicator at the top edge the working pill does not fade into the dot: the badge makes way, and the
-        // window goes to the other edge at once. At the bottom edge the dot comes in where the pill is — one place, as in Jot.
-        var otherEdge = IdleAtTop && (before == PillKind.IdleDot || kind == PillKind.IdleDot) && before != kind;
+        // With the resting indicator at the top edge the working pill does not fade into the dot: the window goes to the
+        // other edge at once, and nothing can fade out where it was. At the bottom edge the dot comes in where the pill is —
+        // one place, as in Jot.
+        var otherEdge = IdleAtTop && before != PillKind.Hidden && kind != PillKind.Hidden
+            && (before == PillKind.IdleDot || kind == PillKind.IdleDot) && before != kind;
         _lastKind = kind;
-        _view.Retarget(inPlace: !(otherEdge && before == PillKind.Success));
-        if (kind != PillKind.Hidden)
-            ShowPill();
+        _view.Retarget(inPlace: !otherEdge);
+        if (kind != PillKind.Hidden || _view.IsLeaving)
+            ShowPill();                      // when the pill hides, what was shown goes on fading: the window stays until it has gone
         else
             HidePill();
-        if (otherEdge)
+        if (otherEdge && kind != PillKind.Hidden)
             UpdatePosition();          // the resting indicator lives at another edge than the working pill
         SetSmooth(_view.Transitioning);          // from the change itself on, not from the next tick of the timer
     }
@@ -146,7 +149,12 @@ public partial class PillWindow : Window
         _view.Frame();                 // besides the frames of the screen: should the screen give none, the transition goes on here
         SetSmooth(_view.Transitioning);
         if (!_view.Animating && _view.Model.State.Kind is not (PillKind.Listening or PillKind.Processing))
-            _timer.Stop();
+        {
+            if (_view.Model.State.Kind == PillKind.Hidden)
+                HidePill();            // everything that was shown has faded: the window goes
+            else
+                _timer.Stop();
+        }
     }
 
     /// <summary>While a change of state is faded or scaled through, the view gets every frame of the screen, as SwiftUI gives
@@ -222,18 +230,21 @@ public partial class PillWindow : Window
                     Say("area-top", window.PlacedArea?.Top);
                     Say("area-bottom", window.PlacedArea?.Bottom);
                     Say("area-scale", window.PlacedArea?.Scale);
-                    (int Screen, int Offered, int Timer, int Ms, bool Hooked, double YAtOnce) Through(PillState state)
+                    (int Screen, int Offered, int Timer, int Ms, bool Hooked, double YAtOnce, int Ghosts, bool VisibleAtOnce) Through(PillState state)
                     {
                         model.State = state;
                         window.Retarget();
                         var hooked = window._smooth;                       // hooked at the change itself, not at the next tick
                         var yAtOnce = window.PlacedAt.Y;                   // where the window stands from the change itself on
+                        var ghosts = view.LeavingCount;                    // states on their way out: none where the window changes its place
+                        var visibleAtOnce = window.IsVisible;              // when the pill hides, the window stays for what fades out
                         var screen0 = window.ScreenFrames;
                         var timer0 = window.TimerFrames;
                         var offered0 = offered;
                         var clock = System.Diagnostics.Stopwatch.StartNew();
                         Wait(() => !view.Transitioning && !window._smooth, 4000);
-                        return (window.ScreenFrames - screen0, offered - offered0, window.TimerFrames - timer0, (int)clock.ElapsedMilliseconds, hooked, yAtOnce);
+                        return (window.ScreenFrames - screen0, offered - offered0, window.TimerFrames - timer0, (int)clock.ElapsedMilliseconds, hooked, yAtOnce, ghosts,
+                            visibleAtOnce);
                     }
                     var pop = Through(new PillState(PillKind.Success, Words: 33));
                     Say("pop-hooked", pop.Hooked);
@@ -253,6 +264,7 @@ public partial class PillWindow : Window
                     Say("exit-timer-frames", exit.Timer);
                     Say("exit-ms", exit.Ms);
                     Say("exit-y-at-once", exit.YAtOnce);
+                    Say("exit-ghosts-at-once", exit.Ghosts);
                     Say("smooth-at-end", window._smooth);
                     var exitRect = WindowInterop.GetRect(window._hwnd);
                     Say("exit-x", window.PlacedAt.X);
@@ -262,6 +274,36 @@ public partial class PillWindow : Window
                     // the window as it really stands: shifted beyond every screen
                     Say("window-right", exitRect is { } r ? r.Left + r.Width : double.NaN);
                     Say("window-bottom", exitRect is { } r2 ? r2.Top + r2.Height : double.NaN);
+                    // Every other change goes the same way (0.1.21): recording, processing, an error, the resting dot, away
+                    // (hidden), the resting dot again.
+                    foreach (var (name, state) in new (string, PillState)[]
+                    {
+                        ("listen", new PillState(PillKind.Listening)),
+                        ("process", new PillState(PillKind.Processing)),
+                        ("error", new PillState(PillKind.Error, Text: PillTexts.Error(FailureKind.Network))),
+                        ("dot", new PillState(PillKind.IdleDot)),
+                        ("hide", new PillState(PillKind.Hidden)),
+                        ("show", new PillState(PillKind.IdleDot)),
+                    })
+                    {
+                        var change = Through(state);
+                        Say(name + "-hooked", change.Hooked);
+                        Say(name + "-screen-frames", change.Screen);
+                        Say(name + "-timer-frames", change.Timer);
+                        Say(name + "-ms", change.Ms);
+                        Say(name + "-ghosts-at-once", change.Ghosts);
+                        Say(name + "-window-visible-at-once", change.VisibleAtOnce);
+                        Say(name + "-y", change.YAtOnce);
+                        Say(name + "-leaving", view.IsLeaving);
+                        if (name is "hide" or "show")
+                        {
+                            if (name == "hide")
+                                Wait(() => !window.IsVisible, 1500);       // the window goes by itself once everything has faded
+                            Say(name + "-window-visible", window.IsVisible);
+                            Say(name + "-smooth", window._smooth);
+                        }
+                    }
+                    Say("final-y", window.PlacedAt.Y);
                 }
                 catch (Exception e)
                 {
@@ -313,6 +355,8 @@ public partial class PillWindow : Window
     {
         if (_hwnd == 0 || !IsVisible)
             return;
+        if (_view.Model.State.Kind == PillKind.Hidden && _view.IsLeaving)
+            return;                                  // what was shown is fading: the window stands still until it has gone
         area ??= Screens.ForWindow(TargetWindow?.Invoke() ?? 0);
         var a = area.Value;
         if (_view.IsDragging || WindowInterop.GetRect(_hwnd) is not { } rect)

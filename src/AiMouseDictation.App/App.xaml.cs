@@ -473,6 +473,12 @@ public partial class App : Application
                                     var (close, _) = PillView.PopPictures(1 / 60.0, wordCount, zoom: 3, width: 160, height: 80);
                                     PillPictures.Save(PillPictures.Sheet(close.Take(17).ToList(), 6, background), Path.Combine(frameDir, $"pop-zoom-{name}-{(dark ? "dark" : "light")}.png"));
                                 }
+                                // Every other change of the state goes the same way (0.1.21): the state before, then half a second of frames.
+                                foreach (var change in (PillView.PillChange[])Enum.GetValues(typeof(PillView.PillChange)))
+                                {
+                                    var changeFrames = PillView.ChangePictures(change, width: change == PillView.PillChange.WordsToCorrection ? 600 : PillPictures.ChangeWidth);
+                                    PillPictures.Save(PillPictures.Sheet(changeFrames, 4, background), Path.Combine(frameDir, $"change-{change}-{(dark ? "dark" : "light")}.png"));
+                                }
                             }
                             Theme.Apply(wasDark);
                             report += Environment.NewLine + "pictures=" + frameDir;

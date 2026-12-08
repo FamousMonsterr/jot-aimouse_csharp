@@ -5,19 +5,54 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using AiMouseDictation.App.Design;
+using AiMouseDictation.App.Platform;
 using AiMouseDictation.Core;
 using AiMouseDictation.Core.Pill;
+using AiMouseDictation.Core.Sessions;
 using static AiMouseDictation.Core.Localization.Text;
 
 namespace AiMouseDictation.App.Pill;
 
-    /// <summary>What <see cref="PillView.PopProbe"/> measured, for the check: the coming of the check mark, its going away, and
-/// the pop by the clock.</summary>
+    /// <summary>One change of the state of the pill as <see cref="PillView.PopProbe"/> measured it, for the check: what
+/// came in started fully transparent and at its full size, and everything that went is gone at the end.</summary>
+public sealed record ChangeReport(string Name, int Frames, double OpacityStart, double WidthFirst, double WidthEnd, double Smallest, double Largest,
+    double OpacityEnd, bool LeavingAtEnd, bool AnimatingAtEnd)
+{
+    /// <summary>The numbers as lines «name-…=value», with a dot as the decimal point.</summary>
+    public IEnumerable<string> Lines() =>
+    [
+        FormattableString.Invariant($"{Name}-frames={Frames}"),
+        FormattableString.Invariant($"{Name}-opacity-start={OpacityStart:0.000}"),
+        FormattableString.Invariant($"{Name}-width-first={WidthFirst:0.0}"),
+        FormattableString.Invariant($"{Name}-width-end={WidthEnd:0.0}"),
+        FormattableString.Invariant($"{Name}-smallest={Smallest:0.0}"),
+        FormattableString.Invariant($"{Name}-largest={Largest:0.0}"),
+        FormattableString.Invariant($"{Name}-opacity-end={OpacityEnd:0.000}"),
+        FormattableString.Invariant($"{Name}-leaving={LeavingAtEnd}"),
+        FormattableString.Invariant($"{Name}-animating={AnimatingAtEnd}"),
+    ];
+}
+
+/// <summary>What <see cref="PillView.PopProbe"/> measured, for the check: the coming of the check mark, its going away, the
+/// pop by the clock — and, since 0.1.21, every other change of the state the same way.</summary>
 public sealed record PopReport(int Frames, double ScaleStart, double OpacityStart, double CircleMin, double CircleMax, double OpacityMin, double OpacityMax, bool PopStillLeaving,
-    int ExitFrames, double DotMin, double DotMax, double DotOpacity, bool ExitStillLeaving, bool DrawFailureContained, int ClockMs, bool ClockAnimating, double EndScale)
+    int ExitFrames, double DotMin, double DotMax, double DotOpacity, bool ExitStillLeaving, bool DrawFailureContained, int ClockMs, bool ClockAnimating, double EndScale,
+    IReadOnlyList<ChangeReport>? Changes = null)
 {
     /// <summary>The numbers as lines «name=value», with a dot as the decimal point.</summary>
-    public IEnumerable<string> Lines() =>
+    public IEnumerable<string> Lines()
+    {
+        foreach (var line in PopLines())
+            yield return line;
+        if (Changes is null)
+            yield break;
+        yield return FormattableString.Invariant($"changes={Changes.Count}");
+        foreach (var change in Changes)
+            foreach (var line in change.Lines())
+                yield return line;
+    }
+
+    private IEnumerable<string> PopLines() =>
     [
         FormattableString.Invariant($"frames={Frames}"),
         FormattableString.Invariant($"scale-start={ScaleStart:0.000}"),
@@ -40,9 +75,9 @@ public sealed record PopReport(int Frames, double ScaleStart, double OpacityStar
 }
 
 /// <summary>Draws the pill: geometry, states and animations per Jot's PillView. Height 48 in every surface state;
-/// state-specific widths; the shape morphs with a spring. The check mark comes and goes the way Jot's SwiftUI does it: the
-/// badge — a circle with a small mark — scales up from 0.6 and fades in while the pill that was there fades out where it
-/// was, and leaves the same way while the next state fades in.</summary>
+/// state-specific widths. Every change of the state is one and the same animation, as in Jot's SwiftUI: the view of the state
+/// that goes stays where it was and fades out, the view of the state that comes fades in at its full size — and the badge with
+/// the check mark also scales from 0.6 and back. Within a state the surface takes another shape with a spring.</summary>
 public sealed class PillView : FrameworkElement
 {
     public const double PillHeight = 48;
@@ -71,18 +106,16 @@ public sealed class PillView : FrameworkElement
     private double _successScale = 1, _successV;       // the badge shown now: 0.6 → 1, with the spring's little overshoot
     private bool _successAtRest = true;                 // the spring of the badge has put its size to rest exactly
     private long _fadingSince = long.MinValue / 2;      // TickCount64: when the change of state that is animated began
-    // A change of state as Jot's SwiftUI does it: the view of the state that goes stays where it was and fades out, the view
-    // of the state that comes fades in; the badge with the mark also scales (`.transition`). Done where the badge is — when
-    // it comes and when it goes. Every other change stays one surface taking another shape.
-    private PillKind _leavingKind = PillKind.Hidden;   // Hidden: nothing is leaving
-    private PillState _leavingState = new(PillKind.Hidden);
-    private string _leavingPartial = "", _leavingLanguage = "";
-    private double _leavingElapsed;
-    private bool _leavingSlow;
-    private double _leavingW, _leavingH;               // the size the leaving surface had
-    private double _leavingOpacity = 1, _leavingV;     // 1 → 0
-    private double _leavingScale = 1, _leavingScaleV;  // a badge that leaves: 1 → 0.6
-    private double _enteringOpacity = 1, _enteringV;   // what came in place of a badge: 0 → 1
+    // A change of state as Jot's SwiftUI does it (`.animation(spatial, value: model.state)`): the view of the state that goes
+    // stays where it was and fades out, the view of the state that comes fades in at its full size; the badge with the mark
+    // also scales (`.transition`). One animation for every change of the state, and each state that goes fades on its own.
+    private readonly List<Leaving> _leaving = [];       // empty: nothing is leaving
+    // What the state shown was drawn with last: the controller may clear the words or the timer before it tells of the
+    // change, and what goes must look as it looked a moment before.
+    private string _shownPartial = "", _shownLanguage = "";
+    private double _shownElapsed;
+    private bool _shownSlow;
+    private double _enteringOpacity = 1, _enteringV;   // the state that came: 0 → 1
     private DateTimeOffset? _shownAt;
     private DateTimeOffset? _lastFrame;
     private readonly DateTimeOffset _clock0 = DateTimeOffset.Now;
@@ -132,8 +165,8 @@ public sealed class PillView : FrameworkElement
     /// second for good. Found by the check of the real window.)
     /// </summary>
     public bool Transitioning =>
-        _drawnKind != PillKind.Hidden && Environment.TickCount64 - _fadingSince < MaxFadeMilliseconds &&
-        (_leavingKind != PillKind.Hidden || _enteringOpacity < 0.999 || (_drawnKind == PillKind.Success && !_successAtRest));
+        Environment.TickCount64 - _fadingSince < MaxFadeMilliseconds &&
+        (_leaving.Count > 0 || _enteringOpacity < 0.999 || (_drawnKind == PillKind.Success && !_successAtRest));
     /// <summary>No transition is longer: after so many milliseconds the frames of the screen are switched off.</summary>
     private const long MaxFadeMilliseconds = 2000;
 
@@ -151,14 +184,17 @@ public sealed class PillView : FrameworkElement
     /// state is still leaving — for the check.</summary>
     public double SuccessScale => _successScale;
     public double EnteringOpacity => _enteringOpacity;
-    public bool IsLeaving => _leavingKind != PillKind.Hidden;
+    public bool IsLeaving => _leaving.Count > 0;
+    /// <summary>How many states are on their way out — for the check.</summary>
+    public int LeavingCount => _leaving.Count;
     /// <summary>For the check of the containment: once set, the next frame cannot be drawn (one frame only).</summary>
     public static bool FailNextFrameForCheck;
     /// <summary>What could not be drawn last (null: nothing) — for the check.</summary>
     public string? LastDrawFailure => _drawFailure;
 
     /// <summary>Recomputes the target size and spring for the current model state. <paramref name="inPlace"/>: false when the
-    /// next state lives at another edge of the screen (the resting indicator at the top) — the badge then simply makes way.</summary>
+    /// next state lives at another edge of the screen (the resting indicator at the top): what was shown cannot fade out where
+    /// it was, and the next state fades in at its own place.</summary>
     public void Retarget(bool inPlace = true)
     {
         var kind = _model.State.Kind;
@@ -166,39 +202,42 @@ public sealed class PillView : FrameworkElement
         var change = kind != previous;
         if (change)
         {
+            // Jot: every change of state is one and the same animation (`.animation(spatial, value: model.state)`). The view
+            // of the state that goes stays where it was and fades out — from the opacity and the size it had at that moment, so
+            // a state that was still coming in does not light up again; the view of the state that comes fades in at its full
+            // size; the badge with the mark also scales (`.transition`). Within a state the surface takes another shape.
             _shownAt = DateTimeOffset.Now;
             _fadingSince = Environment.TickCount64;
-            if (kind == PillKind.Hidden || previous == PillKind.Hidden || !inPlace)
-                NothingFades();                        // from nothing, away for good, or to another place: nothing fades
-            else if (kind == PillKind.Success)
+            if (!inPlace)
+                _leaving.Clear();                      // the window goes to another place: nothing can fade out where it was
+            else if (previous != PillKind.Hidden)
             {
-                Leave(previous);
-                _successScale = BadgeStartScale;
-                _successV = 0;
-                _successAtRest = false;
-                _enteringOpacity = 0;
-                _enteringV = 0;
+                _leaving.Add(new Leaving
+                {
+                    Kind = previous,
+                    State = _drawnState,
+                    Partial = _shownPartial,
+                    Language = _shownLanguage,
+                    Elapsed = _shownElapsed,
+                    Slow = _shownSlow,
+                    Width = previous == PillKind.Success ? PillHeight : _w,
+                    Height = previous == PillKind.Success ? PillHeight : _h,
+                    Opacity = _enteringOpacity,
+                    OpacityV = _enteringV,
+                    Scale = previous == PillKind.Success ? _successScale : 1,
+                    ScaleV = previous == PillKind.Success ? _successV : 0,
+                });
+                while (_leaving.Count > 4)
+                    _leaving.RemoveAt(0);              // four on their way out at once is the most: a fifth has long been invisible
             }
-            else if (previous == PillKind.Success)
-            {
-                // The badge goes the way it came; what comes in its place is at its full size from its first frame on and fades in.
-                Leave(PillKind.Success);
-                _successScale = 1;
-                _successV = 0;
-                _successAtRest = true;
-                _enteringOpacity = 0;
-                _enteringV = 0;
-            }
-            else
-            {
-                // One surface takes another shape: it is the same thing, nothing fades in. What is still leaving goes on fading.
-                _enteringOpacity = 1;
-                _enteringV = 0;
-                _successScale = 1;
-                _successV = 0;
-                _successAtRest = true;
-            }
+            _enteringOpacity = kind == PillKind.Hidden ? 1 : 0;
+            _enteringV = 0;
+            _successScale = kind == PillKind.Success ? BadgeStartScale : 1;
+            _successV = 0;
+            _successAtRest = kind != PillKind.Success;
         }
+        // The same state in another shape (the lock, the words as they arrive, «Ещё считаю…», the dot in bloom) is the same
+        // thing: nothing comes in anew, and a state that is still coming in goes on coming.
         _drawnKind = kind;
         _drawnState = _model.State;
         var text = kind is PillKind.Notice or PillKind.Error ? MeasureText(kind).Width : 0;
@@ -215,19 +254,15 @@ public sealed class PillView : FrameworkElement
             _ => (200.0, PillHeight, PillK, PillC),
         };
         if (kind == PillKind.Hidden)
+            _w = _h = _vw = _vh = 0;                   // nothing is shown; what is leaving goes on fading
+        else if (change)
         {
-            _w = _h = _vw = _vh = 0;
-            Animating = false;
-            NothingFades();
+            _w = _tw;                                  // the state that comes is at its full size from its first frame on
+            _h = _th;
+            _vw = _vh = 0;
         }
-        else
+        if (kind != PillKind.Hidden || _leaving.Count > 0)
         {
-            if (change && previous == PillKind.Success)
-            {
-                _w = _tw;                              // in place of the badge the new state is at its full size at once
-                _h = _th;
-                _vw = _vh = 0;
-            }
             if (!Animating)
                 _lastFrame = null;    // an animation that begins after a pause: its first frame is an ordinary one, not a late one
             Animating = true;
@@ -236,38 +271,6 @@ public sealed class PillView : FrameworkElement
         InvalidateVisual();
         if (Animating)
             AnimationWanted?.Invoke();
-    }
-
-    /// <summary>The state drawn so far becomes a layer that stays where it was and fades out.</summary>
-    private void Leave(PillKind kind)
-    {
-        _leavingKind = kind;
-        _leavingState = _drawnState;
-        _leavingPartial = _model.Partial;
-        _leavingLanguage = _model.Language;
-        _leavingElapsed = _model.Elapsed;
-        _leavingSlow = _model.Slow;
-        _leavingW = kind == PillKind.Success ? PillHeight : _w;
-        _leavingH = kind == PillKind.Success ? PillHeight : _h;
-        _leavingOpacity = 1;
-        _leavingV = 0;
-        _leavingScale = kind == PillKind.Success ? Math.Clamp(_successScale, BadgeStartScale, 1) : 1;
-        _leavingScaleV = 0;
-    }
-
-    /// <summary>Nothing fades and nothing scales: the next frame shows the current state alone, at its full size and opacity.</summary>
-    private void NothingFades()
-    {
-        _leavingKind = PillKind.Hidden;
-        _leavingOpacity = 1;
-        _leavingV = 0;
-        _leavingScale = 1;
-        _leavingScaleV = 0;
-        _enteringOpacity = 1;
-        _enteringV = 0;
-        _successScale = 1;
-        _successV = 0;
-        _successAtRest = true;
     }
 
     /// <summary>Advances the animation by one frame.</summary>
@@ -351,10 +354,42 @@ public sealed class PillView : FrameworkElement
             Lay();
             Thread.Sleep(5);
         }
+        // Every other change of the state goes the same way: recording, processing, an error, the resting dot, away (hidden),
+        // the resting dot again — under the same frames and as long again each.
+        var changes = new List<ChangeReport>();
+        foreach (var (name, state) in new (string, PillState)[]
+        {
+            ("listen", new PillState(PillKind.Listening)),
+            ("process", new PillState(PillKind.Processing)),
+            ("error", new PillState(PillKind.Error, Text: PillTexts.Error(FailureKind.Network))),
+            ("dot", new PillState(PillKind.IdleDot)),
+            ("hide", new PillState(PillKind.Hidden)),
+            ("show", new PillState(PillKind.IdleDot)),
+        })
+        {
+            model.State = state;
+            view.Retarget();
+            var opacityAtStart = view.EnteringOpacity;     // what comes in is fully transparent
+            double smallest = double.MaxValue, largest = 0, widthFirst = 0, widthEnd = 0;
+            var frames = 0;
+            foreach (var dt in given.Concat(Enumerable.Repeat(1 / 60.0, 20)))
+            {
+                view.Advance(dt);
+                Lay();
+                Take(ref smallest, ref largest, view.PillRect.Width);
+                if (frames == 0)
+                    widthFirst = view.PillRect.Width;       // at its full size from the first frame on
+                widthEnd = view.PillRect.Width;
+                frames++;
+            }
+            changes.Add(new ChangeReport(name, frames, opacityAtStart, widthFirst, widthEnd, smallest == double.MaxValue ? 0 : smallest, largest,
+                view.EnteringOpacity, view.IsLeaving, view.Animating));
+        }
         return new PopReport(Frames: given.Length, ScaleStart: scaleStart, OpacityStart: opacityStart,
             CircleMin: circleMin, CircleMax: circleMax, OpacityMin: opacityMin, OpacityMax: opacityMax, PopStillLeaving: popStillLeaving,
             ExitFrames: exitFrames, DotMin: dotMin, DotMax: dotMax, DotOpacity: dotOpacity, ExitStillLeaving: exitStillLeaving,
-            DrawFailureContained: drawFailureContained, ClockMs: (int)clock.ElapsedMilliseconds, ClockAnimating: view.Animating, EndScale: view.SuccessScale);
+            DrawFailureContained: drawFailureContained, ClockMs: (int)clock.ElapsedMilliseconds, ClockAnimating: view.Animating, EndScale: view.SuccessScale,
+            Changes: changes);
     }
 
     /// <summary>
@@ -390,6 +425,49 @@ public sealed class PillView : FrameworkElement
         return (pop, Run());
     }
 
+    /// <summary>The changes of the state of the pill that are not the check mark, for pictures.</summary>
+    public enum PillChange { DotToListening, ListeningToProcessing, WordsToCorrection, ProcessingToError, ErrorToDot, DotToHidden, HiddenToDot }
+
+    /// <summary>
+    /// One of those changes as pictures, for a look without a window: the state before it, then half a second of frames after
+    /// it, every frame lasting <paramref name="frame"/> seconds. The view is drawn in a room of <paramref name="width"/> ×
+    /// <paramref name="height"/> at <paramref name="zoom"/> times the size.
+    /// </summary>
+    public static List<(string Caption, BitmapSource Frame)> ChangePictures(PillChange change, double frame = 1 / 60.0,
+        double zoom = 1.5, double width = PillPictures.ChangeWidth, double height = PillPictures.SlotHeight)
+    {
+        var model = new PillModel { Language = "EN" };
+        var view = new PillView(model);
+        var error = PillTexts.Error(FailureKind.Network);
+        var words = SampleData.Draft();      // the running guess of a live dictation, as the pictures of the README show it
+        var (before, after) = change switch
+        {
+            PillChange.DotToListening => (new PillState(PillKind.IdleDot), new PillState(PillKind.Listening)),
+            PillChange.ListeningToProcessing => (new PillState(PillKind.Listening), new PillState(PillKind.Processing)),
+            PillChange.WordsToCorrection => (new PillState(PillKind.Listening), new PillState(PillKind.Processing)),
+            PillChange.ProcessingToError => (new PillState(PillKind.Processing), new PillState(PillKind.Error, Text: error)),
+            PillChange.ErrorToDot => (new PillState(PillKind.Error, Text: error), new PillState(PillKind.IdleDot)),
+            PillChange.DotToHidden => (new PillState(PillKind.IdleDot), new PillState(PillKind.Hidden)),
+            _ => (new PillState(PillKind.Hidden), new PillState(PillKind.IdleDot)),
+        };
+        var live = change == PillChange.WordsToCorrection;
+        model.Partial = live ? words : "";
+        model.State = before;
+        view.Retarget();
+        view.Settle(0.55f);
+        model.Level = 0.55f;
+        var frames = new List<(string, BitmapSource)> { (change.ToString(), PillPictures.Picture(view, width, height, zoom)) };
+        model.Partial = live ? words : "";
+        model.State = after;
+        view.Retarget();
+        for (var i = 1; i * frame <= 0.5; i++)
+        {
+            view.Advance(frame);
+            frames.Add(($"{i * frame * 1000:0} ms", PillPictures.Picture(view, width, height, zoom)));
+        }
+        return frames;
+    }
+
     /// <summary>Brings the animation to its end at once, in fixed steps, and lets the waveform react to the level
     /// as if time had passed (screenshots: a still has had no frames).</summary>
     public void Settle(float level)
@@ -405,29 +483,28 @@ public sealed class PillView : FrameworkElement
     private void Step(double dt)
     {
         var kind = _drawnKind;
-        if (kind == PillKind.Hidden)
-        {
-            Animating = false;
-            return;
-        }
         var active = false;
-        var before = (_w, _h, _leavingKind);
-        if (PillSpring.Step(_tw, ref _w, ref _vw, _k, _c, dt))
-            active = true;
-        if (PillSpring.Step(_th, ref _h, ref _vh, _k, _c, dt))
-            active = true;
-        _w = Math.Max(0, _w);          // an underdamped spring can overshoot below zero at the start
-        _h = Math.Max(0, _h);
-        if (_leavingKind != PillKind.Hidden)
+        var before = (_w, _h, _leaving.Count);
+        if (kind != PillKind.Hidden)
         {
-            // Jot animates a change of state with the same expressive spring as the shape (`.animation(spatial, value:)`):
-            // the view that goes fades out, and a badge also shrinks back to 0.6.
-            if (PillSpring.Step(0, ref _leavingOpacity, ref _leavingV, PillK, PillC, dt, settle: 0.001, settleSpeed: 0.02))
+            if (PillSpring.Step(_tw, ref _w, ref _vw, _k, _c, dt))
                 active = true;
-            if (_leavingKind == PillKind.Success)
-                PillSpring.Step(BadgeStartScale, ref _leavingScale, ref _leavingScaleV, PillK, PillC, dt, settle: 0.001, settleSpeed: 0.05);
-            if (_leavingOpacity <= 0)
-                _leavingKind = PillKind.Hidden;        // gone
+            if (PillSpring.Step(_th, ref _h, ref _vh, _k, _c, dt))
+                active = true;
+            _w = Math.Max(0, _w);          // an underdamped spring can overshoot below zero at the start
+            _h = Math.Max(0, _h);
+        }
+        // What is leaving fades with the same spring (`.animation(spatial, value:)`): the view that goes fades out, and a
+        // badge also shrinks back to 0.6. Each one on its own; gone at zero.
+        for (var i = _leaving.Count - 1; i >= 0; i--)
+        {
+            var layer = _leaving[i];
+            if (PillSpring.Step(0, ref layer.Opacity, ref layer.OpacityV, PillK, PillC, dt, settle: 0.001, settleSpeed: 0.02))
+                active = true;
+            if (layer.Kind == PillKind.Success)
+                PillSpring.Step(BadgeStartScale, ref layer.Scale, ref layer.ScaleV, PillK, PillC, dt, settle: 0.001, settleSpeed: 0.05);
+            if (layer.Opacity <= 0)
+                _leaving.RemoveAt(i);                   // gone
         }
         if (_enteringOpacity < 0.999)
         {
@@ -449,7 +526,7 @@ public sealed class PillView : FrameworkElement
             _successAtRest = !moving;
             active |= moving;
         }
-        if (before != (_w, _h, _leavingKind))
+        if (before != (_w, _h, _leaving.Count))
             InvalidateMeasure();
         InvalidateVisual();
         Animating = active || kind is PillKind.Listening or PillKind.Processing;
@@ -457,9 +534,9 @@ public sealed class PillView : FrameworkElement
 
     protected override Size MeasureOverride(Size availableSize)
     {
-        var words = HasWords(_drawnKind, _drawnState) || HasWords(_leavingKind, _leavingState);
         // A surface that is leaving needs its room until it is gone; the badge is never wider than the circle.
-        var leavingWidth = _leavingKind is PillKind.Hidden or PillKind.Success ? 0 : _leavingW;
+        var words = HasWords(_drawnKind, _drawnState) || _leaving.Any(layer => HasWords(layer.Kind, layer.State));
+        var leavingWidth = _leaving.Count == 0 ? 0 : _leaving.Max(layer => layer.Kind == PillKind.Success ? 0 : layer.Width);
         var width = Math.Max(Math.Max(140, _w), leavingWidth) + Margin * 2;
         var height = Math.Max(PillHeight, _h) + (words ? LabelRoom : 0) + Margin * 2;
         return new Size(width, height);
@@ -513,6 +590,20 @@ public sealed class PillView : FrameworkElement
 
     // ------------------------------------------------------------------ drawing
 
+    /// <summary>A state of the pill on its way out: as it was drawn, where it was, fading with the spring of the change; a
+    /// badge also shrinks back to 0.6. Each one fades on its own, as the views do that SwiftUI takes away.</summary>
+    private sealed class Leaving
+    {
+        public PillKind Kind;
+        public PillState State = new(PillKind.Hidden);
+        public string Partial = "", Language = "";
+        public double Elapsed;
+        public bool Slow;
+        public double Width, Height;                     // the size its surface had
+        public double Opacity = 1, OpacityV;             // → 0
+        public double Scale = 1, ScaleV;                 // a badge: → 0.6
+    }
+
     /// <summary>A state of the pill as it is drawn: the one shown now, or the one that is leaving — drawn as it was, only
     /// fading out. Width and height are those of its surface (the badge has the circle's); scale and opacity are those of the
     /// transition of the moment.</summary>
@@ -550,12 +641,19 @@ public sealed class PillView : FrameworkElement
         var kind = _drawnKind;
         _hitRect = Rect.Empty;
         _stopRect = Rect.Empty;
-        if (kind == PillKind.Hidden)
-            return;
-        if (_leavingKind != PillKind.Hidden)
-            DrawLayer(dc, new Layer(_leavingKind, _leavingState, _leavingPartial, _leavingLanguage, _leavingElapsed, _leavingSlow, _leavingW, _leavingH, _leavingScale, _leavingOpacity, Live: false));
-        DrawLayer(dc, new Layer(kind, _drawnState, _model.Partial, _model.Language, _model.Elapsed, _model.Slow, _w, _h,
-            kind == PillKind.Success ? _successScale : 1, _enteringOpacity, Live: true));
+        // As in Jot's switch over the state: the state that stands later in the enumeration is drawn over the one that
+        // stands earlier — whether it is coming or going. What leaves goes under what comes of the same state.
+        var layers = new List<Layer>(_leaving.Count + 1);
+        foreach (var layer in _leaving)
+            layers.Add(new Layer(layer.Kind, layer.State, layer.Partial, layer.Language, layer.Elapsed, layer.Slow, layer.Width, layer.Height,
+                layer.Scale, layer.Opacity, Live: false));
+        if (kind != PillKind.Hidden)               // hidden: nothing is shown, what is leaving fades out
+            layers.Add(new Layer(kind, _drawnState, _model.Partial, _model.Language, _model.Elapsed, _model.Slow, _w, _h,
+                kind == PillKind.Success ? _successScale : 1, _enteringOpacity, Live: true));
+        foreach (var layer in layers.OrderBy(layer => (int)layer.Kind).ThenBy(layer => layer.Live ? 1 : 0))
+            DrawLayer(dc, layer);
+        // What the state shown was drawn with — so that it goes the way it looked if it leaves before the next frame.
+        (_shownPartial, _shownLanguage, _shownElapsed, _shownSlow) = (_model.Partial, _model.Language, _model.Elapsed, _model.Slow);
     }
 
     private void DrawLayer(DrawingContext dc, Layer layer)

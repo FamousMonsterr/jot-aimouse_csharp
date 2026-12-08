@@ -12,6 +12,8 @@ public static class PillPictures
 {
     /// <summary>The room the view is given by default: the pill is centred in it.</summary>
     public const double SlotWidth = 300, SlotHeight = 96;
+    /// <summary>The room for the pictures of a change of state: the chip of an error is wider than the capsule.</summary>
+    public const double ChangeWidth = 640;
     /// <summary>Pictures come twice the size by default: a check mark of 20 pixels must be made out in them.</summary>
     public const double Zoom = 2;
     private const double CaptionHeight = 22;
