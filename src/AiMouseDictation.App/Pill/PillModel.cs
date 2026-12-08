@@ -33,6 +33,8 @@ public sealed class Waveform
     private static readonly double[] Phases = [0.0, 0.9, 1.7, 2.6, 3.4];
     private readonly double[] _values = new double[5];
     public bool Processing { get; set; }
+    /// <summary>The heights of the last step: what a state that is leaving is drawn with, standing still.</summary>
+    public double[] LastHeights { get; private set; } = [MinHeight, MinHeight, MinHeight, MinHeight, MinHeight];
 
     /// <summary>Heights of the five bars for the current frame.</summary>
     public double[] Step(float level, double time)
@@ -58,6 +60,7 @@ public sealed class Waveform
             }
             heights[i] = Math.Clamp(height, MinHeight, MaxHeight);
         }
+        LastHeights = heights;
         return heights;
     }
 

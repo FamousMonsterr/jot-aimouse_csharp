@@ -91,6 +91,11 @@ public static class Program
                 return PutBitmap(args.Length > 1 ? int.Parse(args[1]) : 8);
             case "pill-pop":
                 return await PillPopAsync(args.Length > 1 ? args[1] : Path.Combine(AppContext.BaseDirectory, "AiMouseDictation.exe"));
+            case "pill-window":
+                return await PillWindowAsync(args.Length > 1 ? args[1] : Path.Combine(AppContext.BaseDirectory, "AiMouseDictation.exe"));
+            case "pill-frames":
+                return await PillFramesAsync(args.Length > 1 ? args[1] : Path.Combine(AppContext.BaseDirectory, "AiMouseDictation.exe"),
+                    args.Length > 2 ? args[2] : Path.Combine(Path.GetTempPath(), "aimouse-pill-frames"));
             case "miclink-langs":
                 return await MicLinkLanguagesAsync(args.Length > 1 ? args[1] : "", args.Length > 2 ? args[2].Split(',') : ["EN_US"]);
             default:
@@ -2111,9 +2116,52 @@ public static class Program
         return ok;
     }
 
-    /// <summary>The pop of the check mark in the real program under the late frames of 2026-12-08: a demo copy lays its pill
-    /// out and draws it frame by frame — the way the window does it — and says what it drew. Nothing is shown, nothing is
-    /// pasted: the check can run while the user works.</summary>
+    /// <summary>The lines «name=value» of what a demo copy reports (an empty dictionary when there are none). Split on one
+    /// character and trimmed by hand: <c>Split('\n', '\r', … TrimEntries)</c> gave back only the first thirteen lines of a
+    /// report and glued the rest to the last one on the .NET of 2026-12 (10.0.16 and 11.0.1 alike).</summary>
+    private static Dictionary<string, string> Values(string text)
+    {
+        var values = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var raw in text.Split('\n'))
+        {
+            var line = raw.Trim();
+            var equals = line.IndexOf('=');
+            if (equals > 0 && !values.ContainsKey(line[..equals]))
+                values[line[..equals]] = line[(equals + 1)..];
+        }
+        return values;
+    }
+
+    /// <summary>A number of a report, with a dot as the decimal point; NaN when the line is not there or is no number.</summary>
+    private static double Number(Dictionary<string, string> values, string name) =>
+        values.TryGetValue(name, out var text) && double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var number) ? number : double.NaN;
+
+    /// <summary>Whether a line of a report says exactly <paramref name="expected"/> (True or False).</summary>
+    private static bool Says(Dictionary<string, string> values, string name, bool expected) =>
+        values.TryGetValue(name, out var text) && text == expected.ToString();
+
+    /// <summary>One line of a multi-line report, for the console.</summary>
+    private static string OneLine(string text) => text.Replace("\r", "").Replace("\n\n", "\n").Replace("\n", " | ");
+
+    /// <summary>Waits for a demo copy to end by itself (at most a minute); kills it otherwise.</summary>
+    private static async Task<bool> RunDemo(Process copy)
+    {
+        try { await copy.WaitForExitAsync(new CancellationTokenSource(TimeSpan.FromSeconds(60)).Token); }
+        catch (OperationCanceledException) { }
+        if (copy.HasExited)
+            return true;
+        copy.Kill();
+        return false;
+    }
+
+    [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint window, out uint process);
+
+    /// <summary>The pop of the check mark in the real program under late frames: a demo copy lays its pill out and draws it
+    /// frame by frame — the way the window does it — and says what it drew. Since 0.1.20 the check mark comes as Jot's does:
+    /// the badge from 0.6 of its size and fully transparent, the capsule that was there fading away, and the way back to the
+    /// resting dot the same; the report is one line «name=value» for each. Nothing is shown, nothing is pasted: the check can
+    /// run while the user works. The copy of 0.1.19, whose report was one line, is still understood.</summary>
     private static async Task<int> PillPopAsync(string exe)
     {
         if (!File.Exists(exe))
@@ -2127,47 +2175,199 @@ public static class Program
         {
             ("the evening of 2026-12-08", "50,100," + string.Join(",", Enumerable.Repeat("33", 18))),
             ("twelve frames of 100 ms", string.Join(",", Enumerable.Repeat("100", 12))),
+            ("forty quick frames of 8 ms", string.Join(",", Enumerable.Repeat("8", 40))),
         })
         {
             var data = Path.Combine(Path.GetTempPath(), "aimouse-pill-pop-" + Guid.NewGuid().ToString("N")[..8]);
             Directory.CreateDirectory(data);
             var report = Path.Combine(data, "pop.txt");
             using var copy = StartDemo(exe, $"--shots --pill-pop-probe \"{report}\" --probe-frames {frames}", data);
-            try { await copy.WaitForExitAsync(new CancellationTokenSource(TimeSpan.FromSeconds(60)).Token); }
-            catch (OperationCanceledException) { }
-            if (!copy.HasExited)
+            var ended = await RunDemo(copy);
+            var text = File.Exists(report) ? File.ReadAllText(report).Trim() : "";
+            Console.WriteLine($"     the copy says ({name}): {(text.Length > 0 ? OneLine(text) : "nothing (no result file)")}");
+            if (!ended)
             {
-                copy.Kill();
                 Check(false, $"pill pop ({name}): the demo copy did not end by itself");
                 good = false;
                 continue;
             }
-            var text = File.Exists(report) ? File.ReadAllText(report).Trim() : "";
-            Console.WriteLine($"     the copy says ({name}): {(text.Length > 0 ? text : "nothing (no result file)")}");
-            // The end of the line is there since 0.1.20 (the copy of 0.1.19 ends with «px wide»).
-            var match = Regex.Match(text, @"^drawn (\d+) frames: the mark (-?\d+(?:\.\d+)?)…(-?\d+(?:\.\d+)?) px wide(?:; by the clock: (\d+) ms, still animating (True|False), scale (\d+(?:\.\d+)?))?$");
-            var drawn = match.Success && int.Parse(match.Groups[1].Value) == frames.Split(',').Length;
-            Check(drawn && copy.ExitCode == 0, $"pill pop ({name}): every frame is laid out and drawn, and the copy ends by itself");
-            good &= drawn && copy.ExitCode == 0;
-            if (match.Success)
+            var count = frames.Split(',').Length;
+            var values = Values(text);
+            if (values.ContainsKey("frames"))
             {
-                var smallest = double.Parse(match.Groups[2].Value, CultureInfo.InvariantCulture);
-                var biggest = double.Parse(match.Groups[3].Value, CultureInfo.InvariantCulture);
-                Check(smallest >= 0, $"pill pop ({name}): the mark is never drawn narrower than nothing ({smallest:0.0})");
-                Check(biggest <= 48.01, $"pill pop ({name}): the mark is never drawn wider than the pill ({biggest:0.0})");
-                good &= smallest >= 0 && biggest <= 48.01;
+                // 0.1.20 on
+                var scaleStart = Number(values, "scale-start");
+                var opacityStart = Number(values, "opacity-start");
+                var circleMin = Number(values, "circle-min");
+                var circleMax = Number(values, "circle-max");
+                var opacityMin = Number(values, "opacity-min");
+                var opacityMax = Number(values, "opacity-max");
+                var exitFrames = Number(values, "exit-frames");
+                var dotMin = Number(values, "dot-min");
+                var dotMax = Number(values, "dot-max");
+                var dotOpacity = Number(values, "dot-opacity");
+                var clockMs = Number(values, "clock-ms");
+                var clockScale = Number(values, "clock-scale");
+                void C(bool condition, string what)
+                {
+                    Check(condition, $"pill pop ({name}): {what}");
+                    good &= condition;
+                }
+                C(Number(values, "frames") == count && copy.ExitCode == 0, "every frame is laid out and drawn, and the copy ends by itself");
+                C(scaleStart is >= 0.599 and <= 0.601 && opacityStart == 0, $"the badge comes in from 0.6 of its size and fully transparent, as Jot's ({scaleStart:0.000}, {opacityStart:0.000})");
+                C(circleMin >= 0 && circleMax <= 48.01, $"the badge is never drawn smaller than nothing nor larger than its circle of 48 ({circleMin:0.0}…{circleMax:0.0})");
+                C(opacityMin >= 0 && opacityMax is >= 0.999 and <= 1, $"what comes in is never more transparent than nothing nor more opaque than fully there ({opacityMin:0.000}…{opacityMax:0.000})");
+                C(Says(values, "pop-leaving", false), "the capsule that was there has faded away by the end of the pop");
+                C(exitFrames == count + 20, $"the way back to the dot is drawn under the same frames and as long again ({exitFrames:0})");
+                C(dotMin >= 0 && dotMax <= 48.01, $"the resting dot is never drawn smaller than nothing nor larger than the pill ({dotMin:0.0}…{dotMax:0.0})");
+                C(dotOpacity is >= 0.999 and <= 1, $"the resting dot is fully there at the end ({dotOpacity:0.000})");
+                C(Says(values, "exit-leaving", false), "the badge has faded away by the end of its going");
+                C(Says(values, "draw-failure-contained", true), "a frame that cannot be drawn stays inside the pill: it is caught, and the next frame is drawn again");
+                C(clockMs is >= 50 and <= 1900 && Says(values, "clock-animating", false) && clockScale == 1, $"by the clock the pop ends by itself and the badge rests at its full size ({clockMs:0} ms)");
             }
-            if (match.Groups[4].Success)
+            else
             {
-                var ms = int.Parse(match.Groups[4].Value);
-                var scale = double.Parse(match.Groups[6].Value, CultureInfo.InvariantCulture);
-                Check(ms is >= 50 and <= 1900 && match.Groups[5].Value == "False" && scale == 1,
-                    $"pill pop ({name}): by the clock the pop ends by itself and the mark rests at its full size ({ms} ms)");
-                good &= ms is >= 50 and <= 1900 && match.Groups[5].Value == "False" && scale == 1;
+                // up to 0.1.19: one line
+                var match = Regex.Match(text, @"^drawn (\d+) frames: the mark (-?\d+(?:\.\d+)?)…(-?\d+(?:\.\d+)?) px wide(?:; by the clock: (\d+) ms, still animating (True|False), scale (\d+(?:\.\d+)?))?$");
+                var drawn = match.Success && int.Parse(match.Groups[1].Value) == count;
+                Check(drawn && copy.ExitCode == 0, $"pill pop ({name}): every frame is laid out and drawn, and the copy ends by itself");
+                good &= drawn && copy.ExitCode == 0;
+                if (match.Success)
+                {
+                    var smallest = double.Parse(match.Groups[2].Value, CultureInfo.InvariantCulture);
+                    var biggest = double.Parse(match.Groups[3].Value, CultureInfo.InvariantCulture);
+                    Check(smallest >= 0, $"pill pop ({name}): the mark is never drawn narrower than nothing ({smallest:0.0})");
+                    Check(biggest <= 48.01, $"pill pop ({name}): the mark is never drawn wider than the pill ({biggest:0.0})");
+                    good &= smallest >= 0 && biggest <= 48.01;
+                }
+                if (match.Groups[4].Success)
+                {
+                    var ms = int.Parse(match.Groups[4].Value);
+                    var scale = double.Parse(match.Groups[6].Value, CultureInfo.InvariantCulture);
+                    Check(ms is >= 50 and <= 1900 && match.Groups[5].Value == "False" && scale == 1,
+                        $"pill pop ({name}): by the clock the pop ends by itself and the mark rests at its full size ({ms} ms)");
+                    good &= ms is >= 50 and <= 1900 && match.Groups[5].Value == "False" && scale == 1;
+                }
             }
             try { Directory.Delete(data, true); } catch { }
         }
         return good ? 0 : 1;
+    }
+
+    /// <summary>The transitions of the check mark in the real window of the pill: a demo copy lives them through with every
+    /// frame of the screen. Its window is placed as usual, only 30 000 px beyond every screen — nothing is to be seen, so the
+    /// check can run while the user works. It is seen whether the screen really gave its frames, whether they are switched off
+    /// again at the end, and where the window stood: the band of the pill keeps its place from processing to the check mark to
+    /// the resting dot, and with the resting indicator at the top edge it goes back up at once. How fast the screen ticks is
+    /// the system's affair — measured on one computer from 25 to 84 frames a second in a night — so only where it is fast the
+    /// pop must get more frames than the timer of the window alone would give. (The first form of 0.1.20 drew no picture
+    /// wrong, but kept the frames of the screen switched on for good after the first check mark, and until 0.1.19 the resting
+    /// dot stood a label's height too high after a long dictation and, with the indicator at the top edge, stayed at the
+    /// bottom after a short one.)</summary>
+    private static async Task<int> PillWindowAsync(string exe)
+    {
+        if (!File.Exists(exe))
+        {
+            Console.WriteLine($"FAIL no app at {exe}");
+            _failed++;
+            return 1;
+        }
+        var good = true;
+        var data = Path.Combine(Path.GetTempPath(), "aimouse-pill-window-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(data);
+        var report = Path.Combine(data, "window.txt");
+        var frontBefore = GetForegroundWindow();
+        using var copy = StartDemo(exe, $"--shots --pill-window-probe \"{report}\"", data);
+        var ended = await RunDemo(copy);
+        var text = File.Exists(report) ? File.ReadAllText(report).Trim() : "";
+        Console.WriteLine($"     the copy says: {(text.Length > 0 ? OneLine(text) : "nothing (no result file)")}");
+        var v = Values(text);
+        var frontAfter = GetForegroundWindow();
+        GetWindowThreadProcessId(frontAfter, out var frontProcess);
+        void C(bool condition, string what)
+        {
+            Check(condition, $"pill window: {what}");
+            good &= condition;
+        }
+        C(ended && copy.ExitCode == 0 && v.ContainsKey("bottom-pop-ms") && v.ContainsKey("top-exit-ms") && !v.ContainsKey("bottom-failed") && !v.ContainsKey("top-failed"),
+            "the real window lives through the check mark, at the bottom edge and at the top one, and the copy ends by itself");
+        C(frontProcess != copy.Id, "the window of the copy never came to the front");
+        foreach (var (edge, name) in new[] { ("bottom", "resting indicator at the bottom, as Jot"), ("top", "resting indicator at the top") })
+        {
+            var popMs = Number(v, edge + "-pop-ms");
+            var popFrames = Number(v, edge + "-pop-screen-frames");
+            var popTimer = Number(v, edge + "-pop-timer-frames");
+            var idle = Number(v, edge + "-idle-screen-frames");      // what the screen gives in 400 ms while the pill only rests
+            var exitMs = Number(v, edge + "-exit-ms");
+            var exitFrames = Number(v, edge + "-exit-screen-frames");
+            var scale = Number(v, edge + "-area-scale");
+            void E(bool condition, string what)
+            {
+                Check(condition, $"pill window ({name}): {what}");
+                good &= condition;
+            }
+            E(Says(v, edge + "-pop-hooked", true), "the frames of the screen are asked for from the change itself on, not from the next tick of the timer");
+            // How fast the screen ticks is not ours: the same computer gave from 25 to 84 frames a second in one night. Only
+            // where it is fast (50 a second and more while the pill rests) the pop must get more frames than the timer alone
+            // would give; where it is slow, it is only seen that its frames really arrive.
+            E(popMs is >= 150 and <= 1500 && popFrames >= 3 && Number(v, edge + "-pop-offered") >= popFrames && (idle < 20 || popFrames > popMs / 33),
+                $"the screen gives the pop its own frames — {popFrames:0} in {popMs:0} ms and {popTimer:0} from the timer; while the pill rested the screen gave {idle:0} in 400 ms"
+                + (idle >= 20 ? " (more than the timer alone)" : " (a slow screen: no more is asked)"));
+            E(Says(v, edge + "-smooth-at-end", false), "the frames of the screen are switched off again at the end");
+            E(Number(v, edge + "-window-right") < -20000, "the window stands beyond every screen");
+            if (edge == "bottom")
+            {
+                var popY = Number(v, "bottom-pop-y");
+                var exitY = Number(v, "bottom-exit-y");
+                var popHeight = Number(v, "bottom-pop-height");
+                var exitHeight = Number(v, "bottom-exit-height");
+                E(Says(v, "bottom-exit-hooked", true) && exitMs is >= 50 and <= 1500 && exitFrames >= 2,
+                    $"the badge goes away under the frames of the screen too — {exitFrames:0} in {exitMs:0} ms");
+                E(popY == exitY && Number(v, "bottom-exit-y-at-once") == exitY && popHeight == exitHeight + 22 * scale,
+                    $"from processing to the check mark to the resting dot the band keeps its place (top {popY:0} all along; the words stand {22 * scale:0} px lower)");
+                E(Math.Abs(Number(v, "bottom-area-bottom") - (exitY + exitHeight) - 24 * scale) <= 1,
+                    $"after a long dictation the resting dot is 24 DIP above the work area, as after a start ({Number(v, "bottom-area-bottom") - (exitY + exitHeight):0} px)");
+            }
+            else
+            {
+                var exitY = Number(v, "top-exit-y");
+                E(Says(v, "top-exit-hooked", false) && exitMs <= 100, "after the check mark the resting indicator does not fade: it goes to the top edge at once");
+                E(Math.Abs(exitY - (Number(v, "top-area-top") + 24 * scale)) <= 1 && exitY < Number(v, "top-pop-y"),
+                    $"and stands 24 DIP below the top edge, as after a start ({exitY:0} px)");
+            }
+        }
+        try { Directory.Delete(data, true); } catch { }
+        return good ? 0 : 1;
+    }
+
+    /// <summary>The pop as pictures for eyes — the check mark coming in and going away, half a second each, in both themes,
+    /// with the words of a long dictation and without: eight sheets. The check sees that they are there; whether they are
+    /// pretty is for the one who looks at them. Nothing is shown on the screen.</summary>
+    private static async Task<int> PillFramesAsync(string exe, string dir)
+    {
+        if (!File.Exists(exe))
+        {
+            Console.WriteLine($"FAIL no app at {exe}");
+            _failed++;
+            return 1;
+        }
+        Directory.CreateDirectory(dir);
+        var data = Path.Combine(Path.GetTempPath(), "aimouse-pill-frames-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(data);
+        var report = Path.Combine(data, "pop.txt");
+        using var copy = StartDemo(exe, $"--shots --pill-pop-probe \"{report}\" --pill-frames-dir \"{dir}\"", data);
+        var ended = await RunDemo(copy);
+        var text = File.Exists(report) ? File.ReadAllText(report).Trim() : "";
+        Console.WriteLine($"     the copy says: {(text.Length > 0 ? OneLine(text) : "nothing (no result file)")}");
+        var sheets = new[] { "pop", "exit", "pop-zoom-plain", "pop-zoom-words" }
+            .SelectMany(kind => new[] { "light", "dark" }.Select(theme => Path.Combine(dir, $"{kind}-{theme}.png")))
+            .ToArray();
+        var ok = ended && copy.ExitCode == 0 && Values(text).ContainsKey("pictures");
+        Check(ok && sheets.All(sheet => File.Exists(sheet) && new FileInfo(sheet).Length > 5000), "pill frames: the eight sheets of the pop are drawn, in both themes");
+        foreach (var sheet in sheets)
+            Console.WriteLine($"     {(File.Exists(sheet) ? new FileInfo(sheet).Length.ToString("N0") + " bytes" : "missing")}  {sheet}");
+        try { Directory.Delete(data, true); } catch { }
+        return ok && sheets.All(sheet => File.Exists(sheet)) ? 0 : 1;
     }
 
     /// <summary>The Credential Manager through the store of the program: a key is written, read back and deleted. The record

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using AiMouseDictation.App.Design;
 using AiMouseDictation.Core;
@@ -10,14 +11,54 @@ using static AiMouseDictation.Core.Localization.Text;
 
 namespace AiMouseDictation.App.Pill;
 
-/// <summary>Draws the pill: geometry, states and animations per Jot's PillView. Height 48 in
-/// every surface state; state-specific widths; the shape morphs with a spring.</summary>
+    /// <summary>What <see cref="PillView.PopProbe"/> measured, for the check: the coming of the check mark, its going away, and
+/// the pop by the clock.</summary>
+public sealed record PopReport(int Frames, double ScaleStart, double OpacityStart, double CircleMin, double CircleMax, double OpacityMin, double OpacityMax, bool PopStillLeaving,
+    int ExitFrames, double DotMin, double DotMax, double DotOpacity, bool ExitStillLeaving, bool DrawFailureContained, int ClockMs, bool ClockAnimating, double EndScale)
+{
+    /// <summary>The numbers as lines «name=value», with a dot as the decimal point.</summary>
+    public IEnumerable<string> Lines() =>
+    [
+        FormattableString.Invariant($"frames={Frames}"),
+        FormattableString.Invariant($"scale-start={ScaleStart:0.000}"),
+        FormattableString.Invariant($"opacity-start={OpacityStart:0.000}"),
+        FormattableString.Invariant($"circle-min={CircleMin:0.0}"),
+        FormattableString.Invariant($"circle-max={CircleMax:0.0}"),
+        FormattableString.Invariant($"opacity-min={OpacityMin:0.000}"),
+        FormattableString.Invariant($"opacity-max={OpacityMax:0.000}"),
+        FormattableString.Invariant($"pop-leaving={PopStillLeaving}"),
+        FormattableString.Invariant($"exit-frames={ExitFrames}"),
+        FormattableString.Invariant($"dot-min={DotMin:0.0}"),
+        FormattableString.Invariant($"dot-max={DotMax:0.0}"),
+        FormattableString.Invariant($"dot-opacity={DotOpacity:0.000}"),
+        FormattableString.Invariant($"exit-leaving={ExitStillLeaving}"),
+        FormattableString.Invariant($"draw-failure-contained={DrawFailureContained}"),
+        FormattableString.Invariant($"clock-ms={ClockMs}"),
+        FormattableString.Invariant($"clock-animating={ClockAnimating}"),
+        FormattableString.Invariant($"clock-scale={EndScale:0.000}"),
+    ];
+}
+
+/// <summary>Draws the pill: geometry, states and animations per Jot's PillView. Height 48 in every surface state;
+/// state-specific widths; the shape morphs with a spring. The check mark comes and goes the way Jot's SwiftUI does it: the
+/// badge — a circle with a small mark — scales up from 0.6 and fades in while the pill that was there fades out where it
+/// was, and leaves the same way while the next state fades in.</summary>
 public sealed class PillView : FrameworkElement
 {
     public const double PillHeight = 48;
     /// <summary>Room around the pill for the soft shadow drawn by the window.</summary>
     public const double Margin = 10;
     private const double Padding = 16;
+    /// <summary>Jot's check mark (CheckmarkShape): a frame of 20 × 20 in the middle of the circle and a stroke of 2.5 with round caps.</summary>
+    private const double MarkSize = 20, MarkStroke = 2.5;
+    /// <summary>Room under the pill for the words of a long dictation («33 слова»): Jot's spacing and a line of LabelSmall.</summary>
+    private const double LabelRoom = 22;
+    /// <summary>Jot's expressiveDefaultSpatial — spring(response 0.32, damping 0.8): the shape of the pill and, with it, every transition between states.</summary>
+    private const double PillK = 385, PillC = 31.4;
+    /// <summary>Jot: the badge comes in with `.transition(.scale(scale: 0.6).combined(with: .opacity))` — and goes away the same way.</summary>
+    private const double BadgeStartScale = 0.6;
+    /// <summary>How far the spring of the badge may swing out past its full size (Jot's does: by about half a pixel).</summary>
+    private const double BadgeOvershoot = 1.1;
 
     private readonly PillModel _model;
     private readonly Waveform _wave = new();
@@ -25,12 +66,29 @@ public sealed class PillView : FrameworkElement
 
     private double _w = 40, _h = 8, _vw, _vh;          // animated size and velocity
     private double _tw = 40, _th = 8, _k = 438, _c = 35.6;
-    private double _successScale = 1, _successV;
     private PillKind _drawnKind = PillKind.Hidden;
+    private PillState _drawnState = new(PillKind.Hidden);
+    private double _successScale = 1, _successV;       // the badge shown now: 0.6 → 1, with the spring's little overshoot
+    private bool _successAtRest = true;                 // the spring of the badge has put its size to rest exactly
+    private long _fadingSince = long.MinValue / 2;      // TickCount64: when the change of state that is animated began
+    // A change of state as Jot's SwiftUI does it: the view of the state that goes stays where it was and fades out, the view
+    // of the state that comes fades in; the badge with the mark also scales (`.transition`). Done where the badge is — when
+    // it comes and when it goes. Every other change stays one surface taking another shape.
+    private PillKind _leavingKind = PillKind.Hidden;   // Hidden: nothing is leaving
+    private PillState _leavingState = new(PillKind.Hidden);
+    private string _leavingPartial = "", _leavingLanguage = "";
+    private double _leavingElapsed;
+    private bool _leavingSlow;
+    private double _leavingW, _leavingH;               // the size the leaving surface had
+    private double _leavingOpacity = 1, _leavingV;     // 1 → 0
+    private double _leavingScale = 1, _leavingScaleV;  // a badge that leaves: 1 → 0.6
+    private double _enteringOpacity = 1, _enteringV;   // what came in place of a badge: 0 → 1
     private DateTimeOffset? _shownAt;
     private DateTimeOffset? _lastFrame;
     private readonly DateTimeOffset _clock0 = DateTimeOffset.Now;
     private Rect _hitRect, _stopRect;
+    private string? _drawFailure;                      // the drawing that failed last, in the journal
+    private DateTimeOffset _drawFailureAt = DateTimeOffset.MinValue;
 
     public PillView(PillModel model)
     {
@@ -66,6 +124,19 @@ public sealed class PillView : FrameworkElement
     /// <summary>True while frames keep changing (the window ticks the view only then).</summary>
     public bool Animating { get; private set; }
 
+    /// <summary>
+    /// A change of state is being faded or scaled through: the window gives the view every frame of the screen. True only while
+    /// something really moves — and never for longer than <see cref="MaxFadeMilliseconds"/>: the frames of the screen are a
+    /// cost that must end by itself, whatever the springs do. (The first form of 0.1.20 looked at the scale of the layer that
+    /// leaves, which stays 1 for every state but the badge: after the first check mark the screen went on giving 60 frames a
+    /// second for good. Found by the check of the real window.)
+    /// </summary>
+    public bool Transitioning =>
+        _drawnKind != PillKind.Hidden && Environment.TickCount64 - _fadingSince < MaxFadeMilliseconds &&
+        (_leavingKind != PillKind.Hidden || _enteringOpacity < 0.999 || (_drawnKind == PillKind.Success && !_successAtRest));
+    /// <summary>No transition is longer: after so many milliseconds the frames of the screen are switched off.</summary>
+    private const long MaxFadeMilliseconds = 2000;
+
     public PillModel Model => _model;
 
     /// <summary>A FrameworkElement without a Background is invisible to the pointer even when it draws in
@@ -73,44 +144,90 @@ public sealed class PillView : FrameworkElement
     protected override HitTestResult HitTestCore(PointHitTestParameters hitTestParameters) =>
         new PointHitTestResult(this, hitTestParameters.HitPoint);
 
-    /// <summary>Where the pill was last drawn, in this element's coordinates.</summary>
+    /// <summary>Where the pill was last drawn, in this element's coordinates (the badge: as scaled at that moment).</summary>
     public Rect PillRect { get; private set; }
 
-    /// <summary>Recomputes the target size and spring for the current model state.</summary>
-    public void Retarget()
+    /// <summary>The scale of the badge shown now (1: at its full size), the opacity of the state that came in, and whether a
+    /// state is still leaving — for the check.</summary>
+    public double SuccessScale => _successScale;
+    public double EnteringOpacity => _enteringOpacity;
+    public bool IsLeaving => _leavingKind != PillKind.Hidden;
+    /// <summary>For the check of the containment: once set, the next frame cannot be drawn (one frame only).</summary>
+    public static bool FailNextFrameForCheck;
+    /// <summary>What could not be drawn last (null: nothing) — for the check.</summary>
+    public string? LastDrawFailure => _drawFailure;
+
+    /// <summary>Recomputes the target size and spring for the current model state. <paramref name="inPlace"/>: false when the
+    /// next state lives at another edge of the screen (the resting indicator at the top) — the badge then simply makes way.</summary>
+    public void Retarget(bool inPlace = true)
     {
         var kind = _model.State.Kind;
-        if (kind != _drawnKind)
+        var previous = _drawnKind;
+        var change = kind != previous;
+        if (change)
         {
             _shownAt = DateTimeOffset.Now;
-            if (kind == PillKind.Success)
+            _fadingSince = Environment.TickCount64;
+            if (kind == PillKind.Hidden || previous == PillKind.Hidden || !inPlace)
+                NothingFades();                        // from nothing, away for good, or to another place: nothing fades
+            else if (kind == PillKind.Success)
             {
-                _successScale = 0.6;
+                Leave(previous);
+                _successScale = BadgeStartScale;
                 _successV = 0;
+                _successAtRest = false;
+                _enteringOpacity = 0;
+                _enteringV = 0;
+            }
+            else if (previous == PillKind.Success)
+            {
+                // The badge goes the way it came; what comes in its place is at its full size from its first frame on and fades in.
+                Leave(PillKind.Success);
+                _successScale = 1;
+                _successV = 0;
+                _successAtRest = true;
+                _enteringOpacity = 0;
+                _enteringV = 0;
+            }
+            else
+            {
+                // One surface takes another shape: it is the same thing, nothing fades in. What is still leaving goes on fading.
+                _enteringOpacity = 1;
+                _enteringV = 0;
+                _successScale = 1;
+                _successV = 0;
+                _successAtRest = true;
             }
         }
         _drawnKind = kind;
-        const double pillK = 385, pillC = 31.4;                 // spring(response 0.32, damping 0.8)
+        _drawnState = _model.State;
         var text = kind is PillKind.Notice or PillKind.Error ? MeasureText(kind).Width : 0;
         (_tw, _th, _k, _c) = kind switch
         {
             PillKind.Hidden => (0.0, 0.0, 0.0, 0.0),
             PillKind.IdleDot when _model.Hover => (116.0, 34.0, 195.0, 15.4),   // bloom: response 0.45, damping 0.55
             PillKind.IdleDot => (40.0, 8.0, 438.0, 35.6),                      // settle: response 0.30, damping 0.85
-            PillKind.Listening => (_model.Partial.Length > 0 ? 520.0 : _model.State.Locked ? 268.0 : 200.0, PillHeight, pillK, pillC),
-            PillKind.Processing => (_model.Partial.Length > 0 ? 520.0 : _model.Slow ? 220.0 : 132.0, PillHeight, pillK, pillC),
-            PillKind.Success => (PillHeight, PillHeight, pillK, pillC),
-            PillKind.Notice => (Math.Min(560, text + Padding * 2 + JotUI.Xxs), PillHeight, pillK, pillC),
-            PillKind.Error => (Math.Min(600, text + Padding * 2 + JotUI.Xxs + 21), PillHeight, pillK, pillC),   // + the "!" icon
-            _ => (200.0, PillHeight, pillK, pillC),
+            PillKind.Listening => (_model.Partial.Length > 0 ? 520.0 : _model.State.Locked ? 268.0 : 200.0, PillHeight, PillK, PillC),
+            PillKind.Processing => (_model.Partial.Length > 0 ? 520.0 : _model.Slow ? 220.0 : 132.0, PillHeight, PillK, PillC),
+            PillKind.Success => (PillHeight, PillHeight, PillK, PillC),
+            PillKind.Notice => (Math.Min(560, text + Padding * 2 + JotUI.Xxs), PillHeight, PillK, PillC),
+            PillKind.Error => (Math.Min(600, text + Padding * 2 + JotUI.Xxs + 21), PillHeight, PillK, PillC),   // + the "!" icon
+            _ => (200.0, PillHeight, PillK, PillC),
         };
-        if (_drawnKind is PillKind.Hidden)
+        if (kind == PillKind.Hidden)
         {
             _w = _h = _vw = _vh = 0;
             Animating = false;
+            NothingFades();
         }
         else
         {
+            if (change && previous == PillKind.Success)
+            {
+                _w = _tw;                              // in place of the badge the new state is at its full size at once
+                _h = _th;
+                _vw = _vh = 0;
+            }
             if (!Animating)
                 _lastFrame = null;    // an animation that begins after a pause: its first frame is an ordinary one, not a late one
             Animating = true;
@@ -119,6 +236,38 @@ public sealed class PillView : FrameworkElement
         InvalidateVisual();
         if (Animating)
             AnimationWanted?.Invoke();
+    }
+
+    /// <summary>The state drawn so far becomes a layer that stays where it was and fades out.</summary>
+    private void Leave(PillKind kind)
+    {
+        _leavingKind = kind;
+        _leavingState = _drawnState;
+        _leavingPartial = _model.Partial;
+        _leavingLanguage = _model.Language;
+        _leavingElapsed = _model.Elapsed;
+        _leavingSlow = _model.Slow;
+        _leavingW = kind == PillKind.Success ? PillHeight : _w;
+        _leavingH = kind == PillKind.Success ? PillHeight : _h;
+        _leavingOpacity = 1;
+        _leavingV = 0;
+        _leavingScale = kind == PillKind.Success ? Math.Clamp(_successScale, BadgeStartScale, 1) : 1;
+        _leavingScaleV = 0;
+    }
+
+    /// <summary>Nothing fades and nothing scales: the next frame shows the current state alone, at its full size and opacity.</summary>
+    private void NothingFades()
+    {
+        _leavingKind = PillKind.Hidden;
+        _leavingOpacity = 1;
+        _leavingV = 0;
+        _leavingScale = 1;
+        _leavingScaleV = 0;
+        _enteringOpacity = 1;
+        _enteringV = 0;
+        _successScale = 1;
+        _successV = 0;
+        _successAtRest = true;
     }
 
     /// <summary>Advances the animation by one frame.</summary>
@@ -135,32 +284,60 @@ public sealed class PillView : FrameworkElement
     public void Advance(double dt) => Step(dt);
 
     /// <summary>
-    /// The check of the pop of the check mark: a pill that has finished processing shows the mark, and its frames last
-    /// what <paramref name="frameSeconds"/> says — the two late frames of 2026-12-08 and ordinary ones. Every frame is
-    /// laid out and drawn the way the window does it; nothing is shown. Then the same pop by the clock, ticked the way
-    /// the window ticks it, until the pill rests again. Returns the smallest and the biggest width the mark was drawn at,
-    /// the number of frames, and — by the clock — the milliseconds it took, whether the pill still animates, and the
-    /// scale it ended at.
+    /// The check of the check mark, nothing shown: a pill that has finished processing shows the mark, and its frames last
+    /// what <paramref name="frameSeconds"/> says — the two late frames of 2026-12-08 and ordinary ones; then a third of a
+    /// second more; then the resting dot comes back under the same frames and as long again. Every frame is laid out and
+    /// drawn the way the window does it. At the end the pop is ticked by the clock, the way the window ticks it, until the
+    /// pill rests again.
     /// </summary>
-    public static (double Smallest, double Biggest, int Frames, int ClockMs, bool StillAnimating, double EndScale) PopProbe(IEnumerable<double> frameSeconds)
+    public static PopReport PopProbe(IEnumerable<double> frameSeconds)
     {
         var model = new PillModel { State = new PillState(PillKind.Processing) };
         var view = new PillView(model);
-        view.Retarget();
-        view.Settle(0);
-        model.State = new PillState(PillKind.Success, Words: 33);
-        view.Retarget();
-        double smallest = double.MaxValue, biggest = 0;
-        var frames = 0;
-        foreach (var dt in frameSeconds)
+        void Lay()
         {
-            view.Advance(dt);
             view.Measure(new Size(700, 120));
             view.Arrange(new Rect(0, 0, 700, 120));
-            smallest = Math.Min(smallest, view.PillRect.Width);
-            biggest = Math.Max(biggest, view.PillRect.Width);
-            frames++;
         }
+        static void Take(ref double lowest, ref double highest, double value)
+        {
+            lowest = Math.Min(lowest, value);
+            highest = Math.Max(highest, value);
+        }
+        view.Retarget();
+        view.Settle(0);
+        var given = frameSeconds.ToArray();
+        model.State = new PillState(PillKind.Success, Words: 33);
+        view.Retarget();
+        var scaleStart = view.SuccessScale;        // Jot: the badge comes in from 0.6 of its size…
+        var opacityStart = view.EnteringOpacity;   // …and fully transparent
+        double circleMin = double.MaxValue, circleMax = 0, opacityMin = 1, opacityMax = 0;
+        foreach (var dt in given.Concat(Enumerable.Repeat(1 / 60.0, 20)))
+        {
+            view.Advance(dt);
+            Lay();
+            Take(ref circleMin, ref circleMax, view.PillRect.Width);
+            Take(ref opacityMin, ref opacityMax, view.EnteringOpacity);
+        }
+        var popStillLeaving = view.IsLeaving;
+        // A frame that cannot be drawn must stay inside the pill: caught, written to the journal, and the next frame is drawn again.
+        PillView.FailNextFrameForCheck = true;
+        view.Advance(0);
+        Lay();
+        var drawFailureContained = view.LastDrawFailure is not null;
+        model.State = new PillState(PillKind.IdleDot);
+        view.Retarget();
+        double dotMin = double.MaxValue, dotMax = 0;
+        var exitFrames = 0;
+        foreach (var dt in given.Concat(Enumerable.Repeat(1 / 60.0, 20)))
+        {
+            view.Advance(dt);
+            Lay();
+            Take(ref dotMin, ref dotMax, view.PillRect.Width);
+            exitFrames++;
+        }
+        var exitStillLeaving = view.IsLeaving;
+        var dotOpacity = view.EnteringOpacity;
 
         model.State = new PillState(PillKind.Processing);
         view.Retarget();
@@ -170,16 +347,48 @@ public sealed class PillView : FrameworkElement
         var clock = System.Diagnostics.Stopwatch.StartNew();
         while (view.Animating && clock.ElapsedMilliseconds < 2000)
         {
-            view.Frame();                      // the frame the timer of the window delivers: as long as the clock says
-            view.Measure(new Size(700, 120));
-            view.Arrange(new Rect(0, 0, 700, 120));
+            view.Frame();                      // the frame the window gets: as long as the clock says
+            Lay();
             Thread.Sleep(5);
         }
-        return (smallest, biggest, frames, (int)clock.ElapsedMilliseconds, view.Animating, view.SuccessScale);
+        return new PopReport(Frames: given.Length, ScaleStart: scaleStart, OpacityStart: opacityStart,
+            CircleMin: circleMin, CircleMax: circleMax, OpacityMin: opacityMin, OpacityMax: opacityMax, PopStillLeaving: popStillLeaving,
+            ExitFrames: exitFrames, DotMin: dotMin, DotMax: dotMax, DotOpacity: dotOpacity, ExitStillLeaving: exitStillLeaving,
+            DrawFailureContained: drawFailureContained, ClockMs: (int)clock.ElapsedMilliseconds, ClockAnimating: view.Animating, EndScale: view.SuccessScale);
     }
 
-    /// <summary>The scale of the pop of the check mark now (1: the mark is at its full size) — for the check.</summary>
-    public double SuccessScale => _successScale;
+    /// <summary>
+    /// The same moment as pictures, for a look without a window: the pill that has finished processing; the check mark coming
+    /// in, every frame lasting <paramref name="frame"/> seconds, for half a second; then the way back to the resting dot, as
+    /// long again. The view is drawn in a room of <paramref name="width"/> × <paramref name="height"/> at <paramref name="zoom"/>
+    /// times the size. Returns the frames of the coming in (the last processing frame first) and of the going away.
+    /// </summary>
+    public static (List<(string Caption, BitmapSource Frame)> Pop, List<(string Caption, BitmapSource Frame)> Exit) PopPictures(double frame, int? words,
+        double zoom = PillPictures.Zoom, double width = PillPictures.SlotWidth, double height = PillPictures.SlotHeight)
+    {
+        var model = new PillModel { State = new PillState(PillKind.Processing) };
+        var view = new PillView(model);
+        BitmapSource Picture() => PillPictures.Picture(view, width, height, zoom);
+        view.Retarget();
+        view.Settle(0);
+        List<(string, BitmapSource)> Run()
+        {
+            var frames = new List<(string, BitmapSource)>();
+            for (var i = 1; i * frame <= 0.5; i++)
+            {
+                view.Advance(frame);
+                frames.Add(($"{i * frame * 1000:0} ms", Picture()));
+            }
+            return frames;
+        }
+        var pop = new List<(string, BitmapSource)> { ("processing", Picture()) };
+        model.State = new PillState(PillKind.Success, Words: words);
+        view.Retarget();
+        pop.AddRange(Run());
+        model.State = new PillState(PillKind.IdleDot);
+        view.Retarget();
+        return (pop, Run());
+    }
 
     /// <summary>Brings the animation to its end at once, in fixed steps, and lets the waveform react to the level
     /// as if time had passed (screenshots: a still has had no frames).</summary>
@@ -202,27 +411,45 @@ public sealed class PillView : FrameworkElement
             return;
         }
         var active = false;
-        var before = (_w, _h);
+        var before = (_w, _h, _leavingKind);
         if (PillSpring.Step(_tw, ref _w, ref _vw, _k, _c, dt))
             active = true;
         if (PillSpring.Step(_th, ref _h, ref _vh, _k, _c, dt))
             active = true;
         _w = Math.Max(0, _w);          // an underdamped spring can overshoot below zero at the start
         _h = Math.Max(0, _h);
-        if (_successScale < 0.999)
+        if (_leavingKind != PillKind.Hidden)
         {
-            // The pop of the mark is a spring of the same family, in the same fixed sub-steps. It used to take one step a
-            // frame: two late frames (50 ms, then 100 ms) threw it below zero, and a rectangle of a negative size ended
-            // the drawing with an error dialog (2026-12-08 22:48). It rests only right at the target: a size settles
-            // within a quarter of a pixel, a scale has no pixel to be lenient about.
-            if (PillSpring.Step(1, ref _successScale, ref _successV, 385, 31.4, dt, settle: 0.001, settleSpeed: 0.05))
+            // Jot animates a change of state with the same expressive spring as the shape (`.animation(spatial, value:)`):
+            // the view that goes fades out, and a badge also shrinks back to 0.6.
+            if (PillSpring.Step(0, ref _leavingOpacity, ref _leavingV, PillK, PillC, dt, settle: 0.001, settleSpeed: 0.02))
                 active = true;
+            if (_leavingKind == PillKind.Success)
+                PillSpring.Step(BadgeStartScale, ref _leavingScale, ref _leavingScaleV, PillK, PillC, dt, settle: 0.001, settleSpeed: 0.05);
+            if (_leavingOpacity <= 0)
+                _leavingKind = PillKind.Hidden;        // gone
+        }
+        if (_enteringOpacity < 0.999)
+        {
+            if (PillSpring.Step(1, ref _enteringOpacity, ref _enteringV, PillK, PillC, dt, settle: 0.001, settleSpeed: 0.02))
+                active = true;
+            if (_enteringOpacity >= 0.999)
+                _enteringOpacity = 1;      // it is there: the spring would overshoot by a hair, and nothing is drawn more than fully there
         }
         else
         {
-            _successScale = 1;
+            _enteringOpacity = 1;
         }
-        if (before != (_w, _h))
+        if (kind == PillKind.Success && !_successAtRest)
+        {
+            // The pop of the badge is a spring in fixed sub-steps (PillSpring). In one step a frame it went below zero on
+            // two late frames, and a rectangle of a negative size ended the drawing with an error dialog (2026-12-08 22:48).
+            // It is left its little swing past the full size, as Jot's does; at rest the spring puts it exactly there.
+            var moving = PillSpring.Step(1, ref _successScale, ref _successV, PillK, PillC, dt, settle: 0.0005, settleSpeed: 0.02);
+            _successAtRest = !moving;
+            active |= moving;
+        }
+        if (before != (_w, _h, _leavingKind))
             InvalidateMeasure();
         InvalidateVisual();
         Animating = active || kind is PillKind.Listening or PillKind.Processing;
@@ -230,11 +457,15 @@ public sealed class PillView : FrameworkElement
 
     protected override Size MeasureOverride(Size availableSize)
     {
-        var words = _drawnKind == PillKind.Success && _model.State.Words is > 20;
-        var width = Math.Max(140, _w) + Margin * 2;
-        var height = Math.Max(PillHeight, _h) + (words ? 22 : 0) + Margin * 2;
+        var words = HasWords(_drawnKind, _drawnState) || HasWords(_leavingKind, _leavingState);
+        // A surface that is leaving needs its room until it is gone; the badge is never wider than the circle.
+        var leavingWidth = _leavingKind is PillKind.Hidden or PillKind.Success ? 0 : _leavingW;
+        var width = Math.Max(Math.Max(140, _w), leavingWidth) + Margin * 2;
+        var height = Math.Max(PillHeight, _h) + (words ? LabelRoom : 0) + Margin * 2;
         return new Size(width, height);
     }
+
+    private static bool HasWords(PillKind kind, PillState state) => kind == PillKind.Success && state.Words is > 20;
 
     // ------------------------------------------------------------------ text
 
@@ -282,57 +513,138 @@ public sealed class PillView : FrameworkElement
 
     // ------------------------------------------------------------------ drawing
 
+    /// <summary>A state of the pill as it is drawn: the one shown now, or the one that is leaving — drawn as it was, only
+    /// fading out. Width and height are those of its surface (the badge has the circle's); scale and opacity are those of the
+    /// transition of the moment.</summary>
+    private readonly record struct Layer(PillKind Kind, PillState State, string Partial, string Language, double Elapsed, bool Slow,
+        double Width, double Height, double Scale, double Opacity, bool Live);
+
     protected override void OnRender(DrawingContext dc)
     {
+        try
+        {
+            Draw(dc);
+        }
+        catch (Exception e)
+        {
+            // The pill is the decoration of the moment: a frame that cannot be drawn must not stop a dictation with a dialog
+            // (2026-12-08 22:48: a rectangle of a negative size did). It goes into the journal — the first time, and then
+            // once in ten minutes while it goes on.
+            var failure = e.GetType().Name + ": " + e.Message;
+            if (failure != _drawFailure || (DateTimeOffset.Now - _drawFailureAt).TotalMinutes >= 10)
+            {
+                _drawFailure = failure;
+                _drawFailureAt = DateTimeOffset.Now;
+                AppLog.Error("pill: a frame could not be drawn — " + failure, e);
+            }
+        }
+    }
+
+    private void Draw(DrawingContext dc)
+    {
+        if (FailNextFrameForCheck)
+        {
+            FailNextFrameForCheck = false;
+            throw new InvalidOperationException("pill check: a frame that cannot be drawn");
+        }
         var kind = _drawnKind;
+        _hitRect = Rect.Empty;
+        _stopRect = Rect.Empty;
         if (kind == PillKind.Hidden)
             return;
-        var state = _model.State;
+        if (_leavingKind != PillKind.Hidden)
+            DrawLayer(dc, new Layer(_leavingKind, _leavingState, _leavingPartial, _leavingLanguage, _leavingElapsed, _leavingSlow, _leavingW, _leavingH, _leavingScale, _leavingOpacity, Live: false));
+        DrawLayer(dc, new Layer(kind, _drawnState, _model.Partial, _model.Language, _model.Elapsed, _model.Slow, _w, _h,
+            kind == PillKind.Success ? _successScale : 1, _enteringOpacity, Live: true));
+    }
+
+    private void DrawLayer(DrawingContext dc, Layer layer)
+    {
+        var kind = layer.Kind;
+        if (kind == PillKind.Hidden)
+            return;
+        var opacity = Math.Clamp(layer.Opacity, 0, 1);       // a spring may overshoot; WPF takes 0…1
+        var scale = Math.Clamp(layer.Scale, 0, BadgeOvershoot);   // the badge may be a hair larger than its full size
+        if (opacity <= 0.002 || scale <= 0.002)
+            return;
+        var state = layer.State;
+        var words = HasWords(kind, state);
         var time = (DateTimeOffset.Now - _clock0).TotalSeconds;
         var surface = Theme.Pick(JotUI.SurfacePair);
         var onSurface = Theme.Pick(JotUI.OnSurfacePair);
         var onSurfaceVariant = Theme.Pick(JotUI.OnSurfaceVariantPair);
+        // The band of the pill stands Margin above the element's bottom (under it is the room for the words of a long
+        // dictation): the window is placed by its bottom edge, so the pill keeps its place on the screen whatever is drawn under it.
+        var pillTop = ActualHeight - Margin - (words ? LabelRoom : 0) - PillHeight;
+        var pill = kind == PillKind.Success
+            ? new Rect((ActualWidth - PillHeight) / 2, pillTop, PillHeight, PillHeight)
+            : new Rect((ActualWidth - layer.Width) / 2, pillTop + (PillHeight - layer.Height) / 2, Math.Max(0, layer.Width), Math.Max(0, layer.Height));
 
-        var width = Math.Max(140, _w);
-        var words = kind == PillKind.Success && state.Words is > 20;
-        var pillTop = words ? Margin : (ActualHeight - PillHeight) / 2;
-        var pill = new Rect((ActualWidth - _w) / 2, pillTop + (PillHeight - _h) / 2, Math.Max(0, _w), Math.Max(0, _h));
-        _hitRect = Rect.Empty;
-        _stopRect = Rect.Empty;
-
-        // Error: ±4 px horizontal shake, 3 cycles in 0.25 s.
-        if (kind == PillKind.Error && _shownAt is { } shown)
+        // Error: ±4 px horizontal shake, 3 cycles in 0.25 s — the state shown now, the moment it came.
+        if (kind == PillKind.Error && layer.Live && _shownAt is { } shown)
         {
-            var age = (now() - shown).TotalSeconds;
+            var age = (DateTimeOffset.Now - shown).TotalSeconds;
             if (age is >= 0 and < 0.25)
-            {
-                var p = age / 0.25;
-                var eased = 1 - Math.Pow(1 - p, 2.6);          // approximation of timingCurve(0.36, 0.07, 0.19, 0.97)
-                pill.Offset(4 * Math.Sin(eased * Math.PI * 6), 0);
-            }
+                pill.Offset(4 * Math.Sin((1 - Math.Pow(1 - age / 0.25, 2.6)) * Math.PI * 6), 0);   // approximation of timingCurve(0.36, 0.07, 0.19, 0.97)
         }
-        var radius = pill.Height / 2;
-        PillRect = pill;
-        // soft shadow: a few concentric capsules of low alpha (a BlurEffect sibling disturbed the layout)
-        for (var i = 6; i >= 1; i--)
+        if (layer.Live)
         {
-            var grow = i * 1.6;
+            // what the pointer can take hold of: the surface as it is drawn, the badge in its size of the moment
+            PillRect = scale < 0.999
+                ? new Rect(pill.Left + pill.Width * (1 - scale) / 2, pill.Top + pill.Height * (1 - scale) / 2, pill.Width * scale, pill.Height * scale)
+                : pill;
+        }
+
+        var label = words ? Format(Count(state.Words ?? 0, "слово", "слова", "слов", "word", "words"), JotUI.LabelSmall, onSurfaceVariant) : null;
+        // Jot scales the badge about the middle of the whole of it — the circle and the words under it.
+        var centreX = ActualWidth / 2;
+        var centreY = label is null ? pill.Top + PillHeight / 2 : pill.Top + (PillHeight + JotUI.Xxs + label.Height) / 2;
+        var pushed = 0;
+        try
+        {
+            if (opacity < 0.999)
+            {
+                dc.PushOpacity(opacity);
+                pushed++;
+            }
+            if (scale < 0.999)
+            {
+                dc.PushTransform(new ScaleTransform(scale, scale, centreX, centreY));
+                pushed++;
+            }
+            DrawSurface(dc, layer, pill, label, surface, onSurface, onSurfaceVariant, time);
+        }
+        finally
+        {
+            for (; pushed > 0; pushed--)
+                dc.Pop();
+        }
+        // The target of the resting dot keeps its pixel of alpha 1 whatever the opacity of the moment: a click must not
+        // pass through it while the dot is still fading in.
+        if (layer.Live && kind == PillKind.IdleDot && _hitRect.Width is > 0 and < 100)
+            dc.DrawRoundedRectangle(new SolidColorBrush(Color.FromArgb(1, 0, 0, 0)), null, _hitRect, 9.5, 9.5);
+    }
+
+    private void DrawSurface(DrawingContext dc, Layer layer, Rect pill, FormattedText? label, Color surface, Color onSurface, Color onSurfaceVariant, double time)
+    {
+        var kind = layer.Kind;
+        var state = layer.State;
+        var radius = pill.Height / 2;
+        // soft shadow: many concentric capsules of a very low alpha (a BlurEffect sibling disturbed the layout). Together
+        // about 20 % of black over ten pixels, as Jot's shadow of radius 12 — and too thin each to be made out as a ring.
+        var shadow = new SolidColorBrush(Color.FromArgb(0x04, 0, 0, 0));
+        for (var i = 14; i >= 1; i--)
+        {
+            var grow = i * 0.7;
             var shadowRect = new Rect(pill.Left - grow, pill.Top - grow + 2, pill.Width + 2 * grow, pill.Height + 2 * grow);
-            dc.DrawRoundedRectangle(new SolidColorBrush(Color.FromArgb(0x0A, 0, 0, 0)), null, shadowRect, shadowRect.Height / 2, shadowRect.Height / 2);
+            dc.DrawRoundedRectangle(shadow, null, shadowRect, shadowRect.Height / 2, shadowRect.Height / 2);
         }
 
         if (kind == PillKind.Success)
         {
-            // The pop draws the mark between nothing and its full size, whatever the spring holds at the moment — a rectangle
-            // is never given a negative size (the last line behind the spring, see PillSpring).
-            var scale = Math.Clamp(_successScale, 0, 1);
-            pill = new Rect((ActualWidth - PillHeight * scale) / 2, pillTop + (PillHeight - PillHeight * scale) / 2, PillHeight * scale, PillHeight * scale);
-            radius = pill.Height / 2;
-            PillRect = pill;
-            var glass = new SolidColorBrush(Color.FromArgb(0xD8, surface.R, surface.G, surface.B));
-            dc.DrawRoundedRectangle(glass, null, pill, radius, radius);
-            // checkmark (Jot's CheckmarkShape), stroke 2.5 round caps
-            var r = pill;
+            // Jot's successBadge: a circle of 48 with the check mark of 20 × 20 in its middle.
+            dc.DrawRoundedRectangle(new SolidColorBrush(Color.FromArgb(0xD8, surface.R, surface.G, surface.B)), null, pill, radius, radius);
+            var r = new Rect(pill.Left + (PillHeight - MarkSize) / 2, pill.Top + (PillHeight - MarkSize) / 2, MarkSize, MarkSize);
             var geo = new StreamGeometry();
             using (var ctx = geo.Open())
             {
@@ -341,12 +653,9 @@ public sealed class PillView : FrameworkElement
                 ctx.LineTo(new Point(r.Right - r.Width * 0.02, r.Top + r.Height * 0.15), true, false);
             }
             geo.Freeze();
-            dc.DrawGeometry(null, new Pen(Theme.Success, 2.5 * scale) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round }, geo);
-            if (words)
-            {
-                var label = Format(Count(state.Words ?? 0, "слово", "слова", "слов", "word", "words"), JotUI.LabelSmall, onSurfaceVariant);
-                dc.DrawText(label, new Point((ActualWidth - label.Width) / 2, pillTop + PillHeight + JotUI.Xxs));
-            }
+            dc.DrawGeometry(null, new Pen(Theme.Success, MarkStroke) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round }, geo);
+            if (label is { } words)
+                dc.DrawText(words, new Point((ActualWidth - words.Width) / 2, pill.Top + PillHeight + JotUI.Xxs));
             return;
         }
 
@@ -360,12 +669,15 @@ public sealed class PillView : FrameworkElement
         dc.DrawRoundedRectangle(fill, null, pill, radius, radius);
         if (kind == PillKind.IdleDot)
         {
-            var tint = new SolidColorBrush(Color.FromArgb(_model.Hover ? (byte)0x0A : (byte)0x2E, onSurfaceVariant.R, onSurfaceVariant.G, onSurfaceVariant.B));
+            var hover = layer.Live && _model.Hover;
+            var tint = new SolidColorBrush(Color.FromArgb(hover ? (byte)0x0A : (byte)0x2E, onSurfaceVariant.R, onSurfaceVariant.G, onSurfaceVariant.B));
             dc.DrawRoundedRectangle(tint, null, pill, radius, radius);
             // Bloom (as Jot): the dot grows into the "Диктовать" capsule. The mic and the label sit where they
             // belong in the full capsule, fade in as it grows and are clipped to what is drawn so far.
-            var bloom = Math.Clamp((_w - 40) / 76, 0, 1);
-            if (_model.Hover || bloom > 0.02)
+            var bloom = Math.Clamp((layer.Width - 40) / 76, 0, 1);
+            if (!layer.Live)
+                return;
+            if (hover || bloom > 0.02)
             {
                 var alpha = Math.Clamp((bloom - 0.45) / 0.4, 0, 1);       // readable once the capsule is nearly there
                 var cx = pill.Left + pill.Width / 2;
@@ -375,8 +687,8 @@ public sealed class PillView : FrameworkElement
                 {
                     dc.PushClip(new RectangleGeometry(pill));
                     DrawMic(dc, x, cy, Fade(JotUI.GoogleBlue, alpha));
-                    var label = Format(T("Диктовать"), JotUI.Label, Fade(onSurface, alpha), FontWeights.Medium);
-                    dc.DrawText(label, new Point(x + 16, cy - label.Height / 2));
+                    var dictate = Format(T("Диктовать"), JotUI.Label, Fade(onSurface, alpha), FontWeights.Medium);
+                    dc.DrawText(dictate, new Point(x + 16, cy - dictate.Height / 2));
                     dc.Pop();
                 }
                 // generous hover target: 139 × 41 around the 116 × 34 capsule, the same from the first frame on
@@ -384,9 +696,8 @@ public sealed class PillView : FrameworkElement
             }
             else
             {
-                // 96 × 19 target around the 40 × 8 dot; alpha 1 keeps it clickable in a layered window
+                // 96 × 19 target around the 40 × 8 dot
                 _hitRect = new Rect(pill.Left + pill.Width / 2 - 48, pill.Top + pill.Height / 2 - 9.5, 96, 19);
-                dc.DrawRoundedRectangle(new SolidColorBrush(Color.FromArgb(1, 0, 0, 0)), null, _hitRect, 9.5, 9.5);
             }
             return;
         }
@@ -403,16 +714,16 @@ public sealed class PillView : FrameworkElement
                 dc.DrawText(bang, new Point(x + 6.5 - bang.Width / 2, cy - bang.Height / 2));
                 x += 13 + JotUI.Xs;
             }
-            var label = Format(state.Text ?? "", JotUI.Label, color);
-            dc.DrawText(label, new Point(x, cy - label.Height / 2));
+            var text = Format(state.Text ?? "", JotUI.Label, color);
+            dc.DrawText(text, new Point(x, cy - text.Height / 2));
             return;
         }
 
-        // Listening / Processing
+        // Listening / Processing. The state shown now moves; a state that is leaving is drawn with the waveform it had.
         _wave.Processing = kind == PillKind.Processing;
         var centerY = pill.Top + pill.Height / 2;
         var cursor = pill.Left + Padding;
-        var timerVisible = state.Locked || _model.Elapsed >= 10;
+        var timerVisible = state.Locked || layer.Elapsed >= 10;
         if (state.Locked)
         {
             DrawLock(dc, cursor, centerY, onSurfaceVariant);
@@ -420,14 +731,14 @@ public sealed class PillView : FrameworkElement
         }
         if (timerVisible)
         {
-            var timer = Format(TimerText(_model.Elapsed), JotUI.Label, onSurfaceVariant, FontWeights.Medium);
+            var timer = Format(TimerText(layer.Elapsed), JotUI.Label, onSurfaceVariant, FontWeights.Medium);
             dc.DrawText(timer, new Point(cursor, centerY - timer.Height / 2));
             cursor += timer.Width + JotUI.S;
         }
-        var heights = _wave.Step(_model.Level, time);
+        var heights = layer.Live ? _wave.Step(_model.Level, time) : _wave.LastHeights;
         for (var i = 0; i < 5; i++)
         {
-            var h = kind == PillKind.Processing && _model.Partial.Length > 0 ? Math.Clamp(heights[i], 6, 38) : heights[i];
+            var h = kind == PillKind.Processing && layer.Partial.Length > 0 ? Math.Clamp(heights[i], 6, 38) : heights[i];
             dc.DrawRoundedRectangle(new SolidColorBrush(_wave.BarColor(i)), null, new Rect(cursor + i * (Waveform.BarWidth + Waveform.Gap), centerY - h / 2, Waveform.BarWidth, h), Waveform.BarWidth / 2, Waveform.BarWidth / 2);
         }
         cursor += Waveform.TotalWidth + JotUI.S;
@@ -435,30 +746,28 @@ public sealed class PillView : FrameworkElement
         var right = pill.Right - Padding;
         if (state.Locked)
         {
-            _stopRect = new Rect(right - 32, centerY - 16, 32, 32);
-            dc.DrawEllipse(Theme.Primary, null, new Point(_stopRect.Left + 16, centerY), 16, 16);
-            dc.DrawRoundedRectangle(Theme.Get("Brush.OnPrimary"), null, new Rect(_stopRect.Left + 11, centerY - 5, 10, 10), 2.5, 2.5);
+            if (layer.Live)
+                _stopRect = new Rect(right - 32, centerY - 16, 32, 32);
+            dc.DrawEllipse(Theme.Primary, null, new Point(right - 16, centerY), 16, 16);
+            dc.DrawRoundedRectangle(Theme.Get("Brush.OnPrimary"), null, new Rect(right - 21, centerY - 5, 10, 10), 2.5, 2.5);
             right -= 32 + JotUI.S;
         }
-        if (_model.Language.Length > 0 && _model.Partial.Length > 0)
+        if (layer.Language.Length > 0 && layer.Partial.Length > 0)
         {
-            var badge = Format(_model.Language, JotUI.LabelSmall, JotUI.GoogleBlue, FontWeights.SemiBold);
+            var badge = Format(layer.Language, JotUI.LabelSmall, JotUI.GoogleBlue, FontWeights.SemiBold);
             dc.DrawText(badge, new Point(right - badge.Width, centerY - badge.Height / 2));
             right -= badge.Width + JotUI.S;
         }
-        if (_model.Partial.Length > 0)
+        if (layer.Partial.Length > 0)
         {
-            var text = TailText(_model.Partial, Math.Max(40, right - cursor), onSurfaceVariant);
+            var text = TailText(layer.Partial, Math.Max(40, right - cursor), onSurfaceVariant);
             dc.DrawText(text, new Point(right - text.Width, centerY - text.Height / 2));
         }
-        else if (kind == PillKind.Processing && _model.Slow)
+        else if (kind == PillKind.Processing && layer.Slow)
         {
-            var label = Format(T("Ещё считаю…"), JotUI.Label, onSurfaceVariant);
-            dc.DrawText(label, new Point(cursor, centerY - label.Height / 2));
+            var text = Format(T("Ещё считаю…"), JotUI.Label, onSurfaceVariant);
+            dc.DrawText(text, new Point(cursor, centerY - text.Height / 2));
         }
-        return;
-
-        static DateTimeOffset now() => DateTimeOffset.Now;
     }
 
     private const double BloomWidth = 116;

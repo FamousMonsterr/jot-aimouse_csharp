@@ -70,10 +70,11 @@ public partial class App : Application
         }
 
         // `--shots` (the README screenshots): a throwaway data folder, so the sample history never reaches the user's own.
-        // `--check-driver` (the package of the virtual microphone prepared the way the program does it) and `--pill-pop-probe`
-        // (the pop of the check mark under late frames) need no data folder either: they get the same throwaway one, so
-        // nothing is written into the journal of the user's copy.
-        var shots = args.Contains("--shots") || args.Contains("--check-driver") || args.Contains("--pill-pop-probe");
+        // `--check-driver` (the package of the virtual microphone prepared the way the program does it), `--pill-pop-probe`
+        // (the pop of the check mark under late frames) and `--pill-window-probe` (the same in the real window, beyond every
+        // screen) need no data folder either: they get the same throwaway one, so nothing is written into the journal of the
+        // user's copy.
+        var shots = args.Contains("--shots") || args.Contains("--check-driver") || args.Contains("--pill-pop-probe") || args.Contains("--pill-window-probe");
         var paths = new AppPaths(shots ? Path.Combine(Path.GetTempPath(), "AiMouseDictation-shots") : null);
         if (shots && Directory.Exists(paths.Root))
             Directory.Delete(paths.Root, true);
@@ -379,8 +380,8 @@ public partial class App : Application
             if (s.Buttons.SecondaryHold == MouseAction.Disabled)
                 s.Buttons.SecondaryHold = MouseAction.QuickPaste;
         }, save: true, nameof(AppSettings.QuickPasteMenuDefaultApplied));
-        if (!args.Contains("--cover-probe") && !args.Contains("--pill-pop-probe"))
-            pill.Start();                      // those two probes show nothing of their own: only what they were asked for
+        if (!args.Contains("--cover-probe") && !args.Contains("--pill-pop-probe") && !args.Contains("--pill-window-probe"))
+            pill.Start();                      // those probes show nothing of their own: only what they were asked for
         // The microphone of the mouse for other programs: it opens by itself when the setting, the mouse and a cable allow it.
         // (A test or screenshot copy shares the mouse with the real program and leaves its microphone alone.)
         if (!demoRun)
@@ -446,15 +447,62 @@ public partial class App : Application
                     string report;
                     try
                     {
-                        var (smallest, biggest, count, clockMs, stillAnimating, endScale) = PillView.PopProbe(frames);
-                        report = $"drawn {count} frames: the mark {smallest.ToString("0.0", CultureInfo.InvariantCulture)}…{biggest.ToString("0.0", CultureInfo.InvariantCulture)} px wide"
-                            + $"; by the clock: {clockMs} ms, still animating {stillAnimating}, scale {endScale.ToString("0.000", CultureInfo.InvariantCulture)}";
+                        report = string.Join(Environment.NewLine, PillView.PopProbe(frames).Lines());
                     }
                     catch (Exception e)
                     {
                         report = $"{e.GetType().Name}: {e.Message}";
                     }
+                    if (ArgValue(args, "--pill-frames-dir") is { } frameDir)
+                    {
+                        // The same moment as pictures, in both themes: for a look at an animation without showing a window.
+                        try
+                        {
+                            Directory.CreateDirectory(frameDir);
+                            var wasDark = Theme.IsDark;
+                            foreach (var dark in new[] { false, true })
+                            {
+                                Theme.Apply(dark);
+                                var (pop, exit) = PillView.PopPictures(1 / 60.0, 33);
+                                var background = Theme.Pick(JotUI.WindowBackgroundPair);
+                                PillPictures.Save(PillPictures.Sheet(pop, 8, background), Path.Combine(frameDir, $"pop-{(dark ? "dark" : "light")}.png"));
+                                PillPictures.Save(PillPictures.Sheet(exit, 8, background), Path.Combine(frameDir, $"exit-{(dark ? "dark" : "light")}.png"));
+                                // The first quarter of a second three times the size: with the words under the mark and without them.
+                                foreach (var (name, wordCount) in new[] { ("words", (int?)33), ("plain", (int?)0) })
+                                {
+                                    var (close, _) = PillView.PopPictures(1 / 60.0, wordCount, zoom: 3, width: 160, height: 80);
+                                    PillPictures.Save(PillPictures.Sheet(close.Take(17).ToList(), 6, background), Path.Combine(frameDir, $"pop-zoom-{name}-{(dark ? "dark" : "light")}.png"));
+                                }
+                            }
+                            Theme.Apply(wasDark);
+                            report += Environment.NewLine + "pictures=" + frameDir;
+                        }
+                        catch (Exception e)
+                        {
+                            report += Environment.NewLine + "pictures-failed=" + e.GetType().Name + ": " + e.Message;
+                        }
+                    }
                     File.WriteAllText(popOut, report);
+                    Shutdown();
+                }));
+                return;
+            }
+            if (ArgValue(args, "--pill-window-probe") is { } windowOut)
+            {
+                // A test asks for it: the real window of the pill lives through the check mark, with every frame of the
+                // screen — placed as usual, only 30 000 px beyond every screen, so nothing is to be seen of it.
+                Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+                {
+                    string report;
+                    try
+                    {
+                        report = string.Join(Environment.NewLine, PillWindow.WindowProbe());
+                    }
+                    catch (Exception e)
+                    {
+                        report = "FAILED " + e.GetType().Name + ": " + e.Message;
+                    }
+                    File.WriteAllText(windowOut, report);
                     Shutdown();
                 }));
                 return;
