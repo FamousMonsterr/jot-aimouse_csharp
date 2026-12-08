@@ -137,10 +137,12 @@ public sealed class PillView : FrameworkElement
     /// <summary>
     /// The check of the pop of the check mark: a pill that has finished processing shows the mark, and its frames last
     /// what <paramref name="frameSeconds"/> says — the two late frames of 2026-12-08 and ordinary ones. Every frame is
-    /// laid out and drawn the way the window does it; nothing is shown. Returns the smallest and the biggest width the
-    /// mark was drawn at, and the number of frames.
+    /// laid out and drawn the way the window does it; nothing is shown. Then the same pop by the clock, ticked the way
+    /// the window ticks it, until the pill rests again. Returns the smallest and the biggest width the mark was drawn at,
+    /// the number of frames, and — by the clock — the milliseconds it took, whether the pill still animates, and the
+    /// scale it ended at.
     /// </summary>
-    public static (double Smallest, double Biggest, int Frames) PopProbe(IEnumerable<double> frameSeconds)
+    public static (double Smallest, double Biggest, int Frames, int ClockMs, bool StillAnimating, double EndScale) PopProbe(IEnumerable<double> frameSeconds)
     {
         var model = new PillModel { State = new PillState(PillKind.Processing) };
         var view = new PillView(model);
@@ -159,8 +161,25 @@ public sealed class PillView : FrameworkElement
             biggest = Math.Max(biggest, view.PillRect.Width);
             frames++;
         }
-        return (smallest, biggest, frames);
+
+        model.State = new PillState(PillKind.Processing);
+        view.Retarget();
+        view.Settle(0);
+        model.State = new PillState(PillKind.Success, Words: 33);
+        view.Retarget();
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (view.Animating && clock.ElapsedMilliseconds < 2000)
+        {
+            view.Frame();                      // the frame the timer of the window delivers: as long as the clock says
+            view.Measure(new Size(700, 120));
+            view.Arrange(new Rect(0, 0, 700, 120));
+            Thread.Sleep(5);
+        }
+        return (smallest, biggest, frames, (int)clock.ElapsedMilliseconds, view.Animating, view.SuccessScale);
     }
+
+    /// <summary>The scale of the pop of the check mark now (1: the mark is at its full size) — for the check.</summary>
+    public double SuccessScale => _successScale;
 
     /// <summary>Brings the animation to its end at once, in fixed steps, and lets the waveform react to the level
     /// as if time had passed (screenshots: a still has had no frames).</summary>

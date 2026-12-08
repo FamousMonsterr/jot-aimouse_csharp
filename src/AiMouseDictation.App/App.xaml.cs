@@ -446,8 +446,9 @@ public partial class App : Application
                     string report;
                     try
                     {
-                        var (smallest, biggest, count) = PillView.PopProbe(frames);
-                        report = $"drawn {count} frames: the mark {smallest.ToString("0.0", CultureInfo.InvariantCulture)}…{biggest.ToString("0.0", CultureInfo.InvariantCulture)} px wide";
+                        var (smallest, biggest, count, clockMs, stillAnimating, endScale) = PillView.PopProbe(frames);
+                        report = $"drawn {count} frames: the mark {smallest.ToString("0.0", CultureInfo.InvariantCulture)}…{biggest.ToString("0.0", CultureInfo.InvariantCulture)} px wide"
+                            + $"; by the clock: {clockMs} ms, still animating {stillAnimating}, scale {endScale.ToString("0.000", CultureInfo.InvariantCulture)}";
                     }
                     catch (Exception e)
                     {

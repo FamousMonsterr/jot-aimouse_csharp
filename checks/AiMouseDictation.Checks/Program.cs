@@ -2144,7 +2144,8 @@ public static class Program
             }
             var text = File.Exists(report) ? File.ReadAllText(report).Trim() : "";
             Console.WriteLine($"     the copy says ({name}): {(text.Length > 0 ? text : "nothing (no result file)")}");
-            var match = Regex.Match(text, @"^drawn (\d+) frames: the mark (-?\d+(?:\.\d+)?)…(-?\d+(?:\.\d+)?) px wide$");
+            // The end of the line is there since 0.1.20 (the copy of 0.1.19 ends with «px wide»).
+            var match = Regex.Match(text, @"^drawn (\d+) frames: the mark (-?\d+(?:\.\d+)?)…(-?\d+(?:\.\d+)?) px wide(?:; by the clock: (\d+) ms, still animating (True|False), scale (\d+(?:\.\d+)?))?$");
             var drawn = match.Success && int.Parse(match.Groups[1].Value) == frames.Split(',').Length;
             Check(drawn && copy.ExitCode == 0, $"pill pop ({name}): every frame is laid out and drawn, and the copy ends by itself");
             good &= drawn && copy.ExitCode == 0;
@@ -2155,6 +2156,14 @@ public static class Program
                 Check(smallest >= 0, $"pill pop ({name}): the mark is never drawn narrower than nothing ({smallest:0.0})");
                 Check(biggest <= 48.01, $"pill pop ({name}): the mark is never drawn wider than the pill ({biggest:0.0})");
                 good &= smallest >= 0 && biggest <= 48.01;
+            }
+            if (match.Groups[4].Success)
+            {
+                var ms = int.Parse(match.Groups[4].Value);
+                var scale = double.Parse(match.Groups[6].Value, CultureInfo.InvariantCulture);
+                Check(ms is >= 50 and <= 1900 && match.Groups[5].Value == "False" && scale == 1,
+                    $"pill pop ({name}): by the clock the pop ends by itself and the mark rests at its full size ({ms} ms)");
+                good &= ms is >= 50 and <= 1900 && match.Groups[5].Value == "False" && scale == 1;
             }
             try { Directory.Delete(data, true); } catch { }
         }
