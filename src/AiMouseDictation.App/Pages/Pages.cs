@@ -10,6 +10,7 @@ using System.IO;
 using System.Text;
 using AiMouseDictation.Core.Dictionary;
 using AiMouseDictation.Core.Engines.Deepgram;
+using AiMouseDictation.Core.Engines.Local;
 using AiMouseDictation.Core.Engines.MicLink;
 using AiMouseDictation.Core.History;
 using AiMouseDictation.Core.Input;
@@ -593,9 +594,16 @@ public static class Pages
         {
             TranscriptionProvider.MicLink => T("Облако MicLink (модель 61)"),
             TranscriptionProvider.Deepgram => "Deepgram Nova-3",
-            _ => "Google Gemini",
+            TranscriptionProvider.Gemini => "Google Gemini",
+            _ => T("На этом компьютере (Parakeet v3)"),
         };
-        var provider = Ui.Combo(Enum.GetValues<TranscriptionProvider>(), S(ctx, s => s.Provider), v => Set(ctx, s => s.Provider = v, nameof(AppSettings.Provider)), NameOf);
+        var provider = Ui.Combo(Enum.GetValues<TranscriptionProvider>(), S(ctx, s => s.Provider), v =>
+        {
+            Set(ctx, s => s.Provider = v, nameof(AppSettings.Provider));
+            // The local engine is chosen: its model is brought in place at once — the card below shows how it goes.
+            if (v == TranscriptionProvider.Local && !ctx.Engines.LocalModel.IsReady && !ctx.Engines.LocalModel.IsDownloading)
+                ctx.Engines.LocalModel.DownloadInBackground();
+        }, NameOf);
         var providerCard = Ui.Card(T("Движок распознавания"),
             Ui.Row(Ui.Text(T("Движок")), provider),
             Ui.Subtitle(T("Облако MicLink работает без ключа: модель 61 понимает 32 языка, от русского и английского до японского и иврита. Deepgram и Gemini подключаются со своим ключом на странице «Ключи API».")),
@@ -619,8 +627,79 @@ public static class Pages
             Ui.Row(Ui.Text(T("Старый эндпоинт распознавания")), Ui.Toggle("", S(ctx, s => s.LegacyTranscribeEndpoint), v => Set(ctx, s => s.LegacyTranscribeEndpoint = v, nameof(AppSettings.LegacyTranscribeEndpoint)))),
             Ui.Subtitle(T("Исправление текста (чистка) — отдельный проход через Gemini: убирает паразиты и самопоправки, ставит пунктуацию. Он включается здесь и требует ключа Gemini.")));
 
-        var body = Ui.Stack(providerCard, deepgram, gemini);
+        var body = Ui.Stack(providerCard, LocalCard(ctx), deepgram, gemini);
         return Ui.Page(T("Диктовка"), body, Ui.Subtitle(T("Какая модель слушает и что делает с текстом.")));
+    }
+
+    // ---------------------------------------------------------------- local model
+
+    /// <summary>What a screenshot session shows on the card of the local model: "ready", "downloading" or "failed" —
+    /// otherwise the real state of its files.</summary>
+    public static string? LocalSample { get; set; }
+
+    /// <summary>The card of the local engine: whether the model is in place, its download with the progress, what the
+    /// model is. It follows the model while the page is open.</summary>
+    private static UIElement LocalCard(AppContext ctx)
+    {
+        var model = ctx.Engines.LocalModel;
+        var local = ctx.Engines.Local;
+        var status = Ui.Text("", JotUI.Body, wrap: true);
+        var progress = new ProgressBar { Minimum = 0, Maximum = 1, Height = 8, Margin = new Thickness(0, JotUI.Xs, 0, JotUI.Xs), Visibility = Visibility.Collapsed };
+        Button download = null!, stop = null!;
+        string? failure = null;
+
+        void Refresh()
+        {
+            var state = model.State;
+            var part = model.Progress;
+            var inMemory = local.InMemory;
+            failure = null;
+            if (ctx.Tray.TestMode && LocalSample is { } sample)
+            {
+                // A screenshot session: the card as it looks with everything in place — or in the given state of the download.
+                state = sample switch { "downloading" => LocalModelState.Downloading, "failed" => LocalModelState.Failed, _ => LocalModelState.Ready };
+                part = 0.43;
+                inMemory = sample == "ready";
+                failure = sample == "failed" ? "HTTP 503" : null;
+            }
+            var size = model.TotalBytes / 1048576.0;
+            progress.Visibility = state == LocalModelState.Downloading ? Visibility.Visible : Visibility.Collapsed;
+            progress.Value = part;
+            download.Visibility = state is LocalModelState.Missing or LocalModelState.Failed ? Visibility.Visible : Visibility.Collapsed;
+            download.Content = state == LocalModelState.Failed ? T("Повторить") : part > 0 ? T("Продолжить скачивание") : T("Скачать модель");
+            stop.Visibility = state == LocalModelState.Downloading ? Visibility.Visible : Visibility.Collapsed;
+            status.Text = state switch
+            {
+                LocalModelState.Downloading => T("Скачиваю… {0:P0}", part),
+                LocalModelState.Failed => T("Не удалось скачать: {0}", failure ?? model.Error ?? T("ошибка")),
+                LocalModelState.Ready when inMemory => T("Модель готова и в памяти — распознавание идёт на этом компьютере: звук никуда не отправляется, интернет не нужен."),
+                LocalModelState.Ready => T("Модель готова ({0:0} МБ). В память она загружается при запуске программы и при первой диктовке — около 5 секунд — и занимает около 800 МБ, пока вы диктуете; после 30 минут без диктовок память освобождается.", size),
+                _ when part > 0 => T("Скачано {0:P0} из {1:0} МБ — скачивание остановлено.", part, size),
+                _ => T("Модель не скачана. Один раз нужно скачать {0:0} МБ; скачивание можно прервать — оно продолжится с того же места.", size),
+            };
+        }
+
+        download = Ui.Button(T("Скачать модель"), () => model.DownloadInBackground(), primary: true);
+        stop = Ui.Button(T("Остановить"), () => model.Stop());
+        void Changed() => Application.Current.Dispatcher.BeginInvoke(new Action(Refresh));
+        void Loaded(object? sender, RoutedEventArgs e)
+        {
+            model.Changed += Changed;
+            local.MemoryChanged += Changed;
+            Refresh();
+        }
+        void Unloaded(object sender, RoutedEventArgs e)
+        {
+            model.Changed -= Changed;
+            local.MemoryChanged -= Changed;
+        }
+        var body = Ui.Stack(status, progress, Ui.Horizontal(download, stop),
+            Ui.Subtitle(T("NVIDIA Parakeet TDT 0.6B v3, лицензия CC-BY-4.0. 25 европейских языков — русский, английский, украинский и другие; язык модель определяет сама, поэтому язык кнопок и облака на неё не действует. Запятые, точки и заглавные буквы расставляет тоже она. Если первые слова фразы не попали в запись, текст может выйти без запятых.")),
+            Ui.Button(T("Страница модели"), () => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(LocalModel.Page) { UseShellExecute = true })));
+        body.Loaded += Loaded;
+        body.Unloaded += Unloaded;
+        Refresh();
+        return Ui.Card(T("На этом компьютере"), body);
     }
 
     // ---------------------------------------------------------------- general
@@ -719,6 +798,7 @@ public static class Pages
                 Ui.Subtitle(T("Тексты остаются в истории, пока вы их не удалите. Звук удаляется по истечении срока, как только текст получен.")),
                 Ui.Button(T("Удалить всю историю"), () => ctx.History.DeleteAll())),
             Ui.Card(T("Что покидает этот компьютер"),
+                Ui.Text(T("С движком «На этом компьютере» звук не покидает компьютер: модель Parakeet v3 (NVIDIA) распознаёт его здесь. Один раз скачиваются её файлы ({0:0} МБ) с Hugging Face.", LocalModel.Parts.Sum(part => part.Size) / 1048576.0), JotUI.Body, wrap: true),
                 Ui.Text(T("Звук с микрофона мыши → облако MicLink (live.miclink.net, Китай), нешифрованный канал. Это неофициальное использование сервиса: он может перестать работать в любой момент."), JotUI.Body, wrap: true),
                 Ui.Text(T("С ключами Deepgram / Gemini звук уходит только соответствующему сервису. Термины словаря отправляются туда же как подсказки."), JotUI.Body, wrap: true),
                 Ui.Text(T("История, настройки и ключи (диспетчер учётных данных Windows) остаются на этом компьютере. Без аналитики, без скриншотов, без записи клавиш."), JotUI.Body, wrap: true)));
@@ -889,7 +969,9 @@ public static class Pages
                 Ui.Text(T("Полный перенос Jot AI Mouse (форк Jot, Apache License 2.0) под Windows — для мыши AiMouse M108L и диктовки по-русски и по-английски."), JotUI.Body, wrap: true),
                 Ui.Text(T("Звуки интерфейса: Kenney «Interface Sounds», CC0. Папка sounds\\ — файлы можно заменить своими."), JotUI.Body, wrap: true),
                 Ui.Text(T("Виртуальный микрофон: VB-CABLE — VB-Audio Software (www.vb-cable.com), donationware, все благодарности приветствуются."), JotUI.Body, wrap: true),
+                Ui.Text(T("Локальное распознавание: NVIDIA Parakeet TDT 0.6B v3 (CC-BY-4.0) — через sherpa-onnx (Apache-2.0) и ONNX Runtime (MIT)."), JotUI.Body, wrap: true),
                 Ui.Button(T("Страница VB-CABLE"), () => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(VirtualMicDriver.Site) { UseShellExecute = true })),
+                Ui.Button(T("Страница модели"), () => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(LocalModel.Page) { UseShellExecute = true })),
                 Ui.Button(T("Страница проекта на GitHub"), () => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://github.com/" + Core.Updates.UpdateService.Repository) { UseShellExecute = true }))),
             Ui.Card(T("Данные"),
                 Ui.Text(T("Настройки, история и журнал: {0}", ctx.Paths.Root), JotUI.Body, wrap: true),

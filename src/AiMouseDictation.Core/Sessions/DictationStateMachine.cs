@@ -5,7 +5,7 @@ public enum Outcome { Inserted, CopiedToClipboard, AwaitingChip, QueuedForRetry,
 public enum FailureKind
 {
     NoAudio, NoMicrophone, Audio, Network, Auth, ModelAccess, BadRequest, RateLimited, QuotaExhausted,
-    Timeout, Validation, SafetyBlocked, Storage, Offline, Unknown,
+    Timeout, Validation, SafetyBlocked, Storage, Offline, Unknown, LocalModel,
 }
 
 public enum DictationStateKind { Idle, Warming, Recording, Finalizing, Transcribing, Inserting, Done, Cancelled, Failed }

@@ -1,6 +1,7 @@
 using AiMouseDictation.Core.Dictionary;
 using AiMouseDictation.Core.Engines.Deepgram;
 using AiMouseDictation.Core.Engines.Gemini;
+using AiMouseDictation.Core.Engines.Local;
 using AiMouseDictation.Core.Engines.MicLink;
 using AiMouseDictation.Core.Formatting;
 using AiMouseDictation.Core.Storage;
@@ -15,16 +16,22 @@ public sealed class EngineFactory
         Settings = settings;
         Keys = new AppKeyStore();
         Gemini = new GeminiService(settings, Keys);
+        LocalModel = new LocalModel(paths);
+        Local = new LocalService(LocalModel);
     }
 
     public SettingsStore Settings { get; }
     public AppKeyStore Keys { get; }
     public GeminiService Gemini { get; }
+    /// <summary>The local model and its files on disk (one for the whole program: the download is shown on the settings page).</summary>
+    public LocalModel LocalModel { get; }
+    public LocalService Local { get; }
 
     public ITranscriptionService Create() => Settings.Read(s => s.Provider) switch
     {
         TranscriptionProvider.Deepgram => new DeepgramService(Settings, Keys),
         TranscriptionProvider.Gemini => Gemini,
+        TranscriptionProvider.Local => Local,
         _ => new MicLinkService(new MicLinkOptions(DefaultLanguage: Settings.Read(s => s.MicLinkLanguage))),
     };
 

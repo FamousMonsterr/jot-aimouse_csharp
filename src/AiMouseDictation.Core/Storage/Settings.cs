@@ -6,7 +6,8 @@ using System.Text.Json;
 
 namespace AiMouseDictation.Core.Storage;
 
-public enum TranscriptionProvider { MicLink, Deepgram, Gemini }
+/// <summary>Who recognizes. The order is the one of the menu; the setting keeps the number, so new engines go to the end.</summary>
+public enum TranscriptionProvider { MicLink, Deepgram, Gemini, Local }
 public enum AudioSource { MouseMic, SystemMic }
 public enum InsertionMode { Paste, Type }
 public enum HotkeyKey { RightCtrl, RightAlt, CapsLock, ScrollLock, F8, F9, Pause }

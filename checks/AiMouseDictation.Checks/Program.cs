@@ -15,6 +15,7 @@ using AiMouseDictation.Core;
 using AiMouseDictation.Core.Audio;
 using AiMouseDictation.Core.Dictionary;
 using AiMouseDictation.Core.Engines;
+using AiMouseDictation.Core.Engines.Local;
 using AiMouseDictation.Core.Engines.MicLink;
 using AiMouseDictation.Core.Formatting;
 using AiMouseDictation.Core.Hid;
@@ -53,6 +54,8 @@ public static class Program
                 return await ReplayPartsAsync(args.Length > 1 ? args[1] : "",
                     args.Length > 2 && double.TryParse(args[2], NumberStyles.Float, CultureInfo.InvariantCulture, out var partsTail) ? partsTail : 0,
                     args.Contains("late"));
+            case "local":
+                return await LocalAsync(args[1], args[2], args[3], args[4], args.Skip(5).ToArray());
             case "wav-cloud":
                 return await CloudTraceAsync(args.Length > 1 ? args[1] : "",
                     args.Length > 2 && int.TryParse(args[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out var runs) ? runs : 1,
@@ -458,6 +461,11 @@ public static class Program
                 "sound wait: a new press waits for a new first sound and counts from the beginning");
         }
         await MicLinkStartAsync();
+
+        // the local engine (0.1.24): what needs no model
+        LocalAudioUnit();
+        LocalPcmBufferUnit();
+        await LocalModelStoreAsync();
 
         // state machine
         DictationState? R(DictationState s, SessionEvent e) => DictationStateMachine.Reduce(s, e);
@@ -1221,6 +1229,542 @@ public static class Program
         try { await beginD; } catch { }
         Check(failure is { Kind: TranscribeErrorKind.Network } && textD is null,
             $"miclink start: a tap of sound and no connection — an error as well, never an empty answer that looks like silence ({failure?.Kind.ToString() ?? "no error"}, «{textD?.Text}»)");
+    }
+
+    private static int FreeTcpPort()
+    {
+        var probe = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        probe.Start();
+        var port = ((System.Net.IPEndPoint)probe.LocalEndpoint).Port;
+        probe.Stop();
+        return port;
+    }
+
+    // ---------------------------------------------------------------- the local engine: sound, buffer, store
+
+    /// <summary>A RIFF/WAVE file as the program writes them (16-bit PCM), with a chunk of its own before the sound when asked.</summary>
+    private static byte[] MakeWav(short[] samples, int rate, int channels = 1, int bits = 16, bool extraChunk = false)
+    {
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream);
+        var blockAlign = (short)(channels * bits / 8);
+        var dataLength = samples.Length * 2;
+        writer.Write("RIFF"u8);
+        writer.Write(36 + dataLength + (extraChunk ? 12 : 0));
+        writer.Write("WAVE"u8);
+        writer.Write("fmt "u8);
+        writer.Write(16);
+        writer.Write((short)1);
+        writer.Write((short)channels);
+        writer.Write(rate);
+        writer.Write(rate * blockAlign);
+        writer.Write(blockAlign);
+        writer.Write((short)bits);
+        if (extraChunk)
+        {
+            writer.Write("LIST"u8);
+            writer.Write(3);
+            writer.Write(new byte[] { 1, 2, 3, 0 });          // three bytes and the pad byte
+        }
+        writer.Write("data"u8);
+        writer.Write(dataLength);
+        foreach (var sample in samples)
+            writer.Write(sample);
+        return stream.ToArray();
+    }
+
+    /// <summary>Sound for the recognizer: WAV files, floats, the pause in front, where a long recording is cut, the text.</summary>
+    private static void LocalAudioUnit()
+    {
+        var expected = new float[] { 0, 0.5f, -0.5f, 32767 / 32768f };
+        var shorts = new short[] { 0, 16384, -16384, 32767 };
+        Check(LocalAudio.ToFloat(shorts).SequenceEqual(expected), "local sound: 16-bit samples as floats between -1 and 1");
+
+        Check(LocalAudio.FromWav(MakeWav(shorts, 16000)).SequenceEqual(expected), "local sound: a WAV file of the program (16 kHz, mono, 16 bit) as floats");
+        Check(LocalAudio.FromWav(MakeWav(shorts, 16000, extraChunk: true)).SequenceEqual(expected), "local sound: a WAV file with another chunk before the sound is read right (the odd length with its pad byte)");
+        var stereo = new short[] { 100, -7, 200, -8, 300, -9, 400, -10 };
+        Check(LocalAudio.FromWav(MakeWav(stereo, 16000, channels: 2)).SequenceEqual(new float[] { 100 / 32768f, 200 / 32768f, 300 / 32768f, 400 / 32768f }),
+            "local sound: a stereo WAV gives the first channel");
+        var slow = LocalAudio.FromWav(MakeWav(new short[] { 0, 16384, 16384, 0 }, 8000));
+        Check(slow.Length == 8 && slow[0] == 0 && slow[2] == 16384 / 32768f && slow[3] == 16384 / 32768f && slow[7] == 0,
+            $"local sound: a WAV of 8 kHz is brought to 16 kHz ({slow.Length} samples)");
+        var refused = 0;
+        foreach (var bad in new[] { new byte[] { 1, 2, 3 }, MakeWav(shorts, 16000, bits: 8), MakeWav(shorts, 16000, channels: 0), "RIFF____WAVEdata____"u8.ToArray() })
+        {
+            try { LocalAudio.FromWav(bad); }
+            catch (InvalidDataException) { refused++; }
+        }
+        Check(refused == 4, $"local sound: what is not a 16-bit PCM WAV is refused, not guessed at ({refused} of 4)");
+
+        var led = LocalAudio.Lead(new float[] { 0.5f, -0.25f });
+        Check(led.Length == LocalAudio.LeadSamples + 2 && LocalAudio.LeadSamples >= 1600 && led.Take(LocalAudio.LeadSamples).All(value => value == 0)
+              && led[^2] == 0.5f && led[^1] == -0.25f,
+            $"local sound: the pause in front of the sound is silence, at least 100 ms ({LocalAudio.LeadSamples / (double)LocalAudio.Rate * 1000:0} ms), and the sound follows it whole");
+        Check(LocalAudio.Lead([]).Length == LocalAudio.LeadSamples && LocalAudio.CutPoints(LocalAudio.Lead(new float[LocalAudio.Rate])).Count == 0,
+            "local sound: the pause in front of a short recording does not make it long");
+
+        // Where a long recording is cut. The sound: bursts of a tone with pauses of half a second, and (when asked) quiet
+        // gaps of three seconds where a cut may fall.
+        static float[] Speech(double seconds, params double[] gaps)
+        {
+            var samples = new float[(int)(seconds * LocalAudio.Rate)];
+            for (var i = 0; i < samples.Length; i++)
+            {
+                var t = i / (double)LocalAudio.Rate;
+                var inAGap = gaps.Any(gap => t >= gap && t < gap + 3);
+                var paused = !inAGap && t % 2.0 >= 1.5;
+                samples[i] = inAGap || paused ? 0 : (float)Math.Sin(2 * Math.PI * 220 * t) * 0.5f;
+            }
+            return samples;
+        }
+        static string Seconds(IReadOnlyList<int> points) => string.Join(", ", points.Select(point => (point / (double)LocalAudio.Rate).ToString("0.00", CultureInfo.InvariantCulture)));
+        var rate = (double)LocalAudio.Rate;
+        var limit = LocalAudio.MaxPieceSeconds * LocalAudio.Rate;
+        Check(LocalAudio.CutPoints(Speech(100)).Count == 0 && LocalAudio.Pieces(Speech(5))[0].Length == 5 * LocalAudio.Rate,
+            "local cut: a recording of up to 100 s is one piece");
+        var one = LocalAudio.CutPoints(Speech(150, 75));
+        var at = one.Count == 1 ? one[0] / rate : -1;
+        Check(one.Count == 1 && Math.Abs(at - 75.5) <= 0.02, $"local cut: 150 s — one cut, at the start of the full quiet inside the gap around the even split ({at:0.00} s)");
+        var two = LocalAudio.CutPoints(Speech(250, 83, 167));
+        Check(two.Count == 2 && Math.Abs(two[0] / rate - 83.5) <= 0.02 && Math.Abs(two[1] / rate - 167.5) <= 0.02,
+            $"local cut: 250 s — two cuts, each in its quiet gap ({Seconds(two)} s)");
+        var pieces = LocalAudio.Pieces(Speech(250, 83, 167));
+        Check(pieces.Count == 3 && pieces.Sum(piece => piece.Length) == 250 * LocalAudio.Rate && pieces.All(piece => piece.Length <= limit)
+              && pieces[0].Concat(pieces[1]).Concat(pieces[2]).SequenceEqual(Speech(250, 83, 167)),
+            "local cut: the pieces together are the whole recording, none longer than 100 s");
+        // No long gap: the cuts stand where the even splits are (in the short pauses near them), and still no piece is
+        // longer than 100 s — the last one too, which the first form of the rule forgot.
+        var narrowSound = Speech(199.9);
+        var narrow = LocalAudio.CutPoints(narrowSound);
+        var narrowPieces = LocalAudio.Pieces(narrowSound);
+        Check(narrow.Count == 1 && narrow[0] >= narrowSound.Length - limit && narrow[0] <= limit && narrow[0] % 320 == 0 && narrowPieces.Count == 2
+              && narrowPieces.All(piece => piece.Length <= limit) && narrowPieces.Sum(piece => piece.Length) == narrowSound.Length,
+            $"local cut: 199.9 s with no quiet place — the one cut near the 100th second, and the last piece is not longer than 100 s ({Seconds(narrow)} s; pieces {string.Join(" + ", narrowPieces.Select(piece => (piece.Length / rate).ToString("0.00", CultureInfo.InvariantCulture)))} s)");
+        var wideSound = Speech(299.9);
+        var wide = LocalAudio.CutPoints(wideSound);
+        var widePieces = LocalAudio.Pieces(wideSound);
+        Check(wide.Count == 2 && wide[0] >= wideSound.Length - 2 * limit && wide[0] <= limit && wide[1] >= wideSound.Length - limit && wide[1] - wide[0] <= limit && widePieces.Count == 3
+              && widePieces.All(piece => piece.Length <= limit) && widePieces.Sum(piece => piece.Length) == wideSound.Length,
+            $"local cut: 299.9 s with no quiet place — two cuts near the 100th and the 200th second, no piece longer than 100 s ({Seconds(wide)} s; pieces {string.Join(" + ", widePieces.Select(piece => (piece.Length / rate).ToString("0.00", CultureInfo.InvariantCulture)))} s)");
+        // Three pieces less one sample: every cut must stand at its latest possible moment, and still no piece is longer than 100 s.
+        var tightSound = Speech(300)[..^1];
+        var tight = LocalAudio.CutPoints(tightSound);
+        var tightPieces = LocalAudio.Pieces(tightSound);
+        Check(tight.Count == 2 && tight[0] == limit && tight[1] == 2 * limit && tightPieces.Count == 3 && tightPieces.All(piece => piece.Length <= limit)
+              && tightPieces.Sum(piece => piece.Length) == tightSound.Length,
+            $"local cut: three pieces less one sample — the cuts at the 100th and the 200th second, no piece longer than 100 s ({Seconds(tight)} s; pieces {string.Join(" + ", tightPieces.Select(piece => (piece.Length / rate).ToString("0.00", CultureInfo.InvariantCulture)))} s)");
+        var flat = new float[20 * LocalAudio.Rate];
+        var quiet = LocalAudio.Quietest(flat, 5 * LocalAudio.Rate, 15 * LocalAudio.Rate);
+        Check(quiet % 320 == 0 && quiet >= 5 * LocalAudio.Rate && quiet < 15 * LocalAudio.Rate, $"local cut: the quietest moment is a whole frame inside the stretch asked ({quiet})");
+        for (var i = 0; i < flat.Length; i++)
+            flat[i] = i is >= 9 * LocalAudio.Rate and < 11 * LocalAudio.Rate ? 0 : 0.9f;
+        var zeros = new float[20 * LocalAudio.Rate];
+        quiet = LocalAudio.Quietest(zeros, 5 * LocalAudio.Rate + 1, 15 * LocalAudio.Rate);
+        Check(quiet >= 5 * LocalAudio.Rate + 1 && quiet % 320 == 0, $"local cut: a stretch that begins between frames — the answer is the first whole frame after its start ({quiet})");
+        quiet = LocalAudio.Quietest(flat, 0, flat.Length);
+        Check(quiet >= 9 * LocalAudio.Rate + 25 * 320 - 320 && quiet < 11 * LocalAudio.Rate, $"local cut: the moment with the least sound around it is in the middle of the quiet ({quiet / rate:0.00} s)");
+
+        Check(LocalAudio.Clean("  Привет, <unk> мир.  ") == "Привет, мир.", "local text: the marks of the model are out, single spaces, no ends");
+        Check(LocalAudio.Clean("Один\n\tдва  <unk>\nТри  ") == "Один два Три", "local text: lines and tabs are spaces");
+        Check(LocalAudio.Clean("меньше <unk>больше") == "меньше больше" && LocalAudio.Clean("<unk>") == "" && LocalAudio.Clean("") == "", "local text: a mark between words separates them; marks alone are nothing");
+        Check(LocalAudio.Clean("2 < 3 и 5 > 4") == "2 < 3 и 5 > 4", "local text: an ordinary «less than» sign is not a mark of the model");
+    }
+
+    /// <summary>The sound of one dictation as the loop of the dictation gives it and the worker of the guesses takes it.</summary>
+    private static void LocalPcmBufferUnit()
+    {
+        static byte[] Pcm(int from, int count) => Enumerable.Range(from, count).SelectMany(value => BitConverter.GetBytes((short)value)).ToArray();
+        static float At(int value) => unchecked((short)value) / 32768f;          // a sample above 32767 goes round, as short does
+        var lead = LocalAudio.LeadSamples;
+        var buffer = new LocalPcmBuffer();
+        Check(buffer.Samples == 0 && buffer.TakeGuess() is null && buffer.TakeAll().Length == 0, "local buffer: nothing in — no guess, no sound");
+        buffer.Add(Pcm(0, 15900));
+        Check(buffer.Samples == 15900 && buffer.AcceptedBytes == 31800 && buffer.TakeGuess() is null, "local buffer: less than a second of sound — no guess yet");
+        buffer.Add(Pcm(15900, 1660));
+        var first = buffer.TakeGuess();
+        Check(first is not null && first.Length == lead + 17560 && first.Take(lead).All(value => value == 0) && first[lead] == 0 && first[lead + 15900] == 15900 / 32768f && first[^1] == 17559 / 32768f && first[lead + 3200] == 3200 / 32768f,
+            $"local buffer: a second of sound — the first guess holds the pause and all of it, in order ({first?.Length} samples)");
+        buffer.Add(Pcm(17560, 16000));                                  // a second more while the guess is being made
+        Check(buffer.TakeGuess() is null, "local buffer: while a guess is being made there is no other, whatever came");
+        buffer.GuessDone();
+        var waiting = buffer.TakeGuess();
+        Check(waiting is not null && waiting.Length == lead + 33560 && waiting[lead + 33559] == At(33559),
+            $"local buffer: the second that came meanwhile is not lost — the next guess follows at once and holds it ({waiting?.Length} samples)");
+        buffer.GuessDone();
+        Check(buffer.TakeGuess() is null, "local buffer: no new sound — no new guess");
+        buffer.Add(Pcm(33560, 8000));                                   // half a second: not enough for the next one
+        Check(buffer.TakeGuess() is null, "local buffer: half a second of new sound is not enough for a new guess");
+        buffer.Add(Pcm(41560, 8220));                                   // a second and a little more since the last guess began
+        var second = buffer.TakeGuess();
+        Check(second is not null && second.Length == lead + 49780 && second[^1] == At(49779) && second[lead + 33559] == At(33559) && second[lead + 33560] == At(33560),
+            "local buffer: a second of new sound — the guess holds the whole dictation");
+        buffer.GuessDone();
+        Check(buffer.TakeAll().Length == lead + 49780, "local buffer: all the sound is taken whole, with the pause in front");
+
+        var exact = new LocalPcmBuffer();
+        exact.Add(Pcm(0, 16000));
+        Check(exact.TakeGuess() is { Length: var held } && held == lead + 16000, "local buffer: exactly a second of sound is enough for the first guess");
+
+        var long_ = new LocalPcmBuffer();
+        long_.Add(Pcm(0, 110 * 16000));                                  // 3.5 MB
+        var tail = long_.TakeGuess();
+        var window = LocalPcmBuffer.GuessSeconds;
+        Check(window is >= 10 and <= 40 && tail is not null && tail.Length == lead + window * 16000 && tail[lead] == At((110 - window) * 16000) && tail[^1] == At(110 * 16000 - 1),
+            $"local buffer: a long dictation — the guess is made of its last {window} s ({tail?.Length / 16000.0:0.0} s)");
+        var forty = new LocalPcmBuffer();
+        forty.Add(Pcm(0, 40 * 16000));
+        var lastPart = forty.TakeGuess();
+        Check(lastPart is not null && lastPart.Length == lead + window * 16000 && lastPart[lead + window * 16000 - 1] == At(40 * 16000 - 1), "local buffer: 40 s — the guess is the last part of it, ending with the last sample");
+        Check(long_.TakeAll().Length == lead + 110 * 16000, "local buffer: the end still takes all 110 s");
+        var odd = new LocalPcmBuffer();
+        odd.Add(new byte[] { 1, 0, 2 });
+        Check(odd.Samples == 1 && odd.TakeAll().Length == lead + 1 && odd.TakeAll()[lead] == 1 / 32768f, "local buffer: a byte without its pair is not a sample");
+    }
+
+    /// <summary>A server in place of the Hugging Face hub, on this computer: it gives the files of a model from memory, honors
+    /// a Range, and can be told to cut a file short, to give other bytes, to go slowly or to refuse a file — as the net does.</summary>
+    private sealed class ModelServer : IDisposable
+    {
+        private readonly System.Net.HttpListener _listener = new();
+        private readonly Dictionary<string, byte[]> _files;
+        public readonly List<string> Asked = new();                   // «name» or «name from N»
+        public readonly List<string> Errors = new();                    // what went wrong on the server's side
+        public readonly Dictionary<string, int> CutShort = new();     // how many more times to send only CutBytes, as a whole short answer
+        public readonly Dictionary<string, int> BreakOff = new();     // how many more times to send only CutBytes and break the link
+        public readonly Dictionary<string, int> Refuse = new();       // how many more times to answer 404
+        public readonly Dictionary<string, int> Slow = new();         // milliseconds before every piece of 64 KB
+        public readonly Dictionary<string, byte[]> OtherBytes = new();   // what to give instead of the file, once
+        public int CutBytes = 1_500_000;
+
+        /// <summary>A file the server did not have until now.</summary>
+        public void Give(string name, byte[] bytes)
+        {
+            lock (Asked) _files[name] = bytes;
+        }
+
+        public ModelServer(Dictionary<string, byte[]> files, int port)
+        {
+            _files = new Dictionary<string, byte[]>(files);           // its own: a file given later must not reach the caller's list
+            _listener.Prefixes.Add($"http://localhost:{port}/");
+            _listener.Start();
+            _ = LoopAsync();
+        }
+
+        private async Task LoopAsync()
+        {
+            while (_listener.IsListening)
+            {
+                System.Net.HttpListenerContext context;
+                try { context = await _listener.GetContextAsync(); }
+                catch (Exception) { return; }                          // stopped
+                _ = Task.Run(() => ServeAsync(context));
+            }
+        }
+
+        private async Task ServeAsync(System.Net.HttpListenerContext context)
+        {
+            var response = context.Response;
+            try
+            {
+                var name = context.Request.Url!.Segments[^1];
+                var range = context.Request.Headers["Range"];
+                byte[] bytes;
+                int slow;
+                lock (Asked)
+                {
+                    Asked.Add(name + (range is null ? "" : $" from {range.Replace("bytes=", "").TrimEnd('-')}"));
+                    if (Refuse.GetValueOrDefault(name) > 0)
+                    {
+                        Refuse[name]--;
+                        response.StatusCode = 404;
+                        response.Close();
+                        return;
+                    }
+                    bytes = OtherBytes.TryGetValue(name, out var other) ? other : _files[name];
+                    OtherBytes.Remove(name);
+                    slow = Slow.GetValueOrDefault(name);
+                }
+                var from = 0;
+                if (range is { } asked && asked.StartsWith("bytes=", StringComparison.Ordinal))
+                    from = int.Parse(asked[6..].TrimEnd('-'), CultureInfo.InvariantCulture);
+                if (from >= bytes.Length)
+                {
+                    response.StatusCode = 416;
+                    response.Close();
+                    return;
+                }
+                var piece = bytes.AsSpan(from).ToArray();
+                int cut;
+                bool broken;
+                lock (Asked)
+                {
+                    cut = 0;
+                    broken = false;
+                    if (CutShort.GetValueOrDefault(name) > 0)
+                    {
+                        CutShort[name]--;
+                        cut = Math.Min(CutBytes, piece.Length);
+                    }
+                    else if (BreakOff.GetValueOrDefault(name) > 0)
+                    {
+                        BreakOff[name]--;
+                        cut = Math.Min(CutBytes, piece.Length);
+                        broken = true;
+                    }
+                }
+                response.StatusCode = from > 0 ? 206 : 200;
+                response.ContentLength64 = cut > 0 && !broken ? cut : piece.Length;
+                if (from > 0)
+                    response.Headers["Content-Range"] = $"bytes {from}-{bytes.Length - 1}/{bytes.Length}";
+                response.Headers["Accept-Ranges"] = "bytes";
+                var sent = 0;
+                while (sent < (cut > 0 ? cut : piece.Length))
+                {
+                    if (slow > 0)
+                        await Task.Delay(slow);
+                    var take = Math.Min(1 << 16, (cut > 0 ? cut : piece.Length) - sent);
+                    await response.OutputStream.WriteAsync(piece.AsMemory(sent, take));
+                    sent += take;
+                }
+                response.Close();
+            }
+            catch (Exception e)
+            {
+                lock (Asked) Errors.Add(e.GetType().Name + ": " + e.Message);
+                try { response.Abort(); } catch { }
+            }
+        }
+
+        public void Dispose()
+        {
+            _listener.Stop();
+            _listener.Close();
+        }
+    }
+
+    /// <summary>
+    /// The store of the local model with a server of this computer in place of the hub: whole files, a link that breaks
+    /// (the next attempt goes on from what is on disk), other bytes than the file (they begin from nothing), a source that
+    /// refuses, a download stopped and taken up again, a second caller, files put in place by hand, a file spoiled afterwards.
+    /// </summary>
+    private static async Task LocalModelStoreAsync()
+    {
+        var random = new Random(20261209);
+        byte[] Bytes(int size)
+        {
+            var bytes = new byte[size];
+            random.NextBytes(bytes);
+            return bytes;
+        }
+        string Hash(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+        var files = new Dictionary<string, byte[]> { ["encoder.onnx"] = Bytes(300_000), ["decoder.onnx"] = Bytes(2_000_000), ["tokens.txt"] = Bytes(50_000) };
+        LocalModelFile[] Parts(Dictionary<string, byte[]> of) => of.OrderBy(pair => pair.Key, StringComparer.Ordinal)
+            .Select(pair => new LocalModelFile(pair.Key, pair.Value.Length, Hash(pair.Value), "the/repo", "rev1")).ToArray();
+        var port = FreeTcpPort();
+        using var server = new ModelServer(files, port);
+        var live = $"http://localhost:{port}/";
+        var dead = $"http://localhost:{FreeTcpPort()}/";              // nothing listens there
+        var root = Path.Combine(Path.GetTempPath(), "aimouse-local-model-" + Guid.NewGuid().ToString("N")[..8]);
+        var journal = Path.Combine(root, "journal.log");
+        Directory.CreateDirectory(root);
+        AppLog.Init(journal);
+        var ct = CancellationToken.None;
+        // The waits between the attempts are made short: a check has no minutes.
+        LocalModel Make(Dictionary<string, byte[]> of, params string[] hosts) => new(new AppPaths(Path.Combine(root, "model-" + Guid.NewGuid().ToString("N")[..6])), Parts(of), hosts,
+            retryPause: TimeSpan.FromMilliseconds(30));
+
+        // Whole files; the first source refuses, the second gives them. (The files are taken in the order of their names:
+        // decoder, encoder, tokens.)
+        var model = Make(files, dead, live);
+        var states = new List<LocalModelState>();
+        model.Changed += () => { var state = model.State; lock (states) states.Add(state); };
+        model.Refresh();
+        Check(model.State == LocalModelState.Missing && model.Progress == 0 && !model.IsReady && !model.IsDownloading, "local store: nothing on disk — missing, no progress");
+        await model.DownloadAsync(ct);
+        Check(model.IsReady && model.Error is null, $"local store: three files from the second source (the first refused) — ready ({model.State}{(model.Error is null ? "" : ": " + model.Error)})");
+        Check(server.Asked.Count(name => !name.Contains(" from ")) == 3, $"local store: every file was asked for once and whole ({string.Join("; ", server.Asked)})");
+        Check(model.Files.All(part => File.ReadAllBytes(model.PathOf(part.File)).SequenceEqual(files[part.File])), "local store: what is on disk is what the server gave, byte for byte");
+        Check(File.Exists(Path.Combine(model.Folder, "verified.json")), "local store: the mark of the checked files is written");
+        Check(model.Progress == 1 && states.Contains(LocalModelState.Downloading) && states.IndexOf(LocalModelState.Downloading) < states.IndexOf(LocalModelState.Ready),
+            "local store: the listeners heard «downloading» and then «ready»");
+        model.Refresh();
+        Check(model.IsReady, "local store: a look at the disk again — still ready, without one request");
+        await model.DownloadAsync(ct);
+        Check(server.Asked.Count == 3, "local store: asked to download what is in place, it asks the net for nothing");
+
+        // A short answer (a proxy that ends the answer early): the next attempt goes on from what is on disk.
+        server.Asked.Clear();
+        server.CutShort["decoder.onnx"] = 1;
+        var cut = Make(files, live);
+        await cut.DownloadAsync(ct);
+        Check(cut.IsReady && File.ReadAllBytes(cut.PathOf("decoder.onnx")).SequenceEqual(files["decoder.onnx"]), $"local store: a file the link cut short is completed — ready ({cut.State}{(cut.Error is null ? "" : ": " + cut.Error)})");
+        Check(server.Asked.Contains("decoder.onnx from 1500000"), $"local store: after the short answer the next request asks for the rest from the 1500000th byte ({string.Join("; ", server.Asked.Where(name => name.StartsWith("decoder")))})");
+        Check(server.Asked.Count(name => name.StartsWith("decoder.onnx")) == 2 && File.ReadAllBytes(cut.PathOf("decoder.onnx")).SequenceEqual(files["decoder.onnx"]),
+            "local store: the rest was asked for once — what came was written after what was on disk, and the file is whole (not begun again)");
+
+        // A link that breaks off (the connection is reset): the file is completed all the same — from what did come, or
+        // from nothing when hardly anything did; what is on disk in the end is the file, byte for byte.
+        server.Asked.Clear();
+        server.BreakOff["decoder.onnx"] = 1;
+        var broken = Make(files, live);
+        await broken.DownloadAsync(ct);
+        var asked = server.Asked.Where(name => name.StartsWith("decoder.onnx")).ToList();
+        Check(broken.IsReady && File.ReadAllBytes(broken.PathOf("decoder.onnx")).SequenceEqual(files["decoder.onnx"]),
+            $"local store: a link that breaks off in the middle — the file is completed all the same ({broken.State}{(broken.Error is null ? "" : ": " + broken.Error)})");
+        Check(asked.Count == 2 && asked[0] == "decoder.onnx" && File.ReadAllText(journal).Contains("attempt 1 of 6"),
+            $"local store: one more attempt was enough — from what did come, or from nothing ({string.Join("; ", asked)})");
+
+        // Other bytes than the file, of the right length: the checksum says no, and the file begins from nothing.
+        server.Asked.Clear();
+        var spoiled = (byte[])files["tokens.txt"].Clone();
+        spoiled[^1] ^= 0xFF;
+        server.OtherBytes["tokens.txt"] = spoiled;
+        var wrong = Make(files, live);
+        await wrong.DownloadAsync(ct);
+        var tokens = server.Asked.Where(name => name.StartsWith("tokens.txt")).ToList();
+        Check(wrong.IsReady && File.ReadAllBytes(wrong.PathOf("tokens.txt")).SequenceEqual(files["tokens.txt"]), "local store: other bytes of the right length are not taken — the file is asked for again and comes right");
+        Check(tokens.Count == 2 && tokens[0] == "tokens.txt" && tokens[1] == "tokens.txt", $"local store: after the wrong bytes the file begins from nothing, not from what was on disk ({string.Join("; ", tokens)})");
+        Check(File.ReadAllText(journal).Contains("Контрольная сумма скачанного файла не совпала"), "local store: the journal says the checksum did not match");
+
+        // A source that always refuses: six attempts at the file, then «failed» with the reason; the file before it is in place.
+        server.Asked.Clear();
+        server.Refuse["encoder.onnx"] = 100;
+        var refused = Make(files, live);
+        await refused.DownloadAsync(ct);
+        var tries = server.Asked.Count(name => name.StartsWith("encoder.onnx"));
+        Check(refused.State == LocalModelState.Failed && refused.Error is not null && !refused.IsReady && !File.Exists(Path.Combine(refused.Folder, "verified.json")),
+            $"local store: a source that always refuses — failed, and the reason is kept («{refused.Error}»)");
+        Check(tries == 6 && server.Asked.Contains("decoder.onnx") && !server.Asked.Any(name => name.StartsWith("tokens.txt")),
+            $"local store: six attempts at the file and no more; the file before it is in place, the one after it is not asked for ({tries})");
+        Check(refused.Progress > 0 && refused.Progress < 1, $"local store: what did come is still counted on disk ({refused.Progress:P0})");
+        server.Refuse.Clear();
+        await refused.DownloadAsync(ct);
+        Check(refused.IsReady, "local store: asked again later, it goes on and is ready");
+
+        // Stopped by the user in the middle: what is on disk stays, and the next one goes on from there.
+        server.Asked.Clear();
+        var big = new Dictionary<string, byte[]> { ["big.onnx"] = Bytes(24_000_000) };
+        server.Give("big.onnx", big["big.onnx"]);
+        server.Slow["big.onnx"] = 4;                                   // about 1,5 s for the whole file
+        var stopped = Make(big, live);
+        var stopping = stopped.DownloadAsync(ct);
+        await Task.Delay(500);
+        stopped.Stop();
+        await stopping;
+        var part = new FileInfo(stopped.PathOf("big.onnx") + ".part");
+        Check(stopped.State == LocalModelState.Missing && stopped.Progress > 0 && stopped.Progress < 1 && part.Exists && part.Length > 0 && part.Length < big["big.onnx"].Length,
+            $"local store: stopped in the middle — missing, and {stopped.Progress:P0} of the file is on disk ({part.Length:N0} B; asked: {string.Join("; ", server.Asked)}; journal: {string.Join(" | ", File.ReadLines(journal).Where(line => line.Contains("big.onnx")).Take(3))}; server: {string.Join(" | ", server.Errors.Take(3))})");
+        server.Slow.Clear();
+        await stopped.DownloadAsync(ct);
+        var resumed = server.Asked.FirstOrDefault(name => name.StartsWith("big.onnx from "));
+        Check(stopped.IsReady && resumed == $"big.onnx from {part.Length}", $"local store: the next download asks for the rest from the {part.Length:N0}th byte («{resumed}»)");
+
+        // Two callers at once: one download.
+        server.Asked.Clear();
+        var twice = Make(files, live);
+        await Task.WhenAll(twice.DownloadAsync(ct), twice.DownloadAsync(ct));
+        Check(twice.IsReady && server.Asked.Count == 3, $"local store: two callers at once — one download ({server.Asked.Count} requests: {string.Join("; ", server.Asked)}; {string.Join(" | ", File.ReadLines(journal).Where(line => line.Contains("local model:")).TakeLast(3))})");
+
+        // Files put in place by hand (no mark): they are only checked, nothing is asked of the net.
+        server.Asked.Clear();
+        var placed = Make(files, dead);
+        Directory.CreateDirectory(placed.Folder);
+        foreach (var pair in files)
+            File.WriteAllBytes(placed.PathOf(pair.Key), pair.Value);
+        File.WriteAllBytes(placed.PathOf("tokens.txt") + ".part", new byte[10]);      // left by a download before the files came
+        placed.Refresh();
+        Check(placed.State == LocalModelState.Missing && placed.Progress == 1, "local store: files put in place without the mark — all on disk, but not ready until they are checked");
+        await placed.DownloadAsync(ct);
+        Check(placed.IsReady && server.Asked.Count == 0 && !File.Exists(placed.PathOf("tokens.txt") + ".part"),
+            "local store: whole files of the right checksum are only checked — the net is not asked, and what a download began is removed");
+
+        // A file spoiled afterwards is not a model any more.
+        await using (var shortened = new FileStream(placed.PathOf("decoder.onnx"), FileMode.Open, FileAccess.Write, FileShare.None))
+            shortened.SetLength(1000);
+        placed.Refresh();
+        Check(placed.State == LocalModelState.Missing && !placed.IsReady, "local store: a file that lost its end — not ready, whatever the mark says");
+        Check(placed.Delete() && !Directory.Exists(placed.Folder) && placed.State == LocalModelState.Missing && placed.Progress == 0, "local store: the files can be removed — nothing on disk");
+
+        try { Directory.Delete(root, true); } catch { }
+    }
+
+    /// <summary>
+    /// The local engine with the real model on recordings, the way the program uses it. The four files of the model are
+    /// copied into a data folder of their own (the one of the user is never touched) and checked by their hashes; then every
+    /// recording goes through the service — <c>batch</c>: a finished recording; <c>live</c>: the sound is fed at the speed it
+    /// comes from the mouse, the guesses of the pill are written with their time, then the end. No mouse, no insertion.
+    /// </summary>
+    private static async Task<int> LocalAsync(string data, string int8, string full, string mode, string[] wavs)
+    {
+        if (mode is not ("batch" or "live") || wavs.Length == 0)
+        {
+            Console.WriteLine("usage: local <data dir> <int8 dir> <fp32 dir> <batch|live> <wav>...");
+            return 2;
+        }
+        var paths = new AppPaths(data);
+        var model = new AiMouseDictation.Core.Engines.Local.LocalModel(paths);
+        Directory.CreateDirectory(model.Folder);
+        foreach (var part in AiMouseDictation.Core.Engines.Local.LocalModel.Parts)
+        {
+            var from = Path.Combine(part.File.EndsWith(".int8.onnx") || part.File == "tokens.txt" ? int8 : full, part.File);
+            var to = model.PathOf(part.File);
+            // A source that is not there leaves the file to the real download (and to what a stopped one left on disk).
+            if (File.Exists(from) && (!File.Exists(to) || new FileInfo(to).Length != part.Size))
+                File.Copy(from, to, overwrite: true);
+        }
+        model.Refresh();
+        Console.WriteLine($"model: {model.State}, {model.Progress:P0} on disk in {model.Folder}");
+        var journal = Path.Combine(data, "app.log");
+        AppLog.Init(journal);
+        var clock = Stopwatch.StartNew();
+        await model.DownloadAsync(CancellationToken.None);      // whole files of the right hash only need the check; the rest is downloaded for real
+        Console.WriteLine($"model: {model.State} after {clock.Elapsed.TotalSeconds:0.0} s (the check of the hashes, and the download of what is missing)");
+        foreach (var line in File.ReadLines(journal))
+            Console.WriteLine("journal: " + line);
+        var service = new AiMouseDictation.Core.Engines.Local.LocalService(model);
+        foreach (var wav in wavs)
+        {
+            var bytes = File.ReadAllBytes(wav);
+            var seconds = WavReader.Read(wav).DurationSeconds;
+            Console.WriteLine($"=== {Path.GetFileName(Path.GetDirectoryName(wav))}/{Path.GetFileName(wav)}  {seconds:0.0} s of sound");
+            if (mode == "batch")
+            {
+                var watch = Stopwatch.StartNew();
+                var result = await service.TranscribeAsync(bytes, seconds, SessionLanguage.Default, [], CancellationToken.None);
+                Console.WriteLine($"batch: recognized in {watch.Elapsed.TotalSeconds:0.00} s — {result.ModelId}");
+                Console.WriteLine("TEXT: " + result.Text);
+                continue;
+            }
+            var live = service.CreateLive(SessionLanguage.Default, [])!;
+            var guesses = new List<(double At, int Change, string Text)>();
+            live.Partial += text => { lock (guesses) guesses.Add((clock.Elapsed.TotalSeconds, 0, text)); };
+            var start = clock.Elapsed.TotalSeconds;
+            await live.BeginAsync(CancellationToken.None);
+            await FeedRealTimeAsync(live, WavReader.Read(wav).Pcm16k, CancellationToken.None);
+            var fed = clock.Elapsed.TotalSeconds - start;
+            var finish = Stopwatch.StartNew();
+            var final = await live.FinishAsync(TimeoutPolicy.LiveFinal, bytes.Length / 2, CancellationToken.None);
+            var waited = finish.Elapsed.TotalSeconds;
+            await live.DisposeAsync();
+            (double At, int Change, string Text)[] shown;
+            lock (guesses) shown = guesses.ToArray();
+            Console.WriteLine($"live: the sound was fed in {fed:0.0} s, {shown.Length} guess(es) on the pill; the end waited {waited:0.00} s");
+            string? last = null;
+            foreach (var (at, _, text) in shown)
+            {
+                if (text == last)
+                    continue;
+                last = text;
+                Console.WriteLine($"{at - start,6:0.00}s  {(text.Length > 110 ? text[..110] + "…" : text)}");
+            }
+            Console.WriteLine("INSERTED: " + final?.Text);
+            Console.WriteLine($"words: last guess {Words(last)}, inserted {Words(final?.Text)}");
+        }
+        foreach (var line in File.ReadLines(journal).Where(line => line.Contains("local")))
+            Console.WriteLine("journal: " + line);
+        return 0;
+
+        static int Words(string? text) => (text ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries).Length;
     }
 
     /// <summary>

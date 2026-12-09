@@ -371,7 +371,13 @@ public sealed class DictationCoordinator : IAsyncDisposable
             Status = SessionStatus.Recording,
             TargetAppId = s.TargetProcess,
             TargetAppName = CurrentWindowTitle(_services.Foreground),
-            Language = language.Override ?? (settings.Provider == TranscriptionProvider.MicLink ? settings.MicLinkLanguage : settings.DeepgramLanguage),
+            // The local model finds the language itself: «auto» is what History shows.
+            Language = language.Override ?? (settings.Provider switch
+            {
+                TranscriptionProvider.MicLink => settings.MicLinkLanguage,
+                TranscriptionProvider.Local => "auto",
+                _ => settings.DeepgramLanguage,
+            }),
         };
         if (settings.HistoryEnabled)
         {
@@ -613,6 +619,8 @@ public sealed class DictationCoordinator : IAsyncDisposable
             var failure = ex.Kind switch
             {
                 TranscribeErrorKind.Auth => FailureKind.Auth,
+                // With the local model it is not a question of a key: the files did not load.
+                TranscribeErrorKind.ModelUnavailable when service.Provider == "local" => FailureKind.LocalModel,
                 TranscribeErrorKind.ModelUnavailable => FailureKind.ModelAccess,
                 TranscribeErrorKind.BadRequest => FailureKind.BadRequest,
                 TranscribeErrorKind.RateLimitedDaily or TranscribeErrorKind.RateLimitedTransient => FailureKind.RateLimited,

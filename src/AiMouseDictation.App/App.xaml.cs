@@ -250,6 +250,12 @@ public partial class App : Application
         keyboardHook.MenuKey = quickMenu.HandleKey;
         var ctx = new AppContext(paths, settings, history, hub, router, coordinator, insertion, tracker, pill, tray, sounds, engines, dictionary, retry, updates, mouseMic);
         _ctx = ctx;
+        // The local model: what a stopped download left is finished before the first dictation, a model that is in place comes
+        // into memory before it, and the records that waited for it are recognized once it is there.
+        engines.LocalModel.Refresh();
+        engines.LocalModel.Changed += () => Dispatcher.BeginInvoke(new Action(() => LocalModelChanged(engines, settings, retry)));
+        if (settings.Read(s => s.Provider) == TranscriptionProvider.Local)
+            LocalModelChanged(engines, settings, retry);
         menu = quickMenu;
         mouseMic.Changed += () => Dispatcher.BeginInvoke(new Action(() =>
         {
@@ -559,6 +565,7 @@ public partial class App : Application
             if (drawnPage is { } hidden)
             {
                 AiMouseDictation.App.Pages.Pages.InstallSample = ArgValue(args, "--install-sample");     // the page «Microphone for programs» as after a failed or unfinished installation
+                AiMouseDictation.App.Pages.Pages.LocalSample = ArgValue(args, "--local-sample");             // the card of the local model: ready, downloading or failed
                 var hiddenWindow = new MainWindow(ctx);
                 hiddenWindow.Show(hidden);
                 var hiddenFile = Path.Combine(ArgValue(args, "--render")!, hidden + ".png");
@@ -1295,6 +1302,26 @@ public partial class App : Application
             _ctx.Coordinator.RaiseNotice(T("Распознаны {0} отложенные записи — они в истории", report.Ready), TimeSpan.FromSeconds(4), NoticeSound.Success);
         else if (report.Stopped == RetryStop.Blocked)
             _ctx.Coordinator.RaiseNotice(T("Записи ждут — исправьте ключ API в настройках"), TimeSpan.FromSeconds(5));
+    }
+
+    /// <summary>At the start and at every change of the local model, while the local engine is chosen: a download that is
+    /// not finished goes on (a failed one waits for the user — the card says why), a model that is in place comes into
+    /// memory, and the records that waited for it are recognized.</summary>
+    private static void LocalModelChanged(EngineFactory engines, SettingsStore settings, RetryQueue retry)
+    {
+        if (settings.Read(s => s.Provider) != TranscriptionProvider.Local)
+            return;
+        var model = engines.LocalModel;
+        if (model.IsDownloading)
+            return;
+        if (!model.IsReady)
+        {
+            if (model.State != AiMouseDictation.Core.Engines.Local.LocalModelState.Failed)
+                model.DownloadInBackground();
+            return;
+        }
+        engines.Local.WarmInBackground();
+        _ = retry.DrainAsync(CancellationToken.None);
     }
 
     /// <summary>Recovers sessions interrupted by a crash, then starts the retry queue (as Jot does at launch).</summary>

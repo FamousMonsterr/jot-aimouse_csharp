@@ -30,12 +30,17 @@ public static class PillTexts
         FailureKind.SafetyBlocked => T("Сервис отказался обработать эту фразу"),
         FailureKind.Storage => T("Не удалось сохранить звук на диск"),
         FailureKind.Offline => T("Нет сети — запись сохранена в истории"),
+        FailureKind.LocalModel => T("Локальная модель не загрузилась — запись сохранена в истории"),
         _ => T("Что-то пошло не так"),
     };
 
     public static string CopiedToClipboard => T("Скопировано — щёлкните в поле ввода и нажмите Ctrl+V");
     public static string SwitchedApps => T("Вы переключили окно — нажмите Ctrl+V");
-    public static string QueuedForRetry => T("Нет сети — запись сохранена в истории и будет распознана позже");
+    /// <summary>Why the dictation went to the retry queue: with the cloud the network was gone; with the local model it was
+    /// not in place yet.</summary>
+    public static string Queued(bool localModel) => localModel
+        ? T("Локальная модель ещё не готова — запись сохранена в истории и будет распознана позже")
+        : T("Нет сети — запись сохранена в истории и будет распознана позже");
 }
 
 /// <summary>Maps coordinator state to the pill, the tray icon and the earcons (Jot's DictationController).</summary>
@@ -326,7 +331,7 @@ public sealed class PillController(DictationCoordinator coordinator, SettingsSto
                 ScheduleDismiss(TimeSpan.FromSeconds(5), null);
                 break;
             case Outcome.QueuedForRetry:
-                ApplyState(new PillState(PillKind.Notice, Text: PillTexts.QueuedForRetry), true);
+                ApplyState(new PillState(PillKind.Notice, Text: PillTexts.Queued(settings.Read(s => s.Provider) == TranscriptionProvider.Local)), true);
                 ScheduleDismiss(TimeSpan.FromSeconds(4), null);
                 break;
             case Outcome.HeldForSecureField:
