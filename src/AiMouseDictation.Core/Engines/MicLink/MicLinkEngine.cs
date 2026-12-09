@@ -135,6 +135,7 @@ internal sealed class MicLinkLiveSession(MicLinkOptions options, string language
     private Task? _reader;
     private volatile string _mid = "";
     private volatile string _last = "";
+    private volatile bool _midAfterFin;        // a running guess came after the last finished part: words wait for the final message
     private volatile string? _error;
     private volatile bool _done;
     private int _framesSent;
@@ -273,12 +274,14 @@ internal sealed class MicLinkLiveSession(MicLinkOptions options, string language
                     if (text != _mid)
                     {
                         _mid = text;
+                        _midAfterFin = true;
                         TryRaisePartial();
                     }
                     break;
                 case "FIN" when text.Length > 0:
                     lock (_fin)
                         _fin.Add(text);
+                    _midAfterFin = false;
                     break;
                 case "LAST":
                     _last = text;
@@ -389,17 +392,27 @@ internal sealed class MicLinkLiveSession(MicLinkOptions options, string language
                 _error ??= T("не удалось завершить ({0})", e.Message);
             }
         }
+        var waited = TimeSpan.Zero;
+        var readerDone = false;
+        // (A broken stream has nothing more to say: its recording goes to the retry queue.)
+        if (_reader is not null && _error is null)
+            waited = await MicLinkFinish.WaitAsync(_reader, () => Settled, deadline, MicLinkFinish.SettledGrace, ct);
         if (_reader is not null)
-        {
-            try { await _reader.WaitAsync(deadline, ct); }
-            catch (TimeoutException) { }
-        }
+            readerDone = _reader.IsCompleted;            // read before the cancellation below ends the reader too
         _done = true;
         await _cts.CancelAsync();
         try { await _ws.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "", CancellationToken.None); }
         catch { }
 
-        var text = FinalText;
+        string[] parts;
+        lock (_fin)
+            parts = [.. _fin];
+        var (text, fromGuess) = MicLinkFinish.Compose(parts, _last, _mid, _midAfterFin, cloudQuiet: _error is null);
+        var final = _last.Length > 0 ? "with text" : readerDone ? "empty" : "none";
+        var shown = Compose(_mid);
+        AppLog.Info($"MicLink: {parts.Length} finished part(s), final message {final}, waited {waited.TotalSeconds:0.00} s; the pill showed {Words(shown)} word(s), {Words(text)} go in");
+        if (fromGuess)
+            AppLog.Warn("MicLink: no final message from the cloud — the words after the last finished part go in as the pill showed them");
         if (text.Length == 0)
         {
             if (_error is not null)
@@ -408,6 +421,18 @@ internal sealed class MicLinkLiveSession(MicLinkOptions options, string language
         }
         return new TranscriptionResult(text, ModelId);
     }
+
+    /// <summary>The cloud has already sent the last words as a finished part, and nothing came after it.</summary>
+    private bool Settled
+    {
+        get
+        {
+            lock (_fin)
+                return MicLinkFinish.Settled(_fin.Count, _midAfterFin);
+        }
+    }
+
+    private static int Words(string text) => text.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length;
 
     private string ModelId => $"miclink/{MicLinkOptions.ModelName}/{language}";
 

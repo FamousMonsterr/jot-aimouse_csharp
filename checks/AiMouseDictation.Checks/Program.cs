@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.IO.Pipes;
+using System.Net.WebSockets;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -48,6 +49,13 @@ public static class Program
                 return await VirtualMicAsync(args.Length > 1 ? int.Parse(args[1]) : 3);
             case "wav":
                 return await ReplayWavAsync(args.Length > 1 ? args[1] : "", coordinator: args.Contains("--coordinator"));
+            case "wav-parts":
+                return await ReplayPartsAsync(args.Length > 1 ? args[1] : "",
+                    args.Length > 2 && double.TryParse(args[2], NumberStyles.Float, CultureInfo.InvariantCulture, out var partsTail) ? partsTail : 0);
+            case "wav-cloud":
+                return await CloudTraceAsync(args.Length > 1 ? args[1] : "",
+                    args.Length > 2 && int.TryParse(args[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out var runs) ? runs : 1,
+                    args.Length > 3 && double.TryParse(args[3], NumberStyles.Float, CultureInfo.InvariantCulture, out var tailSilence) ? tailSilence : 0);
             case "handsfree":
                 return await HandsFreeAsync(args.Length > 1 ? int.Parse(args[1]) : 4);
             case "dongle":
@@ -406,6 +414,29 @@ public static class Program
         Check(A("Да.", "Даже не знаю, что сказать") == "Да. Даже не знаю, что сказать", "assembly: short remark stays");
         Check(A("Да.", "Да, я согласен с этим") == "Да, я согласен с этим", "assembly: short remark continued");
         Check(A("Привет мир", "Привет, мир!") == "Привет, мир!", "assembly: punctuation/case draft");
+
+        // the end of a stream to the MicLink cloud
+        var silentCloud = new TaskCompletionSource().Task;                 // a reader that never completes: the cloud says nothing more
+        var grace = TimeSpan.FromMilliseconds(250);
+        var waited = await MicLinkFinish.WaitAsync(silentCloud, () => true, TimeSpan.FromSeconds(3), grace, CancellationToken.None);
+        Check(waited >= grace && waited < TimeSpan.FromMilliseconds(1300), $"miclink finish: nothing left to finalize and a silent cloud — the grace, not the deadline ({waited.TotalMilliseconds:0} ms)");
+        waited = await MicLinkFinish.WaitAsync(silentCloud, () => false, TimeSpan.FromMilliseconds(450), grace, CancellationToken.None);
+        Check(waited >= TimeSpan.FromMilliseconds(450) && waited < TimeSpan.FromMilliseconds(1200), $"miclink finish: words still waiting and a silent cloud — the whole deadline ({waited.TotalMilliseconds:0} ms)");
+        waited = await MicLinkFinish.WaitAsync(Task.Delay(80), () => false, TimeSpan.FromSeconds(3), grace, CancellationToken.None);
+        Check(waited >= TimeSpan.FromMilliseconds(80) && waited < TimeSpan.FromMilliseconds(900), $"miclink finish: the final message ends the wait at once ({waited.TotalMilliseconds:0} ms)");
+        var settledLater = false;
+        _ = Task.Delay(150).ContinueWith(_ => settledLater = true, CancellationToken.None);
+        waited = await MicLinkFinish.WaitAsync(silentCloud, () => settledLater, TimeSpan.FromSeconds(3), grace, CancellationToken.None);
+        Check(waited >= TimeSpan.FromMilliseconds(400) && waited < TimeSpan.FromMilliseconds(1500), $"miclink finish: the last words become a finished part during the wait ({waited.TotalMilliseconds:0} ms)");
+        const string piece = "Кот, который называется речи.";
+        Check(MicLinkFinish.Compose([], "", "привет мир", true, cloudQuiet: true) == ("привет мир", true), "miclink finish: no final message — the guess goes in instead of losing the words");
+        Check(MicLinkFinish.Compose([piece], "", "Ну актуальность", true, cloudQuiet: true) == (piece + " Ну актуальность", true), "miclink finish: no final message — the guess follows the finished parts");
+        Check(MicLinkFinish.Compose([piece], "", "", false, cloudQuiet: true) == (piece, false), "miclink finish: finished parts only, nothing is added");
+        Check(MicLinkFinish.Compose([piece], "Языка.", "Язык", true, cloudQuiet: true) == (piece + " Языка.", false), "miclink finish: the final message wins over the guess");
+        Check(MicLinkFinish.Compose([], "Целая фраза.", "Целая фраз", true, cloudQuiet: true) == ("Целая фраза.", false), "miclink finish: the final message of a single piece");
+        Check(MicLinkFinish.Compose([], "", "половина фразы", true, cloudQuiet: false) == ("", false), "miclink finish: a broken stream is not completed from the guess (the recording goes to the retry queue)");
+        Check(MicLinkFinish.Compose([], "", "", false, cloudQuiet: true) == ("", false), "miclink finish: nothing is nothing");
+        Check(!MicLinkFinish.Settled(0, false) && !MicLinkFinish.Settled(0, true) && !MicLinkFinish.Settled(2, true) && MicLinkFinish.Settled(2, false), "miclink finish: settled means a finished part and no guess after it");
 
         // state machine
         DictationState? R(DictationState s, SessionEvent e) => DictationStateMachine.Reduce(s, e);
@@ -1017,6 +1048,297 @@ public static class Program
         var ok = text.Contains("высплюсь") && text.Contains("встал рано");
         Console.WriteLine(ok ? "RESULT: full paragraph recognized (start and end present)" : "RESULT: text incomplete");
         return ok ? 0 : 1;
+    }
+
+    /// <summary>
+    /// Feeds a recording to a live session at the speed the sound arrives from the mouse. A plain Task.Delay(20) per 20 ms
+    /// piece does not do that on this system: the timer ticks every 15.6 ms, so a delay of 20 ms takes 31 — a replay ran at
+    /// 0.64× of real time (39 s of sound were sent in 60 s), which is a slow network for the cloud, not the user's case.
+    /// </summary>
+    private static async Task FeedRealTimeAsync(ILiveTranscriber live, ReadOnlyMemory<byte> pcm, CancellationToken ct)
+    {
+        const int chunk = 16000 * 2 / 50;
+        var clock = Stopwatch.StartNew();
+        for (var offset = 0; offset < pcm.Length; offset += chunk)
+        {
+            var take = Math.Min(chunk, pcm.Length - offset);
+            await live.FeedAsync(pcm.Slice(offset, take), ct);
+            var wait = TimeSpan.FromMilliseconds((offset + take) / (double)chunk * 20) - clock.Elapsed;
+            if (wait > TimeSpan.Zero)
+                await Task.Delay(wait, ct);
+        }
+    }
+
+    /// <summary>
+    /// Replays a recording to the cloud the way the program streams a dictation and writes out what the pill would have
+    /// shown over time — the running guess of the recognizer, at every change with its time — against the text that would be
+    /// inserted, and the words that differ between the two. Nothing else of the program runs: no mouse, no insertion, no
+    /// clipboard. For the question «the words on the pill were others than the inserted ones». With <paramref name="tailSilence"/>
+    /// the button is held that many seconds longer than the sound. The program's journal lines of the end of the stream
+    /// are written to a file of their own and shown.
+    /// </summary>
+    private static async Task<int> ReplayPartsAsync(string path, double tailSilence = 0)
+    {
+        if (!File.Exists(path))
+        {
+            Console.WriteLine("WAV not found: " + path);
+            return 2;
+        }
+        var wav = WavReader.Read(path);
+        var pcm = wav.Pcm16k;
+        if (tailSilence > 0)
+            pcm = [.. pcm, .. new byte[(int)(tailSilence * 16000) * 2]];
+        Console.WriteLine($"wav {Path.GetFileName(path)}: {wav.Rate} Hz, {pcm.Length / 32000.0:0.0}s fed (tail silence {tailSilence:0.0}s)");
+        var service = new MicLinkService(new MicLinkOptions());
+        var live = service.CreateLive(SessionLanguage.Default, [])!;
+        var clock = Stopwatch.StartNew();
+        var shown = new List<(double At, string Text)>();
+        live.Partial += text => { lock (shown) shown.Add((clock.Elapsed.TotalSeconds, text)); };
+        await live.BeginAsync(CancellationToken.None);
+        await FeedRealTimeAsync(live, pcm, CancellationToken.None);
+        var finished = clock.Elapsed.TotalSeconds;
+        var journal = Path.Combine(Path.GetTempPath(), "aimouse-wav-parts-" + Guid.NewGuid().ToString("N") + ".log");
+        AppLog.Init(journal);
+        var finishClock = Stopwatch.StartNew();
+        var result = await live.FinishAsync(TimeoutPolicy.LiveFinal, pcm.Length / 2, CancellationToken.None);   // the deadline the program gives
+        var finishSeconds = finishClock.Elapsed.TotalSeconds;
+        await live.DisposeAsync();
+        Console.WriteLine($"--- the program's wait for the cloud's answer: {finishSeconds:0.00} s of the {TimeoutPolicy.LiveFinal.TotalSeconds:0} s allowed");
+        foreach (var line in File.ReadLines(journal).Where(line => line.Contains("MicLink:")))
+            Console.WriteLine("journal: " + line);
+        try { File.Delete(journal); } catch { }
+        var finalText = result?.Text ?? "";
+        (double At, string Text)[] changes;
+        lock (shown) changes = shown.ToArray();
+        Console.WriteLine($"--- what the pill showed ({changes.Length} changes in {finished:0.0} s):");
+        foreach (var (at, text) in changes)
+            Console.WriteLine($"{at,5:0.00}s  {text}");
+        Console.WriteLine("--- what would be inserted (the final answer of the recognizer, " + (clock.Elapsed.TotalSeconds - finished).ToString("0.0") + " s after the sound ended):");
+        Console.WriteLine("INSERTED: " + finalText);
+        var lastShown = changes.Length == 0 ? "" : changes[^1].Text;
+        var shownOnly = TranscriptDiff.Segments(lastShown, finalText).Where(segment => segment.IsCut).Select(segment => segment.Text.Trim()).Where(text => text.Length > 0).ToList();
+        var newOnly = TranscriptDiff.Segments(finalText, lastShown).Where(segment => segment.IsCut).Select(segment => segment.Text.Trim()).Where(text => text.Length > 0).ToList();
+        Console.WriteLine("--- words of the last guess that are not in the inserted text: " + (shownOnly.Count == 0 ? "none" : ""));
+        foreach (var text in shownOnly)
+            Console.WriteLine("   shown, not inserted: " + text);
+        Console.WriteLine("--- words of the inserted text that the last guess did not have: " + (newOnly.Count == 0 ? "none" : ""));
+        foreach (var text in newOnly)
+            Console.WriteLine("   inserted, not shown: " + text);
+        Console.WriteLine($"words: shown {lastShown.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length}, inserted {finalText.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length}");
+        return 0;
+    }
+
+    /// <summary>
+    /// The same replay with the cloud's raw messages on screen: what kind of message came when (the running guess, a finished
+    /// part, the final answer), when the cloud closed the connection, and how long the program would have waited for the final
+    /// answer and what it would have inserted. Only the cloud is touched — no mouse, no insertion, no clipboard; the key
+    /// travels to the cloud in every frame as the program sends it and is never printed.
+    /// </summary>
+    private static async Task<int> CloudTraceAsync(string path, int runs, double tailSilence)
+    {
+        if (!File.Exists(path))
+        {
+            Console.WriteLine("WAV not found: " + path);
+            return 2;
+        }
+        var wav = WavReader.Read(path);
+        var pcm = wav.Pcm16k;
+        if (tailSilence > 0)
+            pcm = [.. pcm, .. new byte[(int)(tailSilence * 16000) * 2]];       // as if the button were held longer than the speech
+        var options = new MicLinkOptions();
+        for (var run = 1; run <= runs; run++)
+        {
+            Console.WriteLine($"=== run {run} of {runs}: {Path.GetFileName(Path.GetDirectoryName(path))}, {pcm.Length / 32000.0:0.0}s fed (tail silence {tailSilence:0.0}s), language {options.DefaultLanguage}, node {options.Urls[0]}");
+            var code = await CloudTraceOnceAsync(options, pcm);
+            if (code != 0)
+                return code;
+            if (run < runs)
+                await Task.Delay(3000);
+        }
+        return 0;
+    }
+
+    private static async Task<int> CloudTraceOnceAsync(MicLinkOptions options, byte[] pcm)
+    {
+        const int feedBytes = 16000 * 2 / 50;          // 20 ms per feed, as the sound arrives from the mouse
+        const int chunkBytes = 2800 * 2;               // one frame to the cloud: 1400 samples at 8 kHz
+        var tailSeconds = TimeoutPolicy.LiveFinal.TotalSeconds + 10;   // how long to watch the cloud after the end of the stream
+        using var ws = new ClientWebSocket();
+        ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(15);
+        using var connect = new CancellationTokenSource(TimeoutPolicy.Connect);
+        try
+        {
+            await ws.ConnectAsync(new Uri(options.Urls[0]), connect.Token);
+        }
+        catch (Exception e)
+        {
+            Console.WriteLine("connect failed: " + e.Message);
+            return 3;
+        }
+        var clientId = Guid.NewGuid().ToString().ToUpperInvariant();
+        var clock = Stopwatch.StartNew();
+        var pending = new List<byte>();
+        var outbox = System.Threading.Channels.Channel.CreateUnbounded<byte[]>();
+        long queued = 0, accepted = 0;
+        var fin = new List<string>();
+        var mid = "";
+        var last = "";
+        var answerAt = double.PositiveInfinity;        // when the program's reader would be done: the final answer, or the close
+        var partAt = double.PositiveInfinity;          // when the last finished part came
+        using var stop = new CancellationTokenSource();
+
+        async Task SendAsync(string content, bool start, bool end)
+        {
+            var frame = new MicLinkFrame(clientId, content, options.ApiKey, options.DefaultLanguage, start ? 1 : 0, end ? 1 : 0,
+                options.Serial, options.Serial, options.Serial, "1", "wpgs", "8k");
+            await ws.SendAsync(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(frame)), WebSocketMessageType.Text, true, stop.Token);
+        }
+
+        var reader = Task.Run(async () =>
+        {
+            var buffer = new byte[16 * 1024];
+            try
+            {
+                while (!stop.IsCancellationRequested)
+                {
+                    var sb = new StringBuilder();
+                    WebSocketReceiveResult res;
+                    do
+                    {
+                        res = await ws.ReceiveAsync(new ArraySegment<byte>(buffer), stop.Token);
+                        if (res.MessageType == WebSocketMessageType.Close)
+                        {
+                            var at = clock.Elapsed.TotalSeconds;
+                            if (double.IsPositiveInfinity(answerAt))
+                                answerAt = at;
+                            Console.WriteLine($"{at,6:0.00}s  THE CLOUD CLOSED THE CONNECTION ({res.CloseStatus})");
+                            return;
+                        }
+                        sb.Append(Encoding.UTF8.GetString(buffer, 0, res.Count));
+                    } while (!res.EndOfMessage);
+                    if (res.MessageType != WebSocketMessageType.Text)
+                        continue;
+                    var time = clock.Elapsed.TotalSeconds;
+                    string text = "", type = "(a message without text)", status;
+                    using (var doc = JsonDocument.Parse(sb.ToString()))
+                    {
+                        var root = doc.RootElement;
+                        status = Status(root);
+                        if (root.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Object)
+                        {
+                            text = data.TryGetProperty("text", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() ?? "" : "";
+                            type = data.TryGetProperty("type", out var ty) && ty.ValueKind == JsonValueKind.String ? ty.GetString() ?? "?" : "?";
+                        }
+                    }
+                    switch (type)
+                    {
+                        case "MID":
+                            if (text != mid)
+                            {
+                                mid = text;
+                                Console.WriteLine($"{time,6:0.00}s  draft    {TranscriptAssembly.Assemble([.. fin, mid])}{status}");
+                            }
+                            break;
+                        case "FIN" when text.Length > 0:
+                            fin.Add(text);
+                            partAt = time;
+                            Console.WriteLine($"{time,6:0.00}s  PART     {text}{status}");
+                            break;
+                        case "LAST":
+                            last = text;
+                            answerAt = time;
+                            Console.WriteLine($"{time,6:0.00}s  FINAL    {text}{status}");
+                            break;
+                        default:
+                            Console.WriteLine($"{time,6:0.00}s  {type} ({text.Length} chars){status}{(text.Length is > 0 and <= 200 ? ": " + text : "")}");
+                            break;
+                    }
+                }
+            }
+            catch (Exception e) when (e is OperationCanceledException or WebSocketException or ObjectDisposedException)
+            {
+                var at = clock.Elapsed.TotalSeconds;
+                if (double.IsPositiveInfinity(answerAt))
+                    answerAt = at;
+                Console.WriteLine($"{at,6:0.00}s  the connection ended ({e.GetType().Name})");
+            }
+        });
+
+        var sender = Task.Run(async () =>
+        {
+            try
+            {
+                await foreach (var chunk in outbox.Reader.ReadAllAsync(stop.Token))
+                {
+                    await SendAsync(Convert.ToBase64String(AudioMath.ToBytes(AudioMath.Decimate2(AudioMath.ToSamples(chunk)))), Interlocked.Read(ref accepted) == 0, false);
+                    Interlocked.Add(ref accepted, chunk.Length);
+                }
+            }
+            catch (Exception e) when (e is OperationCanceledException or WebSocketException or ObjectDisposedException)
+            {
+                Console.WriteLine($"{clock.Elapsed.TotalSeconds,6:0.00}s  a send failed ({e.GetType().Name})");
+            }
+        });
+
+        for (var offset = 0; offset < pcm.Length; offset += feedBytes)
+        {
+            var take = Math.Min(feedBytes, pcm.Length - offset);
+            pending.AddRange(pcm.AsMemory(offset, take).Span);
+            while (pending.Count >= chunkBytes)
+            {
+                var chunk = new byte[chunkBytes];
+                pending.CopyTo(0, chunk, 0, chunkBytes);
+                pending.RemoveRange(0, chunkBytes);
+                Interlocked.Add(ref queued, chunkBytes);
+                outbox.Writer.TryWrite(chunk);
+            }
+            // real time, whatever the timer's granularity: the next piece is due when its 20 ms of sound have passed
+            var wait = TimeSpan.FromMilliseconds((offset + take) / (double)feedBytes * 20) - clock.Elapsed;
+            if (wait > TimeSpan.Zero)
+                await Task.Delay(wait, stop.Token);
+        }
+        var soundOverAt = clock.Elapsed.TotalSeconds;
+        // The program's finish: let the sends catch up (at most half of the 6 s), tell the cloud the sound is over, wait for the answer.
+        while (Interlocked.Read(ref queued) > Interlocked.Read(ref accepted) && clock.Elapsed.TotalSeconds - soundOverAt < 2.5)
+            await Task.Delay(50, stop.Token);
+        var unsent = (Interlocked.Read(ref queued) - Interlocked.Read(ref accepted)) / 32000.0;
+        if (unsent > 0)
+            Console.WriteLine($"{unsent:0.0} s of sound still unsent after 2.5 s: the program gives the live result up here");
+        await SendAsync("", false, true);
+        var endAt = clock.Elapsed.TotalSeconds;
+        Console.WriteLine($"--- the sound is over at {soundOverAt:0.00} s; the cloud is told so at {endAt:0.00} s ({endAt - soundOverAt:0.00} s later){(double.IsPositiveInfinity(partAt) ? ", no finished part yet" : $", {endAt - partAt:0.00} s after the last finished part")}");
+        var limit = endAt + tailSeconds;
+        while (!reader.IsCompleted && clock.Elapsed.TotalSeconds < limit)
+        {
+            await Task.Delay(50, stop.Token);
+            // after the final message: three more seconds to see whether the cloud closes the connection, then enough
+            if (!double.IsPositiveInfinity(answerAt) && clock.Elapsed.TotalSeconds > answerAt + 3)
+                break;
+        }
+        if (!reader.IsCompleted)
+        {
+            Console.WriteLine($"{clock.Elapsed.TotalSeconds,6:0.00}s  the cloud keeps the connection open and says nothing more");
+            stop.Cancel();
+            try { ws.Abort(); } catch { }
+        }
+        try { await sender; } catch { }
+        try { await reader; } catch { }
+        var answered = answerAt - soundOverAt <= TimeoutPolicy.LiveFinal.TotalSeconds;
+        var inserted = TranscriptAssembly.Assemble(answered ? [.. fin, last] : [.. fin, ""]);
+        Console.WriteLine("--- the last running guess on the pill: " + TranscriptAssembly.Assemble([.. fin, mid]));
+        Console.WriteLine("--- what the program inserts:     " + inserted);
+        Console.WriteLine(answered
+            ? $"--- the program waited {Math.Max(0, answerAt - soundOverAt):0.00} s of the {TimeoutPolicy.LiveFinal.TotalSeconds:0} s allowed; the text is built of {fin.Count} finished part(s) + the final message"
+            : $"--- NO final message within the {TimeoutPolicy.LiveFinal.TotalSeconds:0} s: the program waited the whole time and inserts {fin.Count} finished part(s) only — the words of the last running guess are dropped");
+        return 0;
+
+        static string Status(JsonElement root)
+        {
+            if (!root.TryGetProperty("status", out var status) || status.ValueKind != JsonValueKind.Number || status.GetInt32() == 200)
+                return "";
+            var message = root.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String ? m.GetString() : null;
+            return $" [status {status.GetInt32()}{(message is null ? "" : ": " + message)}]";
+        }
     }
 
     private sealed class WavCapture(byte[] pcm) : IAudioCapture
