@@ -16,7 +16,7 @@ namespace AiMouseDictation.App.Pill;
     /// <summary>One change of the state of the pill as <see cref="PillView.PopProbe"/> measured it, for the check: what
 /// came in started fully transparent and at its full size, and everything that went is gone at the end.</summary>
 public sealed record ChangeReport(string Name, int Frames, double OpacityStart, double WidthFirst, double WidthEnd, double Smallest, double Largest,
-    double OpacityEnd, bool LeavingAtEnd, bool AnimatingAtEnd)
+    double OpacityEnd, bool LeavingAtEnd, bool AnimatingAtEnd, string Timer = "")
 {
     /// <summary>The numbers as lines «name-…=value», with a dot as the decimal point.</summary>
     public IEnumerable<string> Lines() =>
@@ -30,6 +30,7 @@ public sealed record ChangeReport(string Name, int Frames, double OpacityStart, 
         FormattableString.Invariant($"{Name}-opacity-end={OpacityEnd:0.000}"),
         FormattableString.Invariant($"{Name}-leaving={LeavingAtEnd}"),
         FormattableString.Invariant($"{Name}-animating={AnimatingAtEnd}"),
+        FormattableString.Invariant($"{Name}-timer={Timer}"),
     ];
 }
 
@@ -114,6 +115,7 @@ public sealed class PillView : FrameworkElement
     // change, and what goes must look as it looked a moment before.
     private string _shownPartial = "", _shownLanguage = "";
     private double _shownElapsed;
+    private string _timerLabel = "";                   // the seconds or the words of waiting drawn last, for the check
     private bool _shownSlow;
     private double _enteringOpacity = 1, _enteringV;   // the state that came: 0 → 1
     private DateTimeOffset? _shownAt;
@@ -122,6 +124,14 @@ public sealed class PillView : FrameworkElement
     private Rect _hitRect, _stopRect;
     private string? _drawFailure;                      // the drawing that failed last, in the journal
     private DateTimeOffset _drawFailureAt = DateTimeOffset.MinValue;
+
+    /// <summary>The label of the seconds drawn in the frames since the last taking ("" when none was), for the check.</summary>
+    public string TakeTimerLabel()
+    {
+        var label = _timerLabel;
+        _timerLabel = "";
+        return label;
+    }
 
     public PillView(PillModel model)
     {
@@ -360,6 +370,7 @@ public sealed class PillView : FrameworkElement
         foreach (var (name, state) in new (string, PillState)[]
         {
             ("listen", new PillState(PillKind.Listening)),
+            ("wait", new PillState(PillKind.Listening)),            // the microphone has not begun to hear
             ("process", new PillState(PillKind.Processing)),
             ("error", new PillState(PillKind.Error, Text: PillTexts.Error(FailureKind.Network))),
             ("dot", new PillState(PillKind.IdleDot)),
@@ -367,6 +378,7 @@ public sealed class PillView : FrameworkElement
             ("show", new PillState(PillKind.IdleDot)),
         })
         {
+            model.Waiting = name == "wait";
             model.State = state;
             view.Retarget();
             var opacityAtStart = view.EnteringOpacity;     // what comes in is fully transparent
@@ -383,7 +395,8 @@ public sealed class PillView : FrameworkElement
                 frames++;
             }
             changes.Add(new ChangeReport(name, frames, opacityAtStart, widthFirst, widthEnd, smallest == double.MaxValue ? 0 : smallest, largest,
-                view.EnteringOpacity, view.IsLeaving, view.Animating));
+                view.EnteringOpacity, view.IsLeaving, view.Animating, view.TakeTimerLabel()));
+            model.Waiting = false;
         }
         return new PopReport(Frames: given.Length, ScaleStart: scaleStart, OpacityStart: opacityStart,
             CircleMin: circleMin, CircleMax: circleMax, OpacityMin: opacityMin, OpacityMax: opacityMax, PopStillLeaving: popStillLeaving,
@@ -821,18 +834,21 @@ public sealed class PillView : FrameworkElement
         _wave.Processing = kind == PillKind.Processing;
         var centerY = pill.Top + pill.Height / 2;
         var cursor = pill.Left + Padding;
-        var timerVisible = state.Locked || layer.Elapsed >= 10;
         if (state.Locked)
         {
             DrawLock(dc, cursor, centerY, onSurfaceVariant);
             cursor += 18;
         }
-        if (timerVisible)
-        {
-            var timer = Format(TimerText(layer.Elapsed), JotUI.Label, onSurfaceVariant, FontWeights.Medium);
-            dc.DrawText(timer, new Point(cursor, centerY - timer.Height / 2));
-            cursor += timer.Width + JotUI.S;
-        }
+        // The seconds are there from the first one: Jot shows them only after ten, but the user asked for them at once
+        // (2026-12-09) — and until the microphone begins to hear the pill asks to wait in their place. What is leaving keeps
+        // the seconds it had.
+        var waiting = layer.Live && kind == PillKind.Listening && _model.Waiting;
+        var seconds = waiting ? T("Секунду…") : TimerText(layer.Elapsed);
+        if (layer.Live)
+            _timerLabel = seconds;
+        var timerText = Format(seconds, JotUI.Label, onSurfaceVariant, FontWeights.Medium);
+        dc.DrawText(timerText, new Point(cursor, centerY - timerText.Height / 2));
+        cursor += timerText.Width + JotUI.S;
         var heights = layer.Live ? _wave.Step(_model.Level, time) : _wave.LastHeights;
         for (var i = 0; i < 5; i++)
         {

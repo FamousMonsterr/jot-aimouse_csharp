@@ -87,12 +87,17 @@ public sealed class MicLinkService(MicLinkOptions options) : ITranscriptionServi
         try
         {
             await session.BeginAsync(ct);
-            const int chunk = 16000 * 2 / 50;      // 20 ms per send while replaying
+            const int chunk = 16000 * 2 / 50;      // 20 ms of sound per send
+            var clock = System.Diagnostics.Stopwatch.StartNew();
             for (var offset = 0; offset < wavBytes.Length; offset += chunk)
             {
                 var take = Math.Min(chunk, wavBytes.Length - offset);
                 await session.FeedAsync(wavBytes.Slice(offset, take), ct);
-                await Task.Delay(20, ct);
+                // Real time by the clock. A delay of 20 ms after every send gave 0,64 of real time on this PC (a timer
+                // wakes every 15,6 ms): the cloud heard a recording of the retry queue stretched one and a half times.
+                var rest = TimeSpan.FromSeconds((offset + take) / 32000.0) - clock.Elapsed;
+                if (rest > TimeSpan.Zero)
+                    await Task.Delay(rest, ct);
             }
             var result = await session.FinishAsync(TimeSpan.FromSeconds(Math.Max(TimeoutPolicy.LiveFinal.TotalSeconds, durationSeconds / 4)), wavBytes.Length / 2, ct);
             return result ?? throw new TranscribeException(TranscribeErrorKind.Network, T("облако не вернуло ответ"));
@@ -142,6 +147,8 @@ internal sealed class MicLinkLiveSession(MicLinkOptions options, string language
     private long _acceptedBytes;
     private bool _aborted;
     private readonly TaskCompletionSource _connected = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    /// <summary>Seconds of sound that were waiting when the connection came (the first node was slow to answer).</summary>
+    private double _lateSeconds;
 
     public long AcceptedBytes => Interlocked.Read(ref _acceptedBytes);
 
@@ -198,7 +205,12 @@ internal sealed class MicLinkLiveSession(MicLinkOptions options, string language
             _reader = Task.Run(() => ReadLoopAsync(_cts.Token));
             _sender = Task.Run(() => SendLoopAsync(_cts.Token));
             _connected.TrySetResult();
-            AppLog.Info($"MicLink connected via {Endpoint}");
+            // The sound that waited for this connection goes out at once, and the cloud digests it at about six times real
+            // time (measured 2026-12-09: 17 s sent at once — the final answer 4,4 s later; 36 s — 6 s; 38 s — the cloud gave
+            // up after 6 s without the final answer). So a connection that comes seconds late costs a lag of the text, and
+            // only a long recording of which the whole was waiting would lose its tail: the journal says how much waited.
+            _lateSeconds = (Interlocked.Read(ref _queuedBytes) + _pending.Count) / 32000.0;
+            AppLog.Info($"MicLink connected via {Endpoint}{(_lateSeconds >= 0.25 ? $" — {_lateSeconds:0.0} s of sound waited for it" : "")}");
         }
         catch (Exception e)
         {
@@ -326,11 +338,12 @@ internal sealed class MicLinkLiveSession(MicLinkOptions options, string language
             _framesSent++;
     }
 
-    public async ValueTask FeedAsync(ReadOnlyMemory<byte> pcm16Le, CancellationToken ct)
+    public ValueTask FeedAsync(ReadOnlyMemory<byte> pcm16Le, CancellationToken ct)
     {
-        // Audio arrives before the handshake finishes: wait for the socket instead of dropping it.
-        if (!_connected.Task.IsCompletedSuccessfully)
-            await _connected.Task.WaitAsync(ct);
+        // The sound is taken at once, connected or not — and the dictation loop is never kept waiting here. It used to
+        // wait for the connection: a first node that did not answer (2026-12-09 19:33 — 5,8 s) froze the whole dictation,
+        // the release was seen seconds late, and a longer silence ended with «session loop stalled» and the record in
+        // the retry queue. The sender task begins after the connection and hands the cloud what was collected, in order.
         _pending.AddRange(pcm16Le.Span);
         const int chunkBytes = ChunkSamples16k * 2;
         while (_pending.Count >= chunkBytes)
@@ -343,6 +356,7 @@ internal sealed class MicLinkLiveSession(MicLinkOptions options, string language
         }
         if (_error is not null)
             throw new TranscribeException(TranscribeErrorKind.Network, _error);
+        return ValueTask.CompletedTask;
     }
 
     private async Task SendChunkAsync(byte[] chunk, CancellationToken ct)
@@ -370,6 +384,22 @@ internal sealed class MicLinkLiveSession(MicLinkOptions options, string language
 
     public async Task<TranscriptionResult?> FinishAsync(TimeSpan deadline, long framesWritten, CancellationToken ct)
     {
+        // The connection may still be on its way (a slow first node) and the sound collected so far is waiting for it:
+        // give it part of the deadline. Nothing by then is a broken stream like any other — the recording goes to the
+        // retry queue; without this wait the dictation would have looked silent and its words would have been thrown away.
+        if (!_connected.Task.IsCompletedSuccessfully && _error is null)
+        {
+            var connect = TimeSpan.FromTicks(Math.Min(deadline.Ticks / 2, TimeSpan.FromSeconds(3).Ticks));
+            try
+            {
+                await _connected.Task.WaitAsync(connect, ct);
+            }
+            catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                _error ??= T("облако не приняло связь за {0:0} с", connect.TotalSeconds);
+                AppLog.Warn($"MicLink: no connection {connect.TotalSeconds:0.0} s after the sound began; the recording goes to the retry queue");
+            }
+        }
         // Let the sender catch up, but not forever: the live result is only usable when the cloud got everything.
         var drain = TimeSpan.FromTicks(Math.Min(deadline.Ticks / 2, TimeSpan.FromSeconds(2.5).Ticks));
         var drainStart = DateTime.UtcNow;

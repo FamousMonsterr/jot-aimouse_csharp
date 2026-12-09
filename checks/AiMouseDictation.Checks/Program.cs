@@ -51,7 +51,8 @@ public static class Program
                 return await ReplayWavAsync(args.Length > 1 ? args[1] : "", coordinator: args.Contains("--coordinator"));
             case "wav-parts":
                 return await ReplayPartsAsync(args.Length > 1 ? args[1] : "",
-                    args.Length > 2 && double.TryParse(args[2], NumberStyles.Float, CultureInfo.InvariantCulture, out var partsTail) ? partsTail : 0);
+                    args.Length > 2 && double.TryParse(args[2], NumberStyles.Float, CultureInfo.InvariantCulture, out var partsTail) ? partsTail : 0,
+                    args.Contains("late"));
             case "wav-cloud":
                 return await CloudTraceAsync(args.Length > 1 ? args[1] : "",
                     args.Length > 2 && int.TryParse(args[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out var runs) ? runs : 1,
@@ -437,6 +438,26 @@ public static class Program
         Check(MicLinkFinish.Compose([], "", "половина фразы", true, cloudQuiet: false) == ("", false), "miclink finish: a broken stream is not completed from the guess (the recording goes to the retry queue)");
         Check(MicLinkFinish.Compose([], "", "", false, cloudQuiet: true) == ("", false), "miclink finish: nothing is nothing");
         Check(!MicLinkFinish.Settled(0, false) && !MicLinkFinish.Settled(0, true) && !MicLinkFinish.Settled(2, true) && MicLinkFinish.Settled(2, false), "miclink finish: settled means a finished part and no guess after it");
+
+        // the first moment of a dictation (0.1.23): when the program asks to wait and from when the seconds count
+        {
+            var t0 = new DateTimeOffset(2026, 12, 9, 19, 31, 47, TimeSpan.Zero);
+            var wait = new SoundWait();
+            Check(!wait.Waiting(t0) && !wait.Waiting(t0 + TimeSpan.FromHours(1)) && wait.Elapsed(t0) == 0, "sound wait: nothing pressed — nothing is waited for and no seconds run");
+            wait.Pressed(t0);
+            Check(!wait.Waiting(t0) && !wait.Waiting(t0 + SoundWait.Grace - TimeSpan.FromTicks(1)) && wait.Waiting(t0 + SoundWait.Grace),
+                $"sound wait: asked to wait only once the grace after the press is over ({SoundWait.Grace.TotalMilliseconds:0} ms)");
+            Check(!wait.Waiting(t0 + TimeSpan.FromSeconds(-1)), "sound wait: no waiting before the press, whatever the clock");
+            Check(wait.Latency == TimeSpan.Zero && wait.Elapsed(t0 + TimeSpan.FromSeconds(5)) == 0, "sound wait: neither latency nor seconds before the sound");
+            Check(wait.Sound(t0 + TimeSpan.FromMilliseconds(1350)) && !wait.Sound(t0 + TimeSpan.FromMilliseconds(1400)), "sound wait: the first sound frame counts, the ones after it do not");
+            Check(!wait.Waiting(t0 + TimeSpan.FromMilliseconds(1351)) && !wait.Waiting(t0 + TimeSpan.FromHours(1)), "sound wait: no more waiting once the sound has come");
+            Check(wait.Latency == TimeSpan.FromMilliseconds(1350), $"sound wait: the latency runs from the press to the first sound ({wait.Latency.TotalMilliseconds:0} ms)");
+            Check(wait.Elapsed(t0 + TimeSpan.FromSeconds(4)) == 2.65, $"sound wait: the seconds count from the sound, not from the press ({wait.Elapsed(t0 + TimeSpan.FromSeconds(4)):0.00})");
+            wait.Pressed(t0 + TimeSpan.FromSeconds(60));
+            Check(wait.Waiting(t0 + TimeSpan.FromSeconds(60) + SoundWait.Grace) && wait.Latency == TimeSpan.Zero && wait.Elapsed(t0 + TimeSpan.FromSeconds(61)) == 0,
+                "sound wait: a new press waits for a new first sound and counts from the beginning");
+        }
+        await MicLinkStartAsync();
 
         // state machine
         DictationState? R(DictationState s, SessionEvent e) => DictationStateMachine.Reduce(s, e);
@@ -1051,6 +1072,158 @@ public static class Program
     }
 
     /// <summary>
+    /// A server in place of the MicLink cloud, on this computer. It takes the connection after <paramref name="acceptDelay"/>
+    /// (a slow node), reads the frames of the session and answers as the cloud does: a running guess at once, the final
+    /// answer after the frame that ends the stream. <paramref name="neverAnswers"/>: the connection is asked for and
+    /// never granted (a node that hangs). Returns the first byte of every frame with sound — the frames carry sound that
+    /// is different in every chunk, so the order can be seen — and whether the first of them was marked as the start.
+    /// </summary>
+    private static async Task<(int[] Frames, bool StartOnFirst)> LocalCloudAsync(int port, TimeSpan acceptDelay, bool neverAnswers)
+    {
+        var frames = new List<int>();
+        var startOnFirst = false;
+        using var listener = new System.Net.HttpListener();
+        listener.Prefixes.Add($"http://localhost:{port}/");
+        listener.Start();
+        var context = await listener.GetContextAsync();
+        if (neverAnswers)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(8));
+            context.Response.Abort();
+            return (frames.ToArray(), startOnFirst);
+        }
+        await Task.Delay(acceptDelay);
+        using var socket = (await context.AcceptWebSocketAsync(null)).WebSocket;
+        var buffer = new byte[256 * 1024];
+        while (true)
+        {
+            var text = new StringBuilder();
+            WebSocketReceiveResult result;
+            do
+            {
+                result = await socket.ReceiveAsync(new ArraySegment<byte>(buffer), CancellationToken.None);
+                if (result.MessageType != WebSocketMessageType.Text)
+                    break;
+                text.Append(Encoding.UTF8.GetString(buffer, 0, result.Count));
+            } while (!result.EndOfMessage);
+            if (result.MessageType != WebSocketMessageType.Text)
+                break;
+            using var doc = JsonDocument.Parse(text.ToString());
+            var frame = doc.RootElement;
+            var content = frame.GetProperty("content").GetString() ?? "";
+            if (content.Length > 0)
+            {
+                frames.Add(Convert.FromBase64String(content)[0]);
+                startOnFirst |= frame.GetProperty("start").GetInt32() == 1 && frames.Count == 1;
+            }
+            async Task Say(string kind, string words)
+            {
+                var json = JsonSerializer.Serialize(new { status = 200, data = new { type = kind, text = words } });
+                await socket.SendAsync(new ArraySegment<byte>(Encoding.UTF8.GetBytes(json)), WebSocketMessageType.Text, true, CancellationToken.None);
+            }
+            if (content.Length > 0 && frames.Count == 1)
+                await Say("MID", "привет");
+            if (frame.GetProperty("end").GetInt32() == 1)
+            {
+                await Say("LAST", "привет мир");
+                break;
+            }
+        }
+        try { await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "", CancellationToken.None); } catch { }
+        return (frames.ToArray(), startOnFirst);
+    }
+
+    /// <summary>
+    /// The start of a dictation with MicLink (0.1.23): the sound is taken the moment it comes, connected or not — the
+    /// dictation loop never waits for the cloud (it used to: a node that did not answer froze the dictation). Everything
+    /// fed before the connection reaches the cloud afterwards, in order; a connection that never comes is an error, not
+    /// silence. Only a server of this computer is talked to.
+    /// </summary>
+    private static async Task MicLinkStartAsync()
+    {
+        const int chunk = 5600;                     // what the session sends as one frame (1400 samples at 8 kHz)
+        int FreePort()
+        {
+            var probe = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            probe.Start();
+            var port = ((System.Net.IPEndPoint)probe.LocalEndpoint).Port;
+            probe.Stop();
+            return port;
+        }
+        var ct = CancellationToken.None;
+
+        // A. The sound comes first, the connection after it.
+        var portA = FreePort();
+        var cloudA = LocalCloudAsync(portA, TimeSpan.Zero, neverAnswers: false);
+        var liveA = new MicLinkService(new MicLinkOptions($"ws://localhost:{portA}/ws")).CreateLive(SessionLanguage.Default, [])!;
+        var pcmA = new byte[chunk * 3];             // 1,05 s; every chunk is sound of its own
+        for (var i = 0; i < pcmA.Length; i++)
+            pcmA[i] = (byte)(i / chunk + 1);
+        var pieces = (pcmA.Length + 319) / 320;
+        var atOnce = true;
+        var clock = Stopwatch.StartNew();
+        for (var offset = 0; offset < pcmA.Length; offset += 320)
+            atOnce &= liveA.FeedAsync(pcmA.AsMemory(offset, Math.Min(320, pcmA.Length - offset)), ct).IsCompletedSuccessfully;
+        var feeding = clock.Elapsed.TotalMilliseconds;
+        Check(atOnce && feeding < 400, $"miclink start: {pieces} pieces of sound before the connection are taken at once, in {feeding:0} ms — the dictation loop does not wait for the cloud");
+        await liveA.BeginAsync(ct);
+        var textA = await liveA.FinishAsync(TimeoutPolicy.LiveFinal, pcmA.Length / 2, ct);
+        await liveA.DisposeAsync();
+        var (framesA, startA) = await cloudA;
+        Check(framesA.SequenceEqual(new[] { 1, 2, 3 }) && startA, $"miclink start: all three chunks reach the cloud in order, the first one marked as the start ({string.Join(",", framesA)})");
+        Check(textA?.Text == "привет мир", $"miclink start: the answer of the cloud comes back as the text («{textA?.Text}»)");
+
+        // B. A slow node: the sound keeps coming for a second while the connection is on its way.
+        var portB = FreePort();
+        var cloudB = LocalCloudAsync(portB, TimeSpan.FromMilliseconds(1800), neverAnswers: false);
+        var liveB = new MicLinkService(new MicLinkOptions($"ws://localhost:{portB}/ws")).CreateLive(SessionLanguage.Default, [])!;
+        var beginB = liveB.BeginAsync(ct);
+        var pcmB = new byte[32000];                 // a second of sound
+        var fedB = Stopwatch.StartNew();
+        await FeedRealTimeAsync(liveB, pcmB, ct);
+        var second = fedB.Elapsed.TotalSeconds;
+        Check(second >= 0.95 && second < 1.6, $"miclink start: while the cloud is still connecting a second of sound is fed in a second — nothing waits ({second:0.00} s)");
+        Check(!beginB.IsCompleted, "miclink start: the node is still silent after that second (the case is the one of the check)");
+        await beginB;
+        var textB = await liveB.FinishAsync(TimeoutPolicy.LiveFinal, pcmB.Length / 2, ct);
+        await liveB.DisposeAsync();
+        var (framesB, _) = await cloudB;
+        Check(framesB.Length == 32000 / chunk && textB?.Text == "привет мир", $"miclink start: the sound of the waiting second is not lost — {framesB.Length} of {32000 / chunk} chunks, then the text");
+
+        // C. A node that never answers: the end of the dictation is an error (the recording goes to the retry queue), never silence.
+        var portC = FreePort();
+        var cloudC = LocalCloudAsync(portC, TimeSpan.Zero, neverAnswers: true);
+        var liveC = new MicLinkService(new MicLinkOptions($"ws://localhost:{portC}/ws")).CreateLive(SessionLanguage.Default, [])!;
+        var beginC = liveC.BeginAsync(ct);
+        for (var offset = 0; offset < pcmB.Length; offset += 320)
+            await liveC.FeedAsync(pcmB.AsMemory(offset, 320), ct);
+        var clockC = Stopwatch.StartNew();
+        TranscribeException? failure = null;
+        try { await liveC.FinishAsync(TimeSpan.FromSeconds(2), pcmB.Length / 2, ct); }
+        catch (TranscribeException e) { failure = e; }
+        var waited = clockC.Elapsed.TotalSeconds;
+        await liveC.DisposeAsync();                  // also ends the connection that is on its way
+        try { await beginC; } catch { }
+        Check(failure is { Kind: TranscribeErrorKind.Network } && waited >= 0.9 && waited < 2.6,
+            $"miclink start: no connection by the end of the wait — an error of the network in about half the deadline, not an empty «silent» answer ({failure?.Kind.ToString() ?? "no error"}, {waited:0.00} s)");
+
+        // D. The same with a tap of sound: too little for a whole chunk, so nothing is waiting to be sent — still never silence.
+        var portD = FreePort();
+        var cloudD = LocalCloudAsync(portD, TimeSpan.Zero, neverAnswers: true);
+        var liveD = new MicLinkService(new MicLinkOptions($"ws://localhost:{portD}/ws")).CreateLive(SessionLanguage.Default, [])!;
+        var beginD = liveD.BeginAsync(ct);
+        await liveD.FeedAsync(new byte[3200], ct);    // 100 ms
+        TranscriptionResult? textD = null;
+        failure = null;
+        try { textD = await liveD.FinishAsync(TimeSpan.FromSeconds(2), 1600, ct); }
+        catch (TranscribeException e) { failure = e; }
+        await liveD.DisposeAsync();
+        try { await beginD; } catch { }
+        Check(failure is { Kind: TranscribeErrorKind.Network } && textD is null,
+            $"miclink start: a tap of sound and no connection — an error as well, never an empty answer that looks like silence ({failure?.Kind.ToString() ?? "no error"}, «{textD?.Text}»)");
+    }
+
+    /// <summary>
     /// Feeds a recording to a live session at the speed the sound arrives from the mouse. A plain Task.Delay(20) per 20 ms
     /// piece does not do that on this system: the timer ticks every 15.6 ms, so a delay of 20 ms takes 31 — a replay ran at
     /// 0.64× of real time (39 s of sound were sent in 60 s), which is a slow network for the cloud, not the user's case.
@@ -1077,7 +1250,7 @@ public static class Program
     /// the button is held that many seconds longer than the sound. The program's journal lines of the end of the stream
     /// are written to a file of their own and shown.
     /// </summary>
-    private static async Task<int> ReplayPartsAsync(string path, double tailSilence = 0)
+    private static async Task<int> ReplayPartsAsync(string path, double tailSilence = 0, bool late = false)
     {
         if (!File.Exists(path))
         {
@@ -1094,8 +1267,21 @@ public static class Program
         var clock = Stopwatch.StartNew();
         var shown = new List<(double At, string Text)>();
         live.Partial += text => { lock (shown) shown.Add((clock.Elapsed.TotalSeconds, text)); };
-        await live.BeginAsync(CancellationToken.None);
-        await FeedRealTimeAsync(live, pcm, CancellationToken.None);
+        if (late)
+        {
+            // The whole recording is handed over before there is a connection — a dictation whose first node of the cloud
+            // does not answer: the sound must be kept, and nothing may wait on the way.
+            for (var offset = 0; offset < pcm.Length; offset += 640)
+                await live.FeedAsync(pcm.AsMemory(offset, Math.Min(640, pcm.Length - offset)), CancellationToken.None);
+            var fed = clock.Elapsed.TotalSeconds;
+            await live.BeginAsync(CancellationToken.None);
+            Console.WriteLine($"late: {pcm.Length / 32000.0:0.0} s of sound fed in {fed:0.00} s, the connection came {clock.Elapsed.TotalSeconds:0.00} s after the start");
+        }
+        else
+        {
+            await live.BeginAsync(CancellationToken.None);
+            await FeedRealTimeAsync(live, pcm, CancellationToken.None);
+        }
         var finished = clock.Elapsed.TotalSeconds;
         var journal = Path.Combine(Path.GetTempPath(), "aimouse-wav-parts-" + Guid.NewGuid().ToString("N") + ".log");
         AppLog.Init(journal);
@@ -2563,6 +2749,13 @@ public static class Program
                     }
                     C(Says(values, "hide-animating", false) && Says(values, "hide-leaving", false), "«hide»: what was shown fades away, and the pill rests");
                     C(Says(values, "show-animating", false), "«show»: the resting dot has come in and rests");
+                    // 0.1.23: the seconds from the first second (Jot shows them only after ten), and until the microphone
+                    // hears the pill asks to wait in their place. The copy of 0.1.22 has no such lines.
+                    var listenTimer = values.GetValueOrDefault("listen-timer", "");
+                    var waitTimer = values.GetValueOrDefault("wait-timer", "");
+                    C(Regex.IsMatch(listenTimer, @"^\d+:\d\d$"), $"the seconds are on the pill from the first second of a recording («{listenTimer}»)");
+                    C(waitTimer is "Секунду…" or "One second…", $"until the microphone hears the pill asks to wait in place of the seconds («{waitTimer}»)");
+                    C(Number(values, "wait-width-end") == 200, $"the words of waiting fit the capsule of a recording ({Number(values, "wait-width-end"):0.0} px)");
                 }
             }
             else

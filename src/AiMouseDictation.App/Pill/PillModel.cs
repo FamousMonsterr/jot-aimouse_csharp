@@ -19,6 +19,8 @@ public sealed class PillModel
     public volatile string Partial = "";
     /// <summary>Language badge (RU, EN, DE…): the cloud cannot detect the language, so the user must see which one is active.</summary>
     public string Language = "";
+    /// <summary>The button is pressed, but the microphone has not begun to hear: in place of the seconds the pill asks to wait.</summary>
+    public volatile bool Waiting;
     /// <summary>The pointer is over the resting dot: it blooms into the «Диктовать» button.</summary>
     public volatile bool Hover;
 }

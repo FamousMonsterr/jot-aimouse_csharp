@@ -45,9 +45,12 @@ public sealed class PillController(DictationCoordinator coordinator, SettingsSto
     private readonly DispatcherTimer _elapsedTimer = new() { Interval = TimeSpan.FromSeconds(0.5) };
     private readonly DispatcherTimer _dismissTimer = new();
     private readonly DispatcherTimer _fullScreenTimer = new() { Interval = TimeSpan.FromMilliseconds(700) };
+    /// <summary>One shot after the press: no sound frame by then — the pill asks to wait until the microphone hears.</summary>
+    private readonly DispatcherTimer _soundTimer = new() { Interval = AiMouseDictation.Core.Sessions.SoundWait.Grace };
     private DateTimeOffset _sessionStartedAt;
     private DateTimeOffset _processingAt;
     private bool _slow;
+    private bool _sound;                         // the first sound frame of the dictation has come
     private bool _hiddenByFullScreen;
     private Notice? _queuedNotice;
 
@@ -87,6 +90,27 @@ public sealed class PillController(DictationCoordinator coordinator, SettingsSto
                 window.Retarget();
             }
         };
+        _soundTimer.Tick += (_, _) =>
+        {
+            _soundTimer.Stop();
+            if (_sound || _model.State.Kind != PillKind.Listening)
+                return;
+            _model.Waiting = true;
+            Window?.View.InvalidateVisual();
+        };
+        coordinator.SoundStarted += () => Application.Current.Dispatcher.BeginInvoke(new Action(() =>
+        {
+            // The program is hearing: the words of waiting go, the seconds count from this moment.
+            _sound = true;
+            _soundTimer.Stop();
+            _sessionStartedAt = DateTimeOffset.Now;
+            _model.Elapsed = 0;
+            if (_model.Waiting)
+            {
+                _model.Waiting = false;
+                Window?.View.InvalidateVisual();
+            }
+        }));
         _dismissTimer.Tick += (_, _) =>
         {
             _dismissTimer.Stop();
@@ -137,8 +161,10 @@ public sealed class PillController(DictationCoordinator coordinator, SettingsSto
     private void SetIdle()
     {
         _elapsedTimer.Stop();
+        _soundTimer.Stop();
         _model.Partial = "";
         _model.Elapsed = 0;
+        _model.Waiting = false;
         var shown = settings.Read(s => s.ShowIdleIndicator);
         var fullScreen = shown && RestingStepsAside();
         if (fullScreen != _hiddenByFullScreen)
@@ -227,7 +253,10 @@ public sealed class PillController(DictationCoordinator coordinator, SettingsSto
                 sounds.Play(Earcon.Start);
                 _sessionStartedAt = DateTimeOffset.Now;
                 _model.Elapsed = 0;
+                _model.Waiting = false;
+                _sound = false;
                 _elapsedTimer.Start();
+                _soundTimer.Start();
                 Window?.RepositionTo(coordinator.TargetWindow);
                 SetTray(TrayVisual.Listening);
                 break;
@@ -238,6 +267,8 @@ public sealed class PillController(DictationCoordinator coordinator, SettingsSto
                 break;
             case DictationStateKind.Finalizing:
                 _elapsedTimer.Stop();
+                _soundTimer.Stop();
+                _model.Waiting = false;
                 _processingAt = DateTimeOffset.Now;
                 _model.Slow = false;
                 _slow = false;

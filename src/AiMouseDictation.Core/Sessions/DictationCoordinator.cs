@@ -71,6 +71,9 @@ public sealed class DictationCoordinator : IAsyncDisposable
         public bool PendingLockIn;
         public bool IsMouseMic;
         public System.Threading.Timer? WarnTimer, CapTimer;
+        /// <summary>When the button was pressed and when the sound really began.</summary>
+        public SoundWait Start = new();
+        public bool SoundLogged;
     }
 
     private readonly CoordinatorServices _services;
@@ -121,6 +124,8 @@ public sealed class DictationCoordinator : IAsyncDisposable
 
     public event Action<DictationState, DictationState>? StateChanged;
     public event Action<float>? LevelChanged;
+    /// <summary>The first sound frame of the dictation came (on the thread of the microphone): the program is hearing.</summary>
+    public event Action? SoundStarted;
     public event Action<string>? PartialChanged;
     public event Action<Notice>? NoticeRaised;
     /// <summary>The raw transcript and its cleaned version when they differ (drives the correction view).</summary>
@@ -324,6 +329,12 @@ public sealed class DictationCoordinator : IAsyncDisposable
             return;
         s.FramesWritten += pcm.Length / 2;
         s.Writer?.Write(pcm.Span);
+        if (s.Start.SoundArrived && !s.SoundLogged)
+        {
+            // One line per dictation: how long the microphone needed after the press (the words said before it are lost).
+            s.SoundLogged = true;
+            AppLog.Info($"sound from the {(s.IsMouseMic ? "mouse" : "microphone")} {s.Start.Latency.TotalMilliseconds:0} ms after the press");
+        }
         await FeedLiveAsync(s, pcm);
     }
 
@@ -394,7 +405,16 @@ public sealed class DictationCoordinator : IAsyncDisposable
         {
             s.Capture = CreateCapture(settings, locked);
             s.IsMouseMic = settings.AudioSource == AudioSource.MouseMic;
-            s.Capture.Pcm += pcm => _queue.Writer.TryWrite(new Work(WorkKind.Pcm, Pcm: pcm));
+            s.Start.Pressed(s.PressedAt);
+            s.Capture.Pcm += pcm =>
+            {
+                if (s.Start.Sound(DateTimeOffset.Now))
+                {
+                    try { SoundStarted?.Invoke(); }
+                    catch (Exception e) { AppLog.Warn($"sound handler: {e.Message}"); }
+                }
+                _queue.Writer.TryWrite(new Work(WorkKind.Pcm, Pcm: pcm));
+            };
             s.Capture.Level += OnCaptureLevel;
             s.Capture.DeviceChanged += message => Notice(message, TimeSpan.FromSeconds(3));
             s.Capture.EngineDied += message =>
@@ -441,7 +461,10 @@ public sealed class DictationCoordinator : IAsyncDisposable
                 return factory();
             throw new CaptureException(FailureKind.NoMicrophone, T("Микрофон компьютера недоступен"));
         }
-        return new MouseAudioCapture(_services.Mouse, settings.AiMouseLedSync, openMic: locked);
+        // While the mouse works as a microphone for other programs, the button alone does not start its sound: measured
+        // on 2026-12-09, the first frame came 1,0–1,4 s after the press (the first 3–5 words were lost) — unless the
+        // program opened the microphone with a command at the very start, as it does for hands-free (0,04 s then).
+        return new MouseAudioCapture(_services.Mouse, settings.AiMouseLedSync, openMic: locked || settings.MouseMicForApps);
     }
 
     private static async Task BeginLiveSafeAsync(Session s)
