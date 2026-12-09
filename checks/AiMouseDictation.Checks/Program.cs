@@ -111,6 +111,8 @@ public static class Program
             case "miclink-langs":
                 return await MicLinkLanguagesAsync(args.Length > 1 ? args[1] : "", args.Length > 2 ? args[2].Split(',') : ["EN_US"]);
             default:
+                if (args.Contains("en"))
+                    _forcedLanguage = "en";                      // `unit en`: everything in English, as the CI sees it
                 await UnitAsync();
                 Check(IoPin(demo: false), "overlapped read: the report arrives in the buffer after the GC moved memory");
                 Check(SingleInstanceCheck(), "single instance: a second copy is refused while the first holds the mutex");
@@ -121,7 +123,7 @@ public static class Program
                 Check(FullScreenUnit(), "full screen: only a frameless window over a whole monitor is full screen");
                 Check(PillSpringUnit(), "pill spring: the sizes of the pill stay inside their range on late frames");
                 Check(CredentialCheck() == 0, "credentials: a key is written to the Credential Manager, read back and deleted (a record of the check's own name)");
-                Console.WriteLine($"unit checks: {_passed} passed, {_failed} failed");
+                Console.WriteLine($"unit checks: {_passed} passed, {_failed} failed" + (_forcedLanguage is null ? "" : " — in English"));
                 return _failed == 0 ? 0 : 1;
         }
     }
@@ -402,8 +404,13 @@ public static class Program
 
     // ---------------------------------------------------------------- unit
 
+    /// <summary>The language the unit checks are made to run in ("en" by `unit en`); null — as in Windows.</summary>
+    private static string? _forcedLanguage;
+
     private static async Task UnitAsync()
     {
+        if (_forcedLanguage is { } forced)
+            Text.Initialize(forced);
         var fin = "Сегодня я встал рано, потому что у меня было много дел. Сначала я сделал зарядку и позавтракал, Потом проверил и ответил на несколько писем. После обеда. Я поехал в магазин за продуктами и купил хлеб, молоко, овощи, вечером, мы с друзьями гуляли в парке разговаривали о работе и планах на выходные. Когда я вернулся домой. Я поужинал прочитал книгу. И лёг спать довольно поздно утром следующего дня мне.";
         var last = "Рано вставать. Я решил, что в выходные обязательно высплюсь, как следует.";
         string A(params string[] parts) => TranscriptAssembly.Assemble(parts);
@@ -694,7 +701,7 @@ public static class Program
         Text.Initialize("ru");
         var russianOrder = MicLinkOptions.LanguagesInUserOrder.ToArray();
         Check(englishOrder.Take(3).SequenceEqual(["RU_RU", "EN_US", "UK_UA"]) && englishOrder[3] == "BG_BG" && englishOrder[4] == "CA_ES" && englishOrder[^1] == "TR_TR" && russianOrder[3] == "BG_BG" && russianOrder[4] == "HU_HU" && russianOrder[^1] == "JA_JP" && russianOrder.ToHashSet().SetEquals(MicLinkOptions.Languages), "languages: the menu lists the three most used first, the rest by name in the interface language");
-        Text.Initialize(null);
+        Text.Initialize(_forcedLanguage);
         Check(Enum.GetValues<MouseAction>().All(a => a.Description() != a.ToString()), "mouse actions: every action is described in words, not by its member name");
         Check(MicLinkOptions.Languages.All(c => MicLinkOptions.LanguageName(c) != c) && MicLinkOptions.Languages.Select(MicLinkOptions.LanguageName).Distinct().Count() == 32 && MicLinkOptions.LanguageName("XX_XX") == "XX_XX", "languages: every language has its own name, an unknown code is shown as it is");
         Check(MicLinkOptions.DefaultForCulture(CultureInfo.GetCultureInfo("uk-UA")) == "UK_UA" && MicLinkOptions.DefaultForCulture(CultureInfo.GetCultureInfo("pt-BR")) == "PT_PT" && MicLinkOptions.DefaultForCulture(CultureInfo.GetCultureInfo("de-AT")) == "DE_DE" && MicLinkOptions.DefaultForCulture(CultureInfo.GetCultureInfo("ar-SA")) == "EN_US" && MicLinkOptions.DefaultForCulture(CultureInfo.GetCultureInfo("en-GB")) == "EN_US" && MicLinkOptions.DefaultForCulture(new CultureInfo("tr")) == "TR_TR", "languages: a new installation starts with the Windows language when the cloud has it, English elsewhere");
@@ -1624,7 +1631,7 @@ public static class Program
         var tokens = server.Asked.Where(name => name.StartsWith("tokens.txt")).ToList();
         Check(wrong.IsReady && File.ReadAllBytes(wrong.PathOf("tokens.txt")).SequenceEqual(files["tokens.txt"]), "local store: other bytes of the right length are not taken — the file is asked for again and comes right");
         Check(tokens.Count == 2 && tokens[0] == "tokens.txt" && tokens[1] == "tokens.txt", $"local store: after the wrong bytes the file begins from nothing, not from what was on disk ({string.Join("; ", tokens)})");
-        Check(File.ReadAllText(journal).Contains("Контрольная сумма скачанного файла не совпала"), "local store: the journal says the checksum did not match");
+        Check(File.ReadAllText(journal).Contains(Text.T("Контрольная сумма скачанного файла не совпала")), "local store: the journal says the checksum did not match");
 
         // A source that always refuses: six attempts at the file, then «failed» with the reason; the file before it is in place.
         server.Asked.Clear();
