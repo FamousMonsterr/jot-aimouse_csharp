@@ -165,7 +165,9 @@ public partial class App : Application
         InsertionCoordinator.TextBeforeCaret = () => settings.Read(s => s.InsertLeadingSpace) ? FocusedInput.TextBeforeCaret() : null;
         var insertion = new InsertionCoordinator(() => settings.Read(s => s.Insertion));
         var hub = new MouseHub();
-        var engines = new EngineFactory(settings, paths);
+        // A check may put small files of the local model in place of the real ones, given by a server on this computer.
+        var testModel = shots ? TestModel(ArgValue(args, "--local-test-model")) : null;
+        var engines = new EngineFactory(settings, paths, testModel?.Parts, testModel?.Hosts);
         var dictionary = new DictionaryStore(paths.DictionaryFile);
         var formatter = engines.CreateFormatter(dictionary);
         var coordinator = new DictationCoordinator(new CoordinatorServices(
@@ -232,10 +234,13 @@ public partial class App : Application
         _microphoneWatcher = microphoneWatcher;
         var sounds = new EarconPlayer(paths.SoundsDir, () => settings.Read(s => s.SoundsEnabled));
         var pill = new PillController(coordinator, settings, sounds);
+        // With the local engine chosen and its model not in memory the first words of a dictation wait for its loading: the
+        // pill says so in place of the seconds (in 0.1.24 nothing said it — seven seconds of silence at the first dictation).
+        pill.ModelLoading = () => settings.Read(s => s.Provider) == TranscriptionProvider.Local && !engines.Local.InMemory;
         var pillWindow = new PillWindow(pill.Model);
         pill.Attach(pillWindow);
         pillWindow.TargetWindow = () => tracker.LastUserWindow;
-        var tray = new TrayIconService { TestMode = demoRun };
+        var tray = new TrayIconService(noIcon: shots) { TestMode = demoRun };     // a screenshot or probe copy is not in the tray
         var retry = new RetryQueue(history, paths, engines.Create, () => dictionary.SanitizedVocabulary());
         retry.DrainFinished += report => CoordinatorNotice(report);
         var updates = new UpdateCoordinator(new UpdateService(UpdateService.Repository, UpdateService.RunningVersion), () =>
@@ -250,8 +255,8 @@ public partial class App : Application
         keyboardHook.MenuKey = quickMenu.HandleKey;
         var ctx = new AppContext(paths, settings, history, hub, router, coordinator, insertion, tracker, pill, tray, sounds, engines, dictionary, retry, updates, mouseMic);
         _ctx = ctx;
-        // The local model: what a stopped download left is finished before the first dictation, a model that is in place comes
-        // into memory before it, and the records that waited for it are recognized once it is there.
+        // The local model: while its engine is chosen, a model that is in place comes into memory before the first dictation,
+        // and the records that waited for it are recognized once it is there.
         engines.LocalModel.Refresh();
         engines.LocalModel.Changed += () => Dispatcher.BeginInvoke(new Action(() => LocalModelChanged(engines, settings, retry)));
         if (settings.Read(s => s.Provider) == TranscriptionProvider.Local)
@@ -291,7 +296,8 @@ public partial class App : Application
         });
 
         BuildTrayMenu(ctx);
-        ctx.Tray.Icon.TrayBalloonTipClicked += (_, _) => ctx.OpenPage("about");
+        if (ctx.Tray.Icon is { } trayIcon)
+            trayIcon.TrayBalloonTipClicked += (_, _) => ctx.OpenPage("about");
         formatter.AutoDegraded += () => coordinator.RaiseNotice(T("Подстройка тона выключена — вторая модель стала ошибаться. Умное распознавание продолжает работать."), TimeSpan.FromSeconds(5));
         pill.TrayChanged += visual =>
         {
@@ -310,6 +316,9 @@ public partial class App : Application
             if (!demoRun)
                 router.TestMode = settings.Read(s => s.ButtonTestMode);
             pill.SettingsChanged(name);
+            // The engine chosen in the window: the local one brings its model into memory and recognizes what waited for it.
+            if (name == nameof(AppSettings.Provider))
+                LocalModelChanged(engines, settings, retry);
             if (name == nameof(AppSettings.UiLanguage))
                 ApplyLanguage();               // the open windows are rebuilt in the new language
             RefreshStatus();
@@ -519,6 +528,40 @@ public partial class App : Application
                 }));
                 return;
             }
+            if (ArgValue(args, "--pill-hint-probe") is { } hintOut)
+            {
+                // A test asks for it: the pill in its real window (beyond every screen), through its real controller, lives
+                // through a dictation with the local engine chosen and its model not in memory — the words of loading, then
+                // the notice of the retry queue. A tone stands for the sound; nothing is played and nothing is inserted.
+                // The probe waits and measures: it runs in an operation of the usual priority (the continuations of one begun
+                // at the idle priority wait there behind every animation of the pill).
+                Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() => Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(async () =>
+                {
+                    string report;
+                    try { report = await PillProbes.ControllerHint(ctx); }
+                    catch (Exception e) { report = "FAILED " + e.GetType().Name + ": " + e.Message; }
+                    File.WriteAllText(hintOut, report);
+                    Shutdown();
+                }))));
+                return;
+            }
+            if (ArgValue(args, "--local-flow-probe") is { } flowOut)
+            {
+                // A test asks for it: the page «Dictation» of a window that is never shown lives through the installation of the
+                // local model by its buttons and through the press that turns the engine on; the files come from a server on this
+                // computer (`--local-test-model`). What the page said at every step goes to the file. The probe waits: it runs
+                // in an operation of the usual priority, as the probe of the pill does.
+                var modelServer = TestModel(ArgValue(args, "--local-test-model"))?.Hosts is [var first, ..] ? first : "http://localhost:1/";
+                Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() => Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(async () =>
+                {
+                    string report;
+                    try { report = await AiMouseDictation.App.Pages.Pages.LocalFlowProbe(ctx, modelServer); }
+                    catch (Exception e) { report = "FAILED " + e.GetType().Name + ": " + e.Message; }
+                    File.WriteAllText(flowOut, report);
+                    Shutdown();
+                }))));
+                return;
+            }
             if (ArgValue(args, "--cover-probe") is { } coverOut)
             {
                 // A test asks for it: after `--probe-delay` milliseconds cover the window `--probe-window <handle in hex>`
@@ -565,7 +608,7 @@ public partial class App : Application
             if (drawnPage is { } hidden)
             {
                 AiMouseDictation.App.Pages.Pages.InstallSample = ArgValue(args, "--install-sample");     // the page «Microphone for programs» as after a failed or unfinished installation
-                AiMouseDictation.App.Pages.Pages.LocalSample = ArgValue(args, "--local-sample");             // the card of the local model: ready, downloading or failed
+                AiMouseDictation.App.Pages.Pages.LocalSample = ArgValue(args, "--local-sample");             // the local engine: missing, interrupted, downloading, failed or ready, with -chosen / -notchosen
                 var hiddenWindow = new MainWindow(ctx);
                 hiddenWindow.Show(hidden);
                 var hiddenFile = Path.Combine(ArgValue(args, "--render")!, hidden + ".png");
@@ -1210,8 +1253,11 @@ public partial class App : Application
         menu.Items.Add(_autostartItem);
         menu.Items.Add(new MenuItem { Header = T("Выход"), Command = new RelayCommand(ExitApp) });
         menu.Opened += (_, _) => RefreshStatus();
-        ctx.Tray.Icon.ContextMenu = menu;
-        ctx.Tray.Icon.MenuActivation = PopupActivationMode.All;      // left or right click opens the menu (as Jot's status item)
+        if (ctx.Tray.Icon is { } trayIcon)                           // a screenshot or probe copy makes no icon (TrayIconService)
+        {
+            trayIcon.ContextMenu = menu;
+            trayIcon.MenuActivation = PopupActivationMode.All;      // left or right click opens the menu (as Jot's status item)
+        }
         RefreshStatus();
     }
 
@@ -1284,7 +1330,7 @@ public partial class App : Application
             updates.Announced = true;
             try
             {
-                _ctx.Tray.Icon.ShowBalloonTip(T("Диктовка AiMouse — версия {0}", updates.Release.Version),
+                _ctx.Tray.Icon?.ShowBalloonTip(T("Диктовка AiMouse — версия {0}", updates.Release.Version),
                     T("Доступно обновление. Скачать и установить: «О программе» → «Скачать и обновить»."), BalloonIcon.Info);
             }
             catch (Exception e)
@@ -1304,22 +1350,28 @@ public partial class App : Application
             _ctx.Coordinator.RaiseNotice(T("Записи ждут — исправьте ключ API в настройках"), TimeSpan.FromSeconds(5));
     }
 
-    /// <summary>At the start and at every change of the local model, while the local engine is chosen: a download that is
-    /// not finished goes on (a failed one waits for the user — the card says why), a model that is in place comes into
-    /// memory, and the records that waited for it are recognized.</summary>
+    /// <summary>The files and the sources of the local model as a check names them — a file of JSON written by the check: small
+    /// files, given by a server on this computer. Null in every other run.</summary>
+    private static (AiMouseDictation.Core.Engines.Local.LocalModelFile[] Parts, string[] Hosts)? TestModel(string? manifest)
+    {
+        if (manifest is null || !File.Exists(manifest))
+            return null;
+        using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(manifest));
+        var hosts = doc.RootElement.GetProperty("hosts").EnumerateArray().Select(host => host.GetString()!).ToArray();
+        var parts = doc.RootElement.GetProperty("files").EnumerateArray().Select(file => new AiMouseDictation.Core.Engines.Local.LocalModelFile(
+            file.GetProperty("file").GetString()!, file.GetProperty("size").GetInt64(), file.GetProperty("sha256").GetString()!,
+            file.GetProperty("repo").GetString()!, file.GetProperty("revision").GetString()!)).ToArray();
+        return (parts, hosts);
+    }
+
+    /// <summary>When the local engine is chosen, and at every change of its model while it is: a model that is in place comes
+    /// into memory before the first dictation, and the records that waited for it are recognized. The installation of the model
+    /// is not begun here: it begins only by the button on the page «Dictation» (0.1.25 — the user asked for a process under
+    /// their own control), and the page says what to press when the model is not there.</summary>
     private static void LocalModelChanged(EngineFactory engines, SettingsStore settings, RetryQueue retry)
     {
-        if (settings.Read(s => s.Provider) != TranscriptionProvider.Local)
+        if (settings.Read(s => s.Provider) != TranscriptionProvider.Local || !engines.LocalModel.IsReady)
             return;
-        var model = engines.LocalModel;
-        if (model.IsDownloading)
-            return;
-        if (!model.IsReady)
-        {
-            if (model.State != AiMouseDictation.Core.Engines.Local.LocalModelState.Failed)
-                model.DownloadInBackground();
-            return;
-        }
         engines.Local.WarmInBackground();
         _ = retry.DrainAsync(CancellationToken.None);
     }
@@ -1363,9 +1415,12 @@ public partial class App : Application
             item.IsChecked = code == language;
         _autostartItem.IsChecked = Autostart.IsEnabled;
         // A test copy keeps its label: with the normal text two identical icons sat in the tray (the user's and mine).
+        // The engine that works now is in the hint of the tray too: one more place to see that the choice took effect.
         _ctx.Tray.ToolTip = _ctx.Tray.TestMode
             ? T("Диктовка AiMouse {0} — тестовая копия", UpdateService.RunningVersion)
-            : T("Диктовка AiMouse {0} — {1}", UpdateService.RunningVersion, T(MicLinkOptions.LanguageName(language)));
+            : T("Диктовка AiMouse {0} — {1}", UpdateService.RunningVersion, _ctx.Settings.Read(s => s.Provider) == TranscriptionProvider.Local
+                ? T("на этом компьютере")
+                : T(MicLinkOptions.LanguageName(language)));
     }
 
     private async void ExitApp()

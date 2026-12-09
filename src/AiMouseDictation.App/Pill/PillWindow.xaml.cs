@@ -188,6 +188,8 @@ public partial class PillWindow : Window
     /// <summary>Where the window was placed last (without the shift of <see cref="OffScreen"/>), and the work area it was
     /// placed in — for the check.</summary>
     public Point PlacedAt { get; private set; }
+    /// <summary>The width of the surface of the pill as drawn — for a check.</summary>
+    public double PillWidth => _view.PillRect.Width;
     public ScreenArea? PlacedArea { get; private set; }
     public nint Handle => _hwnd;
 

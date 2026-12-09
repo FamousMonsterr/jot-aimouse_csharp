@@ -108,6 +108,10 @@ public static class Program
             case "pill-frames":
                 return await PillFramesAsync(args.Length > 1 ? args[1] : Path.Combine(AppContext.BaseDirectory, "AiMouseDictation.exe"),
                     args.Length > 2 ? args[2] : Path.Combine(Path.GetTempPath(), "aimouse-pill-frames"));
+            case "pill-hint":
+                return await PillHintAsync(args.Length > 1 ? args[1] : Path.Combine(AppContext.BaseDirectory, "AiMouseDictation.exe"));
+            case "local-flow":
+                return await LocalFlowAsync(args.Length > 1 ? args[1] : Path.Combine(AppContext.BaseDirectory, "AiMouseDictation.exe"));
             case "miclink-langs":
                 return await MicLinkLanguagesAsync(args.Length > 1 ? args[1] : "", args.Length > 2 ? args[2].Split(',') : ["EN_US"]);
             default:
@@ -472,6 +476,10 @@ public static class Program
         // the local engine (0.1.24): what needs no model
         LocalAudioUnit();
         LocalPcmBufferUnit();
+        LocalEngineWordsUnit();
+        ModelWaitUnit();
+        await QueuedReasonAsync();
+        await LocalTooSlowAsync();
         await LocalModelStoreAsync();
 
         // state machine
@@ -1281,6 +1289,155 @@ public static class Program
     }
 
     /// <summary>Sound for the recognizer: WAV files, floats, the pause in front, where a long recording is cut, the text.</summary>
+    /// <summary>The one word of the local engine for every combination of its facts — the page and the pill choose their words
+    /// by it — and the reason of a dictation that waits for the model (0.1.25).</summary>
+    private static void LocalEngineWordsUnit()
+    {
+        void C(bool ok, string what) => Check(ok, "local engine: " + what);
+        // (the files on the disk, the engine chosen, the model in memory) → the word, with nothing of the files downloaded yet
+        (LocalModelState State, bool Chosen, bool Memory, LocalEngineWord Word)[] table =
+        [
+            (LocalModelState.Missing, false, false, LocalEngineWord.Off),
+            (LocalModelState.Missing, true, false, LocalEngineWord.NotInstalled),
+            (LocalModelState.Downloading, false, false, LocalEngineWord.Off),
+            (LocalModelState.Downloading, true, false, LocalEngineWord.Installing),
+            (LocalModelState.Ready, false, false, LocalEngineWord.InstalledNotChosen),
+            (LocalModelState.Ready, true, false, LocalEngineWord.OnCold),
+            (LocalModelState.Ready, true, true, LocalEngineWord.On),
+            (LocalModelState.Failed, false, false, LocalEngineWord.Off),
+            (LocalModelState.Failed, true, false, LocalEngineWord.Failed),
+        ];
+        foreach (var (state, chosen, memory, word) in table)
+            C(LocalEngineWords.Of(chosen, state, 0, memory) == word, $"{state}, the engine {(chosen ? "chosen" : "not chosen")}, the model {(memory ? "in" : "not in")} memory → {word}");
+        // A part of the files is on the disk and nothing is being downloaded: the installation was interrupted.
+        C(LocalEngineWords.Of(true, LocalModelState.Missing, 0.43, false) == LocalEngineWord.Interrupted, "a part of the files and the engine chosen → Interrupted");
+        C(LocalEngineWords.Of(false, LocalModelState.Missing, 0.43, false) == LocalEngineWord.Off, "a part of the files and the engine not chosen → Off");
+        // While it is not installed the memory changes nothing; while it is installed a part of the files changes nothing.
+        foreach (var state in new[] { LocalModelState.Downloading, LocalModelState.Failed })
+            C(LocalEngineWords.Of(true, state, 0.43, true) == LocalEngineWords.Of(true, state, 0, false), $"{state}: neither the memory nor a part of the files changes the word");
+        C(LocalEngineWords.Of(true, LocalModelState.Ready, 0.43, true) == LocalEngineWord.On, "the model ready and in memory → On, whatever is on the disk");
+        // Every word is reached by some facts: none is dead.
+        var produced = table.Select(row => row.Word).ToHashSet();
+        produced.Add(LocalEngineWord.Interrupted);
+        C(produced.SetEquals(Enum.GetValues<LocalEngineWord>()), $"every word of the local engine is reached by some facts ({produced.Count} of {Enum.GetValues<LocalEngineWord>().Length})");
+        // A dictation that cannot be recognized now: History keeps the details, the pill gets words of their own when the details
+        // are too long for its one line.
+        var missing = LocalService.NotReady(LocalModelState.Missing, 0, null);
+        var downloading = LocalService.NotReady(LocalModelState.Downloading, 0.4312, null);
+        var failed = LocalService.NotReady(LocalModelState.Failed, 0, "HTTP 503");
+        C(missing.Kind == TranscribeErrorKind.Offline && downloading.Kind == TranscribeErrorKind.Offline && failed.Kind == TranscribeErrorKind.Offline,
+            "each of them sends the recording to the retry queue (the kind «offline»)");
+        C(missing.Message != downloading.Message && missing.Message != failed.Message && downloading.Message != failed.Message, "the reason is different for a model that is missing, being installed and failed");
+        C(downloading.Message.Contains("43") && !downloading.Message.Contains("HTTP"), $"the details of an installation in progress tell how far it is («{downloading.Message}»)");
+        C(failed.Message.Contains("HTTP 503"), $"the details of a failed installation keep the error («{failed.Message}»)");
+        C(failed.Notice is { } brief && !brief.Contains("HTTP") && brief.Length < failed.Message.Length, "the notice of a failed installation stays short: the error is in the details, not on the pill");
+        C(missing.Notice is null && downloading.Notice is null && LocalService.TooSlow().Notice is { } slow && slow.Length < LocalService.TooSlow().Message.Length,
+            "the notice is the message itself when it already fits the pill, and words of its own when it does not");
+    }
+
+    /// <summary>When the pill says that the model is being loaded: in one case out of sixteen — the microphone heard the user,
+    /// no word has come, the state is a recording, the model is not in memory.</summary>
+    private static void ModelWaitUnit()
+    {
+        var said = 0;
+        var onlyWhenEverything = true;
+        for (var bits = 0; bits < 16; bits++)
+        {
+            var sound = (bits & 1) != 0;
+            var words = (bits & 2) != 0 ? 12 : 0;
+            var recording = (bits & 4) != 0;
+            var notInMemory = (bits & 8) != 0;
+            if (!ModelWait.Said(sound, words, recording, notInMemory, 3.0))
+                continue;
+            said++;
+            onlyWhenEverything &= sound && words == 0 && recording && notInMemory;
+        }
+        Check(said == 1 && onlyWhenEverything, $"model wait: the pill says the model is being loaded in one case out of sixteen — sound, no words yet, a recording, the model not in memory ({said})");
+        // A model that is not in memory long after the sound began is not coming (the load takes five to ten seconds): the seconds come back.
+        var longest = ModelWait.Longest.TotalSeconds;
+        Check(longest is >= 15 and <= 30 && ModelWait.Said(true, 0, true, true, longest - 0.1) && !ModelWait.Said(true, 0, true, true, longest + 0.1),
+            $"model wait: the words of loading stay at most {longest:0} seconds — then the seconds come back");
+    }
+
+    /// <summary>The clock of the coordinator ran out before the processor answered: the recording goes to the retry queue with
+    /// whole words, not with the cancellation itself (0.1.25 — with the local model the pill would have shown the words of the
+    /// timeout). The model is in place as small files with their mark; the clock is already out when the work begins.</summary>
+    private static async Task LocalTooSlowAsync()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "aimouse-local-slow-" + Guid.NewGuid().ToString("N")[..8]);
+        var paths = new AppPaths(dir);
+        var bytes = new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 };
+        var parts = LocalModel.Parts.Select(part => part with { Size = bytes.Length, Sha256 = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).ToLowerInvariant() }).ToArray();
+        var model = new LocalModel(paths, parts);
+        Directory.CreateDirectory(model.Folder);
+        foreach (var part in parts)
+            await File.WriteAllBytesAsync(model.PathOf(part.File), bytes);
+        await File.WriteAllTextAsync(Path.Combine(model.Folder, "verified.json"),
+            System.Text.Json.JsonSerializer.Serialize(new { model = LocalModel.Name, sha256 = parts.ToDictionary(part => part.File, part => part.Sha256) }));
+        model.Refresh();
+        Check(model.IsReady, "local too slow: the small model counts as in place");
+        using var clock = new CancellationTokenSource();
+        clock.Cancel();
+        TranscribeException? failure = null;
+        Exception? thrown = null;
+        try
+        {
+            await new LocalService(model).TranscribeAsync(MakeWav(new short[3200], LocalAudio.Rate), 0.2, SessionLanguage.Default, [], clock.Token);
+        }
+        catch (TranscribeException e)
+        {
+            failure = e;
+        }
+        catch (Exception e)
+        {
+            thrown = e;                                     // the cancellation itself came out: the pill would have got nothing to say
+        }
+        Check(failure is { Kind: TranscribeErrorKind.Offline, Notice: not null } && failure.Message == LocalService.TooSlow().Message,
+            $"local too slow: the clock that ran out sends the recording to the retry queue with whole words ({failure?.Kind.ToString() ?? thrown?.GetType().Name ?? "no exception"}, «{failure?.Notice}»)");
+        try { Directory.Delete(dir, true); } catch { }
+    }
+
+    /// <summary>An engine that cannot work: every recording goes to the retry queue, with details of their own and words for the pill.</summary>
+    private sealed class OfflineService(string notice) : ITranscriptionService
+    {
+        public string Provider => "offline";
+        public bool SupportsBatchFallback => true;
+        public ILiveTranscriber? CreateLive(SessionLanguage language, IReadOnlyList<string> vocabulary) => null;
+        public Task<TranscriptionResult> TranscribeAsync(ReadOnlyMemory<byte> wavBytes, double durationSeconds, SessionLanguage language,
+            IReadOnlyList<string> vocabulary, CancellationToken ct) => throw new TranscribeException(TranscribeErrorKind.Offline, "the details of the record", notice: notice);
+    }
+
+    /// <summary>A dictation whose engine cannot work goes to the retry queue: its details go to History, and the words for the
+    /// pill are kept apart (0.1.25 — with the local model they say what is the matter and where it is installed). A tone stands
+    /// for the speech.</summary>
+    private static async Task QueuedReasonAsync()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "aimouse-queued-" + Guid.NewGuid().ToString("N")[..8]);
+        var paths = new AppPaths(dir);
+        AppLog.Init(Path.Combine(dir, "app.log"));
+        var settings = new SettingsStore(paths.SettingsFile);
+        settings.Update(s => s.AudioSource = AudioSource.SystemMic);
+        const string notice = "the words for the pill";
+        var tone = new short[16000 * 3 / 2];
+        for (var i = 0; i < tone.Length; i++)
+            tone[i] = (short)(8000 * Math.Sin(2 * Math.PI * 220 * i / 16000.0));
+        var services = new CoordinatorServices(settings, new MouseHub(), () => new OfflineService(notice),
+            new NullInsertion(), new NullForegroundTracker(), paths, new HistoryStore(paths),
+            SystemMicrophoneFactory: () => new WavCapture(MemoryMarshal.AsBytes(tone.AsSpan()).ToArray()));
+        await using var coordinator = new DictationCoordinator(services);
+        Check(coordinator.QueuedReason is null, "queued reason: nothing is said before a dictation");
+        coordinator.Handle(HotkeyIntent.Begin, SessionLanguage.Default);
+        await Task.Delay(2500);
+        coordinator.Handle(HotkeyIntent.Finalize);
+        var deadline = DateTime.UtcNow.AddSeconds(20);
+        while (coordinator.State.IsActive && DateTime.UtcNow < deadline)
+            await Task.Delay(50);
+        var rows = new HistoryStore(paths).Query();
+        Check(coordinator.QueuedReason == notice && rows.Count == 1 && rows[0].Status == SessionStatus.QueuedForRetry && rows[0].ErrorMessage == "the details of the record",
+            $"queued reason: the recording is queued, its details go to History and the words for the pill are kept apart ({coordinator.QueuedReason}; {rows.Count} row(s){(rows.Count > 0 ? $", {rows[0].Status}" : "")})");
+        try { Directory.Delete(dir, true); } catch { }
+    }
+
     private static void LocalAudioUnit()
     {
         var expected = new float[] { 0, 0.5f, -0.5f, 32767 / 32768f };
@@ -1473,6 +1630,14 @@ public static class Program
             var response = context.Response;
             try
             {
+                if (context.Request.Url!.AbsolutePath == "/control")
+                {
+                    // A check asks that the files be given at full speed from now on (0.1.25: the installation was stopped on purpose).
+                    lock (Asked) Slow.Clear();
+                    response.StatusCode = 200;
+                    response.Close();
+                    return;
+                }
                 var name = context.Request.Url!.Segments[^1];
                 var range = context.Request.Headers["Range"];
                 byte[] bytes;
@@ -3307,6 +3472,28 @@ public static class Program
                     C(Regex.IsMatch(listenTimer, @"^\d+:\d\d$"), $"the seconds are on the pill from the first second of a recording («{listenTimer}»)");
                     C(waitTimer is "Секунду…" or "One second…", $"until the microphone hears the pill asks to wait in place of the seconds («{waitTimer}»)");
                     C(Number(values, "wait-width-end") == 200, $"the words of waiting fit the capsule of a recording ({Number(values, "wait-width-end"):0.0} px)");
+                    // 0.1.25: while the model of the local engine is being loaded the pill says so in place of the seconds and
+                    // the capsule widens to hold the words; and every notice fits its capsule — the words are one line.
+                    if (values.ContainsKey("model-timer"))
+                    {
+                        var modelTimer = values["model-timer"];
+                        C(modelTimer is "Загружаю модель…" or "Loading the model…", $"while the model is being loaded the pill says so in place of the seconds («{modelTimer}»)");
+                        var modelWidth = Number(values, "model-width-end");
+                        C(modelWidth > 200 && modelWidth <= 320 && Number(values, "model-smallest") >= 200 && Number(values, "model-opacity-start") == 1 && Number(values, "model-opacity-end") == 1,
+                            $"the capsule of a recording widens for those words and stays the same recording ({modelWidth:0.0} px)");
+                    }
+                    if (double.TryParse(values.GetValueOrDefault("notice-limit", ""), NumberStyles.Float, CultureInfo.InvariantCulture, out var noticeLimit)
+                        && double.TryParse(values.GetValueOrDefault("error-limit", ""), NumberStyles.Float, CultureInfo.InvariantCulture, out var errorLimit))
+                    {
+                        foreach (var (key, value) in values.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+                        {
+                            if (!key.StartsWith("notice-") || key is "notice-limit" or "error-limit")
+                                continue;
+                            var width = double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) ? parsed : double.NaN;
+                            var limit = key.StartsWith("notice-error-") ? errorLimit : noticeLimit;
+                            C(width <= limit, $"the notice «{key["notice-".Length..]}» fits one line of the pill ({value} px of {limit})");
+                        }
+                    }
                 }
             }
             else
@@ -3455,8 +3642,9 @@ public static class Program
 
     /// <summary>The pill's changes of state as pictures for eyes — the check mark coming in and going away, and since 0.1.21
     /// every other change (the dot → recording, recording → processing, the words staying while processing begins, processing →
-    /// an error, the error → the dot, the dot → away, away → the dot), half a second each, in both themes: eight sheets, and
-    /// twenty-two since 0.1.21. The check sees that they are there; whether they are pretty is for the one who looks at them.
+    /// an error, the error → the dot, the dot → away, away → the dot), half a second each, in both themes: eight sheets,
+    /// twenty-two since 0.1.21, and twenty-four since 0.1.25 (the words of waiting become those of the model being loaded). The
+    /// check sees that they are there; whether they are pretty is for the one who looks at them.
     /// Nothing is shown on the screen.</summary>
     private static async Task<int> PillFramesAsync(string exe, string dir)
     {
@@ -3478,6 +3666,8 @@ public static class Program
         if (Values(text).ContainsKey("changes"))       // 0.1.21 on: the other changes of the state
             kinds.AddRange(new[] { "DotToListening", "ListeningToProcessing", "WordsToCorrection", "ProcessingToError", "ErrorToDot", "DotToHidden", "HiddenToDot" }
                 .Select(change => "change-" + change));
+        if (Values(text).ContainsKey("model-timer"))   // 0.1.25 on: the words of the model being loaded
+            kinds.Add("change-WaitingToModel");
         var sheets = kinds.SelectMany(kind => new[] { "light", "dark" }.Select(theme => Path.Combine(dir, $"{kind}-{theme}.png"))).ToArray();
         var ok = ended && copy.ExitCode == 0 && Values(text).ContainsKey("pictures");
         Check(ok && sheets.All(sheet => File.Exists(sheet) && new FileInfo(sheet).Length > 5000),
@@ -3486,6 +3676,143 @@ public static class Program
             Console.WriteLine($"     {(File.Exists(sheet) ? new FileInfo(sheet).Length.ToString("N0") + " bytes" : "missing")}  {sheet}");
         try { Directory.Delete(data, true); } catch { }
         return ok && sheets.All(sheet => File.Exists(sheet)) ? 0 : 1;
+    }
+
+    /// <summary>The pill in a dictation with the local engine chosen and its model not in memory (0.1.25): in the real window,
+    /// beyond every screen, and through the real controller — fed by a tone, with an engine that cannot work — it says from the
+    /// first sound that the model is being loaded, stops when the model is in memory, and when the recording has gone to the
+    /// retry queue it shows the words the engine gave. Nothing is shown on the screen and nothing is played.</summary>
+    private static async Task<int> PillHintAsync(string exe)
+    {
+        if (!File.Exists(exe))
+        {
+            Console.WriteLine($"FAIL no app at {exe}");
+            _failed++;
+            return 1;
+        }
+        var data = Path.Combine(Path.GetTempPath(), "aimouse-pill-hint-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(data);
+        var report = Path.Combine(data, "hint.txt");
+        using var copy = StartDemo(exe, $"--shots --pill-hint-probe \"{report}\"", data);
+        var ended = await RunDemo(copy);
+        var text = File.Exists(report) ? File.ReadAllText(report).Trim() : "";
+        Console.WriteLine($"     the copy says: {(text.Length > 0 ? OneLine(text) : "nothing (no result file)")}");
+        var values = Values(text);
+        var failedBefore = _failed;
+        void C(bool ok, string what) => Check(ok, "pill hint: " + what);
+        double Number(string name) => double.TryParse(values.GetValueOrDefault(name, ""), NumberStyles.Float, CultureInfo.InvariantCulture, out var number) ? number : double.NaN;
+        var seconds = Number("loading-seconds");
+        var width = Number("loading-width");
+        C(ended && copy.ExitCode == 0 && values.ContainsKey("loading-shown"), "the copy lives through the dictation and ends by itself");
+        C(values.GetValueOrDefault("loading-shown") == "True" && seconds is >= 0 and < 1.5, $"from the first sound the pill says that the model is being loaded ({seconds:0.0} s after it)");
+        C(width is > 200 and <= 320, $"the capsule is as wide as those words ({width:0.0} px)");
+        C(values.GetValueOrDefault("loading-gone") == "True", "when the model is in memory the seconds come back");
+        C(values.GetValueOrDefault("notice") == "the words for the pill" && values.GetValueOrDefault("notice-kind") == "Notice",
+            $"when the recording goes to the retry queue the pill shows the words the engine gave («{values.GetValueOrDefault("notice")}»)");
+        C(values.GetValueOrDefault("badge") == "LOCAL", $"with the local engine the badge of the pill says LOCAL («{values.GetValueOrDefault("badge")}»)");
+        // Until 0.1.24 every probe copy put its icon into the tray for its few seconds: the user saw it appear and vanish.
+        C(values.GetValueOrDefault("tray-icon") == "False", $"the probe copy leaves no icon in the tray (created: {values.GetValueOrDefault("tray-icon")})");
+        try { Directory.Delete(data, true); } catch { }
+        return _failed == failedBefore ? 0 : 1;
+    }
+
+    /// <summary>The page «Dictation» lives through the installation of the local model by its buttons — in a copy of the program
+    /// whose window is never shown, with the files coming from a server on this computer (0.1.25): the installation begins only by
+    /// the button and says how it goes, a stop leaves what is on the disk and the installation goes on from the same place, and
+    /// when the model is in place the engine is turned on by a second press — not by itself.</summary>
+    private static async Task<int> LocalFlowAsync(string exe)
+    {
+        if (!File.Exists(exe))
+        {
+            Console.WriteLine($"FAIL no app at {exe}");
+            _failed++;
+            return 1;
+        }
+        var data = Path.Combine(Path.GetTempPath(), "aimouse-local-flow-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(data);
+        var failedBefore = _failed;
+        var report = Path.Combine(data, "flow.txt");
+        var random = new Random(7);
+        byte[] Bytes(int size) { var bytes = new byte[size]; random.NextBytes(bytes); return bytes; }
+        var files = new Dictionary<string, byte[]>
+        {
+            ["encoder.int8.onnx"] = Bytes(1_500_000),
+            ["decoder.onnx"] = Bytes(40_000),
+            ["joiner.onnx"] = Bytes(30_000),
+            ["tokens.txt"] = Bytes(939),
+        };
+        var port = FreeTcpPort();
+        using var server = new ModelServer(files, port);
+        server.Slow["encoder.int8.onnx"] = 120;                       // about three seconds for the encoder: time to stop it
+        var manifest = Path.Combine(data, "model.json");
+        File.WriteAllText(manifest, System.Text.Json.JsonSerializer.Serialize(new
+        {
+            hosts = new[] { $"http://localhost:{port}/" },
+            files = LocalModel.Parts.Select(part => new
+            {
+                file = part.File,
+                size = files[part.File].Length,
+                sha256 = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(files[part.File])).ToLowerInvariant(),
+                repo = part.Repo,
+                revision = part.Revision,
+            }),
+        }));
+        using var copy = StartDemo(exe, $"--shots --local-test-model \"{manifest}\" --local-flow-probe \"{report}\"", data);
+        var ended = await RunDemo(copy);
+        var text = File.Exists(report) ? File.ReadAllText(report).Trim() : "";
+        Console.WriteLine($"     the copy says: {(text.Length > 0 ? OneLine(text) : "nothing (no result file)")}");
+        var values = Values(text);
+        void C(bool ok, string what) => Check(ok, "local flow: " + what);
+        string Of(string step, string what) => values.GetValueOrDefault(step + "-" + what, "");
+        bool Shown(string step, string what) => Of(step, what) == "Visible";
+        double Number(string step) => double.TryParse(Of(step, "progress"), NumberStyles.Float, CultureInfo.InvariantCulture, out var number) ? number : double.NaN;
+        var cloud = Text.T("Сейчас диктует: облако MicLink (модель 61).");
+        var on = Text.T("Движок «На этом компьютере» включён");
+        C(ended && copy.ExitCode == 0 && values.ContainsKey("start-engine"), "the copy lives through the steps and ends by itself");
+        C(Of("start", "engine").Contains(cloud) && Of("start", "card").Contains(Text.T("Модель не установлена")) && Of("start", "provider") == "0",
+            "at the start the cloud works and the model is not installed");
+        C(Of("start", "install") == Text.T("Установить модель") + "|Visible" && !Shown("start", "stop") && !Shown("start", "enable"),
+            "at the start the card offers «Install the model» and nothing else");
+        // The engine chosen in the list while its model is not installed (the real list, turned as the «turn on» press turns it):
+        // the line under the list says so and what to press — and nothing is begun by itself (until 0.1.24 the download began here).
+        C(values.GetValueOrDefault("chosen-downloading") == "False" && Of("chosen", "provider") == "3" && Number("chosen") == 0
+            && Of("chosen", "engine").Contains(Text.T("Движок «На этом компьютере» выбран, но модель не установлена"))
+            && Of("chosen", "card").Contains(Text.T("Модель не установлена")) && Of("chosen", "install") == Text.T("Установить модель") + "|Visible",
+            "the engine chosen without its model: the line says so and what to press, and nothing is begun by itself");
+        // The words of the line before the number in brackets (the check needs a part of the text, whatever the language).
+        static string Head(string text)
+        {
+            var words = Text.T(text);
+            var at = words.IndexOf("({", StringComparison.Ordinal);
+            return (at > 0 ? words[..at] : words).TrimEnd();
+        }
+        C(Number("pressed") is > 0 and < 1 && Of("pressed", "card").Contains(Text.T("Устанавливаю модель")) && Of("pressed", "install").EndsWith("|Collapsed")
+            && Shown("pressed", "stop") && !Shown("pressed", "enable") && Of("pressed", "provider") == "3"
+            && Of("pressed", "engine").Contains(Head("Движок «На этом компьютере» выбран, но модель ещё устанавливается ({0:P0}): пока диктовки сохраняются в историю и распознаются после установки.")),
+            "after the press the installation goes on: how far it is, «Stop» instead of the button — and the line of the engine follows it");
+        C(Number("stopped") is > 0 and < 1 && Of("stopped", "card").Contains(Text.T("Установка прервана")) && Of("stopped", "install") == Text.T("Продолжить установку") + "|Visible"
+            && !Shown("stopped", "stop") && Of("stopped", "engine").Contains(Head("Движок «На этом компьютере» выбран, но установка модели не закончена ({0:P0}): нажмите «Продолжить установку» ниже — без модели диктовки сохраняются в историю и распознаются после установки.")),
+            "after «Stop» what is on the disk stays and the card offers to go on from the same place");
+        C(Of("unchosen", "provider") == "0" && Of("unchosen", "engine").Contains(cloud) && Of("unchosen", "install") == Text.T("Продолжить установку") + "|Visible",
+            "the cloud chosen again: the line says so, and the card still offers to go on");
+        C(Of("installed", "card").Contains(Text.T("Модель установлена")) && Of("installed", "card").Contains(Text.T("Движок пока не выбран.")) && Shown("installed", "enable")
+            && Of("installed", "install").EndsWith("|Collapsed") && !Shown("installed", "stop") && Of("installed", "provider") == "0" && Of("installed", "engine").Contains(cloud),
+            "when the model is in place the engine is NOT turned on by itself: the cloud still works, and the card offers to turn it on");
+        C(Of("enabled", "provider") == "3" && Of("enabled", "engine").Contains(on) && !Shown("enabled", "enable") && !Of("enabled", "card").Contains(Text.T("Движок пока не выбран."))
+            && values.GetValueOrDefault("state") == "Ready" && Of("enabled", "card").Contains(Text.T("Модель установлена")),
+            "by the press of the card the engine is on: the line says so, and the press is gone");
+        // The second installation asked for the rest of the encoder from the byte the first one was stopped at, and the mark of
+        // the checked files stands in the folder of the copy.
+        var shots = Path.Combine(Path.GetTempPath(), "AiMouseDictation-shots");
+        var marker = Path.Combine(shots, "models", LocalModel.Name, "verified.json");
+        C(server.Asked.Any(asked => asked.StartsWith("encoder.int8.onnx from ", StringComparison.Ordinal)) && File.Exists(marker),
+            $"the installation went on from the byte it was stopped at, and the files are marked as checked ({string.Join(", ", server.Asked)})");
+        // By the choice of the engine the model is brought into memory — once: not while it was missing, not before the press.
+        var journal = File.Exists(Path.Combine(shots, "app.log")) ? File.ReadAllLines(Path.Combine(shots, "app.log")) : [];
+        var loadings = journal.Count(line => line.Contains("local model: loading", StringComparison.Ordinal));
+        C(loadings == 1, $"by the press that turned the engine on the model is brought into memory — once ({loadings} time(s) in the journal)");
+        try { Directory.Delete(data, true); } catch { }
+        return _failed == failedBefore ? 0 : 1;
     }
 
     /// <summary>The Credential Manager through the store of the program: a key is written, read back and deleted. The record

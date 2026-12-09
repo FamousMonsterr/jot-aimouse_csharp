@@ -141,8 +141,8 @@ public static class Pages
             lines.Add(T("Статус: ") + StatusName(m.Status));
             if (m.ErrorMessage is not null)
                 lines.Add(T("Подробности: ") + (m.ErrorMessage.Length > 160 ? m.ErrorMessage[..160] : m.ErrorMessage));
-            if (m.ModelId is not null)
-                lines.Add(T("Модель: ") + m.ModelId);
+            if (m.ModelId is { } model)
+                lines.Add(T("Модель: ") + (model == LocalService.Id ? T("Parakeet v3 — на этом компьютере") : model));
             lines.Add(audioPath.Length > 0 && File.Exists(audioPath) ? T("Звук записи сохранён.") : T("Звук записи удалён по сроку хранения или не записывался."));
             playButton.IsEnabled = audioPath.Length > 0 && File.Exists(audioPath);
             detail.Text = string.Join(Environment.NewLine, lines);
@@ -597,16 +597,60 @@ public static class Pages
             TranscriptionProvider.Gemini => "Google Gemini",
             _ => T("На этом компьютере (Parakeet v3)"),
         };
-        var provider = Ui.Combo(Enum.GetValues<TranscriptionProvider>(), S(ctx, s => s.Provider), v =>
+        var engines = Enum.GetValues<TranscriptionProvider>();
+        // What works now, in one line under the list: the choice works at once, and with the local engine the line says whether
+        // its model is there and what to press. Until 0.1.24 nothing on the page told whether the engine had switched: on
+        // 2026-12-09 the user chose the local engine and dictated — and took the silence of the model being loaded (seven
+        // seconds without a word) for a switch that had not happened.
+        var engineStatus = Ui.Text("", JotUI.Body, FontWeights.SemiBold, wrap: true);
+        Action refreshCard = () => { };
+        void RefreshEngine()
         {
+            var look = LocalLook.Of(ctx);
+            if (!look.Chosen)
+            {
+                // The cloud and the other services work whatever is on the disk.
+                var chosen = S(ctx, s => s.Provider);
+                engineStatus.Foreground = Theme.OnSurface;
+                engineStatus.Text = chosen switch
+                {
+                    TranscriptionProvider.Deepgram => T("Сейчас диктует: Deepgram Nova-3 — нужен ключ на странице «Ключи API»."),
+                    TranscriptionProvider.Gemini => T("Сейчас диктует: Google Gemini — нужен ключ на странице «Ключи API»."),
+                    _ => T("Сейчас диктует: облако MicLink (модель 61)."),
+                };
+                return;
+            }
+            var size = ctx.Engines.LocalModel.TotalBytes / 1048576.0;
+            (engineStatus.Text, engineStatus.Foreground) = LocalEngineWords.Of(look.Chosen, look.State, look.Part, look.InMemory) switch
+            {
+                LocalEngineWord.On => (T("Движок «На этом компьютере» включён: текст распознаёт модель на этом компьютере — звук не покидает компьютер, интернет не нужен. Модель в памяти: слова появляются на плашке сразу."), Theme.Success),
+                LocalEngineWord.OnCold => (T("Движок «На этом компьютере» включён: текст распознаёт модель на этом компьютере — звук не покидает компьютер, интернет не нужен. Модель установлена, но не в памяти: она загрузится при следующем нажатии, и первые слова появятся через несколько секунд."), Theme.Success),
+                LocalEngineWord.Installing => (T("Движок «На этом компьютере» выбран, но модель ещё устанавливается ({0:P0}): пока диктовки сохраняются в историю и распознаются после установки.", look.Part), Theme.OnSurface),
+                LocalEngineWord.Interrupted => (T("Движок «На этом компьютере» выбран, но установка модели не закончена ({0:P0}): нажмите «Продолжить установку» ниже — без модели диктовки сохраняются в историю и распознаются после установки.", look.Part), Theme.Error),
+                LocalEngineWord.Failed => (T("Движок «На этом компьютере» выбран, но модель не установилась: {0} Нажмите «Повторить установку» ниже — без модели диктовки сохраняются в историю и распознаются после установки.", look.Error ?? T("ошибка")), Theme.Error),
+                _ => (T("Движок «На этом компьютере» выбран, но модель не установлена: нажмите «Установить модель» ниже ({0:0} МБ, один раз) — без модели диктовки сохраняются в историю и распознаются после установки.", size), Theme.Error),
+            };
+        }
+        System.Windows.Controls.ComboBox provider = null!;
+        void Choose(TranscriptionProvider engine)
+        {
+            // The list is turned as when the user chooses in it: the page hears of it and follows.
+            var index = Array.IndexOf(engines, engine);
+            if (provider.SelectedIndex != index)
+                provider.SelectedIndex = index;
+        }
+        provider = Ui.Combo(engines, S(ctx, s => s.Provider), v =>
+        {
+            // The engine works from this moment. The installation of the model of the local one is not begun here — only by
+            // the button of its card (0.1.25).
             Set(ctx, s => s.Provider = v, nameof(AppSettings.Provider));
-            // The local engine is chosen: its model is brought in place at once — the card below shows how it goes.
-            if (v == TranscriptionProvider.Local && !ctx.Engines.LocalModel.IsReady && !ctx.Engines.LocalModel.IsDownloading)
-                ctx.Engines.LocalModel.DownloadInBackground();
+            RefreshEngine();
+            refreshCard();
         }, NameOf);
         var providerCard = Ui.Card(T("Движок распознавания"),
             Ui.Row(Ui.Text(T("Движок")), provider),
-            Ui.Subtitle(T("Облако MicLink работает без ключа: модель 61 понимает 32 языка, от русского и английского до японского и иврита. Deepgram и Gemini подключаются со своим ключом на странице «Ключи API».")),
+            engineStatus,
+            Ui.Subtitle(T("Выбранный движок начинает работать сразу — ничего сохранять не нужно. Облако MicLink работает без ключа: модель 61 понимает 32 языка, от русского и английского до японского и иврита. Deepgram и Gemini подключаются со своим ключом на странице «Ключи API».")),
             Ui.Row(Ui.Text(T("Язык для облака MicLink")), Ui.Combo(MicLinkOptions.LanguagesInUserOrder.ToArray(), S(ctx, s => s.MicLinkLanguage), v => Set(ctx, s => s.MicLinkLanguage = v, nameof(AppSettings.MicLinkLanguage)), LanguageName)),
             Ui.Subtitle(T("Язык для MicLink задаётся явно: облако не определяет его само, с неверным языком получается пустота или бессмыслица.")));
 
@@ -627,60 +671,111 @@ public static class Pages
             Ui.Row(Ui.Text(T("Старый эндпоинт распознавания")), Ui.Toggle("", S(ctx, s => s.LegacyTranscribeEndpoint), v => Set(ctx, s => s.LegacyTranscribeEndpoint = v, nameof(AppSettings.LegacyTranscribeEndpoint)))),
             Ui.Subtitle(T("Исправление текста (чистка) — отдельный проход через Gemini: убирает паразиты и самопоправки, ставит пунктуацию. Он включается здесь и требует ключа Gemini.")));
 
-        var body = Ui.Stack(providerCard, LocalCard(ctx), deepgram, gemini);
+        var (localCard, refresh, controls) = LocalCard(ctx, RefreshEngine, Choose, engineStatus, provider);
+        if (ctx.Tray.TestMode)
+            LastLocalControls = controls;
+        refreshCard = refresh;
+        // A screenshot session with the engine of the sample chosen: the list shows it chosen too.
+        if (ctx.Tray.TestMode && LocalLook.Of(ctx).Chosen)
+            provider.SelectedIndex = Array.IndexOf(engines, TranscriptionProvider.Local);
+        var body = Ui.Stack(providerCard, localCard, deepgram, gemini);
         return Ui.Page(T("Диктовка"), body, Ui.Subtitle(T("Какая модель слушает и что делает с текстом.")));
     }
 
     // ---------------------------------------------------------------- local model
 
-    /// <summary>What a screenshot session shows on the card of the local model: "ready", "downloading" or "failed" —
-    /// otherwise the real state of its files.</summary>
+    /// <summary>What a screenshot session shows of the local engine on the page «Dictation»: the state of its model — "missing",
+    /// "interrupted", "downloading", "failed" or "ready" — with "-chosen" or "-notchosen" for the engine ("ready-cold":
+    /// installed, not in memory); otherwise the real state of its files and the real choice of the engine.</summary>
     public static string? LocalSample { get; set; }
 
-    /// <summary>The card of the local engine: whether the model is in place, its download with the progress, what the
-    /// model is. It follows the model while the page is open.</summary>
-    private static UIElement LocalCard(AppContext ctx)
+    /// <summary>The controls of the line of the engine and of the card of the local engine, for a check that presses their
+    /// buttons in a page that is never shown.</summary>
+    public sealed record LocalControls(TextBlock EngineStatus, ComboBox Provider, TextBlock Status, ProgressBar Progress, Button Install, Button Stop, Button Enable,
+        FrameworkElement Body);
+
+    /// <summary>The controls of the page «Dictation» built last — set only in a screenshot session, for <see cref="LocalFlowProbe"/>.</summary>
+    public static LocalControls? LastLocalControls { get; private set; }
+
+    /// <summary>The facts of the local engine the page speaks of: whether the engine is chosen, the state of its files, the
+    /// part of them that is on the disk, whether the model is in memory, the error of the last installation.</summary>
+    private sealed record LocalLook(bool Chosen, LocalModelState State, double Part, bool InMemory, string? Error)
+    {
+        /// <summary>The real facts — or, in a screenshot session, those <see cref="LocalSample"/> names.</summary>
+        public static LocalLook Of(AppContext ctx)
+        {
+            var model = ctx.Engines.LocalModel;
+            var look = new LocalLook(S(ctx, s => s.Provider) == TranscriptionProvider.Local, model.State, model.Progress, ctx.Engines.Local.InMemory, model.Error);
+            if (!ctx.Tray.TestMode || LocalSample is not { } sample)
+                return look;
+            var words = sample.Split('-');
+            var state = words[0] switch
+            {
+                "downloading" => LocalModelState.Downloading,
+                "failed" => LocalModelState.Failed,
+                "ready" => LocalModelState.Ready,
+                _ => LocalModelState.Missing,
+            };
+            var ending = words.Length > 1 ? words[1] : "";
+            return look with
+            {
+                // Without an ending of its own the engine is chosen when its model is being installed or is there.
+                Chosen = ending == "chosen" ? true : ending == "notchosen" ? false : state != LocalModelState.Missing,
+                State = state,
+                Part = state == LocalModelState.Ready ? 1 : words[0] == "missing" ? 0 : 0.43,
+                InMemory = state == LocalModelState.Ready && ending != "cold",
+                Error = state == LocalModelState.Failed ? "HTTP 503" : null,
+            };
+        }
+    }
+
+    /// <summary>The card of the local engine: whether its model is installed, the installation with its progress (begun only
+    /// by the button and stopped by the one next to it — as the driver of the virtual microphone is installed), the press that
+    /// turns the engine on once the model is there, and what the model is. It follows the model while the page is open, and
+    /// <paramref name="refreshEngine"/> draws the line of the engine over it anew every time. Returns the card, its refresh and
+    /// its controls (for a check).</summary>
+    private static (UIElement Card, Action Refresh, LocalControls Controls) LocalCard(AppContext ctx, Action refreshEngine, Action<TranscriptionProvider> choose,
+        TextBlock refreshEngineStatus, ComboBox comboProvider)
     {
         var model = ctx.Engines.LocalModel;
         var local = ctx.Engines.Local;
         var status = Ui.Text("", JotUI.Body, wrap: true);
         var progress = new ProgressBar { Minimum = 0, Maximum = 1, Height = 8, Margin = new Thickness(0, JotUI.Xs, 0, JotUI.Xs), Visibility = Visibility.Collapsed };
-        Button download = null!, stop = null!;
-        string? failure = null;
+        Button install = null!, stop = null!, enable = null!;
 
         void Refresh()
         {
-            var state = model.State;
-            var part = model.Progress;
-            var inMemory = local.InMemory;
-            failure = null;
-            if (ctx.Tray.TestMode && LocalSample is { } sample)
-            {
-                // A screenshot session: the card as it looks with everything in place — or in the given state of the download.
-                state = sample switch { "downloading" => LocalModelState.Downloading, "failed" => LocalModelState.Failed, _ => LocalModelState.Ready };
-                part = 0.43;
-                inMemory = sample == "ready";
-                failure = sample == "failed" ? "HTTP 503" : null;
-            }
+            var look = LocalLook.Of(ctx);
             var size = model.TotalBytes / 1048576.0;
-            progress.Visibility = state == LocalModelState.Downloading ? Visibility.Visible : Visibility.Collapsed;
-            progress.Value = part;
-            download.Visibility = state is LocalModelState.Missing or LocalModelState.Failed ? Visibility.Visible : Visibility.Collapsed;
-            download.Content = state == LocalModelState.Failed ? T("Повторить") : part > 0 ? T("Продолжить скачивание") : T("Скачать модель");
-            stop.Visibility = state == LocalModelState.Downloading ? Visibility.Visible : Visibility.Collapsed;
-            status.Text = state switch
+            // The model is there and the engine is not chosen: the words under it say so, the button below turns it on.
+            var off = look.State == LocalModelState.Ready && !look.Chosen ? " " + T("Движок пока не выбран.") : "";
+            progress.Visibility = look.State == LocalModelState.Downloading ? Visibility.Visible : Visibility.Collapsed;
+            progress.Value = look.Part;
+            // While it goes on the button is away: a disabled primary button is all but unreadable (seen on a picture).
+            install.Visibility = look.State is LocalModelState.Ready or LocalModelState.Downloading ? Visibility.Collapsed : Visibility.Visible;
+            install.Content = look.State switch
             {
-                LocalModelState.Downloading => T("Скачиваю… {0:P0}", part),
-                LocalModelState.Failed => T("Не удалось скачать: {0}", failure ?? model.Error ?? T("ошибка")),
-                LocalModelState.Ready when inMemory => T("Модель готова и в памяти — распознавание идёт на этом компьютере: звук никуда не отправляется, интернет не нужен."),
-                LocalModelState.Ready => T("Модель готова ({0:0} МБ). В память она загружается при запуске программы и при первой диктовке — около 5 секунд — и занимает около 800 МБ, пока вы диктуете; после 30 минут без диктовок память освобождается.", size),
-                _ when part > 0 => T("Скачано {0:P0} из {1:0} МБ — скачивание остановлено.", part, size),
-                _ => T("Модель не скачана. Один раз нужно скачать {0:0} МБ; скачивание можно прервать — оно продолжится с того же места.", size),
+                LocalModelState.Failed => T("Повторить установку"),
+                _ when look.Part > 0 => T("Продолжить установку"),
+                _ => T("Установить модель"),
             };
+            stop.Visibility = look.State == LocalModelState.Downloading ? Visibility.Visible : Visibility.Collapsed;
+            enable.Visibility = LocalEngineWords.Of(look.Chosen, look.State, look.Part, look.InMemory) == LocalEngineWord.InstalledNotChosen ? Visibility.Visible : Visibility.Collapsed;
+            (status.Text, status.Foreground) = look.State switch
+            {
+                LocalModelState.Downloading => (T("Устанавливаю модель… {0:P0} из {1:0} МБ", look.Part, size), Theme.OnSurface),
+                LocalModelState.Failed => (T("Не удалось установить модель: {0}", look.Error ?? T("ошибка")), Theme.Error),
+                LocalModelState.Ready when look.InMemory => (T("Модель установлена и в памяти ({0:0} МБ).", size) + off, Theme.Success),
+                LocalModelState.Ready => (T("Модель установлена ({0:0} МБ). В память она загружается перед диктовкой — несколько секунд — и занимает около 800 МБ; после 30 минут без диктовок память освобождается.", size) + off, Theme.Success),
+                _ when look.Part > 0 => (T("Установка прервана — скачано {0:P0} из {1:0} МБ. «Продолжить установку» докачает остальное с того же места.", look.Part, size), Theme.Error),
+                _ => (T("Модель не установлена: один раз нужно скачать {0:0} МБ с Hugging Face — кнопкой «Установить модель». Скачивание можно прервать: оно продолжится с того же места.", size), Theme.OnSurface),
+            };
+            refreshEngine();
         }
 
-        download = Ui.Button(T("Скачать модель"), () => model.DownloadInBackground(), primary: true);
+        install = Ui.Button(T("Установить модель"), () => model.DownloadInBackground(), primary: true);
         stop = Ui.Button(T("Остановить"), () => model.Stop());
+        enable = Ui.Button(T("Включить движок «На этом компьютере»"), () => choose(TranscriptionProvider.Local), primary: true);
         void Changed() => Application.Current.Dispatcher.BeginInvoke(new Action(Refresh));
         void Loaded(object? sender, RoutedEventArgs e)
         {
@@ -693,13 +788,77 @@ public static class Pages
             model.Changed -= Changed;
             local.MemoryChanged -= Changed;
         }
-        var body = Ui.Stack(status, progress, Ui.Horizontal(download, stop),
+        var body = Ui.Stack(status, progress, Ui.Horizontal(install, stop), enable,
             Ui.Subtitle(T("NVIDIA Parakeet TDT 0.6B v3, лицензия CC-BY-4.0. 25 европейских языков — русский, английский, украинский и другие; язык модель определяет сама, поэтому язык кнопок и облака на неё не действует. Запятые, точки и заглавные буквы расставляет тоже она. Если первые слова фразы не попали в запись, текст может выйти без запятых.")),
             Ui.Button(T("Страница модели"), () => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(LocalModel.Page) { UseShellExecute = true })));
         body.Loaded += Loaded;
         body.Unloaded += Unloaded;
         Refresh();
-        return Ui.Card(T("На этом компьютере"), body);
+        return (Ui.Card(T("На этом компьютере"), body), Refresh, new LocalControls(refreshEngineStatus, comboProvider, status, progress, install, stop, enable, body));
+    }
+
+    /// <summary>
+    /// For a check, in a page that is never shown: the installation of the local model by the buttons of its card and the press
+    /// that turns the engine on. The events of loading are raised by hand — the page hears of the model as it does when it is
+    /// shown. The files come from <paramref name="server"/>, a server on this computer: slowly at first, so that the installation
+    /// can be stopped in the middle; then it is asked to go at full speed. Returns what the page showed at every step, as lines
+    /// «step-what=words».
+    /// </summary>
+    public static async System.Threading.Tasks.Task<string> LocalFlowProbe(AppContext ctx, string server)
+    {
+        Build("dictation", ctx);
+        var controls = LastLocalControls ?? throw new InvalidOperationException("the page «Dictation» has no controls of the local engine");
+        var model = ctx.Engines.LocalModel;
+        var lines = new List<string>();
+        void Say(string step)
+        {
+            lines.Add($"{step}-engine={controls.EngineStatus.Text}");
+            lines.Add($"{step}-card={controls.Status.Text}");
+            lines.Add($"{step}-install={controls.Install.Content}|{controls.Install.Visibility}");
+            lines.Add($"{step}-stop={controls.Stop.Visibility}");
+            lines.Add($"{step}-enable={controls.Enable.Visibility}");
+            lines.Add(FormattableString.Invariant($"{step}-progress={controls.Progress.Value:0.000}"));
+            lines.Add($"{step}-provider={(int)ctx.Settings.Read(s => s.Provider)}");
+        }
+        void Press(System.Windows.Controls.Primitives.ButtonBase button) => button.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+        controls.Body.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
+        try
+        {
+            Say("start");
+            // The engine is chosen while its model is not installed: the line says what to press — and nothing is begun by itself.
+            var engines = Enum.GetValues<TranscriptionProvider>();
+            controls.Provider.SelectedIndex = Array.IndexOf(engines, TranscriptionProvider.Local);
+            await System.Threading.Tasks.Task.Delay(1500);
+            Say("chosen");
+            lines.Add(FormattableString.Invariant($"chosen-downloading={model.IsDownloading}"));
+            // The installation begins while the engine is chosen: the line under the list follows it.
+            Press(controls.Install);
+            await System.Threading.Tasks.Task.Delay(900);
+            Say("pressed");
+            Press(controls.Stop);
+            for (var i = 0; i < 100 && model.IsDownloading; i++)
+                await System.Threading.Tasks.Task.Delay(100);
+            await System.Threading.Tasks.Task.Delay(400);
+            Say("stopped");
+            controls.Provider.SelectedIndex = Array.IndexOf(engines, TranscriptionProvider.MicLink);
+            await System.Threading.Tasks.Task.Delay(400);
+            Say("unchosen");
+            await new System.Net.Http.HttpClient().GetStringAsync(server + "control");
+            Press(controls.Install);
+            for (var i = 0; i < 600 && !model.IsReady; i++)
+                await System.Threading.Tasks.Task.Delay(100);
+            await System.Threading.Tasks.Task.Delay(500);
+            Say("installed");
+            Press(controls.Enable);
+            await System.Threading.Tasks.Task.Delay(900);
+            Say("enabled");
+        }
+        finally
+        {
+            controls.Body.RaiseEvent(new RoutedEventArgs(FrameworkElement.UnloadedEvent));
+        }
+        lines.Add(FormattableString.Invariant($"state={model.State}"));
+        return string.Join(Environment.NewLine, lines);
     }
 
     // ---------------------------------------------------------------- general

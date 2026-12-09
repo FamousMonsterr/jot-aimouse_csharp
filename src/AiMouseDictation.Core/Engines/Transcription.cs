@@ -10,11 +10,14 @@ public enum TranscribeErrorKind
     QuotaExhausted, EmptyTranscript, SafetyBlocked, Validation, Unknown,
 }
 
-public sealed class TranscribeException(TranscribeErrorKind kind, string message, TimeSpan? retryAfter = null) : Exception(message)
+public sealed class TranscribeException(TranscribeErrorKind kind, string message, TimeSpan? retryAfter = null, string? notice = null) : Exception(message)
 {
     public TranscribeErrorKind Kind { get; } = kind;
     /// <summary>Server hint from Retry-After / retryDelay, when present.</summary>
     public TimeSpan? RetryAfter { get; } = retryAfter;
+    /// <summary>The words the pill shows when the recording goes to the retry queue: whole, and short enough for one line of
+    /// the pill. Null when the message itself is to be shown (0.1.25).</summary>
+    public string? Notice { get; } = notice;
 }
 
 /// <summary>Per-session language: "ru" or "en" override from a mouse button, or the setting's default.</summary>

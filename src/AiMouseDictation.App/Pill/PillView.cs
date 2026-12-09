@@ -7,6 +7,7 @@ using System.Windows.Threading;
 using AiMouseDictation.App.Design;
 using AiMouseDictation.App.Platform;
 using AiMouseDictation.Core;
+using AiMouseDictation.Core.Engines.Local;
 using AiMouseDictation.Core.Pill;
 using AiMouseDictation.Core.Sessions;
 using static AiMouseDictation.Core.Localization.Text;
@@ -38,20 +39,28 @@ public sealed record ChangeReport(string Name, int Frames, double OpacityStart, 
 /// pop by the clock — and, since 0.1.21, every other change of the state the same way.</summary>
 public sealed record PopReport(int Frames, double ScaleStart, double OpacityStart, double CircleMin, double CircleMax, double OpacityMin, double OpacityMax, bool PopStillLeaving,
     int ExitFrames, double DotMin, double DotMax, double DotOpacity, bool ExitStillLeaving, bool DrawFailureContained, int ClockMs, bool ClockAnimating, double EndScale,
-    IReadOnlyList<ChangeReport>? Changes = null)
-{
-    /// <summary>The numbers as lines «name=value», with a dot as the decimal point.</summary>
-    public IEnumerable<string> Lines()
+    IReadOnlyList<ChangeReport>? Changes = null, IReadOnlyList<(string Name, double Width)>? Notices = null)
     {
-        foreach (var line in PopLines())
-            yield return line;
-        if (Changes is null)
-            yield break;
-        yield return FormattableString.Invariant($"changes={Changes.Count}");
-        foreach (var change in Changes)
-            foreach (var line in change.Lines())
+        /// <summary>The numbers as lines «name=value», with a dot as the decimal point.</summary>
+        public IEnumerable<string> Lines()
+        {
+            foreach (var line in PopLines())
                 yield return line;
-    }
+            if (Changes is not null)
+            {
+                yield return FormattableString.Invariant($"changes={Changes.Count}");
+                foreach (var change in Changes)
+                    foreach (var line in change.Lines())
+                        yield return line;
+            }
+            // Since 0.1.25: how wide the notices are as the pill draws them, and how wide they may be.
+            if (Notices is null)
+                yield break;
+            foreach (var (name, width) in Notices)
+                yield return FormattableString.Invariant($"notice-{name}={width:0.0}");
+            yield return FormattableString.Invariant($"notice-limit={PillView.NoticeTextWidth:0.0}");
+            yield return FormattableString.Invariant($"error-limit={PillView.ErrorTextWidth:0.0}");
+        }
 
     private IEnumerable<string> PopLines() =>
     [
@@ -106,6 +115,25 @@ public sealed class PillView : FrameworkElement
     private PillState _drawnState = new(PillKind.Hidden);
     private double _successScale = 1, _successV;       // the badge shown now: 0.6 → 1, with the spring's little overshoot
     private bool _successAtRest = true;                 // the spring of the badge has put its size to rest exactly
+    private double _modelHintWidth;                     // measured once: the capsule of a recording that says the model is being loaded
+
+    /// <summary>The widest capsule of a notice and of an error. The words are one line, so they may be as wide as the capsule
+    /// less its padding (and the «!» of an error): <see cref="PopProbe"/> measures every notice for the check.</summary>
+    public const double NoticeCapsule = 560, ErrorCapsule = 600;
+    public const double NoticeTextWidth = NoticeCapsule - Padding * 2 - JotUI.Xxs;
+    public const double ErrorTextWidth = ErrorCapsule - Padding * 2 - JotUI.Xxs - 21;
+
+    /// <summary>The width of the capsule of a recording while it says that the model is being loaded: the words, the wave and
+    /// the padding — never narrower than the capsule of the seconds.</summary>
+    private double ModelHintWidth
+    {
+        get
+        {
+            if (_modelHintWidth == 0)
+                _modelHintWidth = Math.Max(200.0, Math.Ceiling(Format(T("Загружаю модель…"), JotUI.Label, Theme.Pick(JotUI.OnSurfaceVariantPair), FontWeights.Medium).Width + Padding * 2 + JotUI.S + Waveform.TotalWidth));
+            return _modelHintWidth;
+        }
+    }
     private long _fadingSince = long.MinValue / 2;      // TickCount64: when the change of state that is animated began
     // A change of state as Jot's SwiftUI does it (`.animation(spatial, value: model.state)`): the view of the state that goes
     // stays where it was and fades out, the view of the state that comes fades in at its full size; the badge with the mark
@@ -256,11 +284,12 @@ public sealed class PillView : FrameworkElement
             PillKind.Hidden => (0.0, 0.0, 0.0, 0.0),
             PillKind.IdleDot when _model.Hover => (116.0, 34.0, 195.0, 15.4),   // bloom: response 0.45, damping 0.55
             PillKind.IdleDot => (40.0, 8.0, 438.0, 35.6),                      // settle: response 0.30, damping 0.85
-            PillKind.Listening => (_model.Partial.Length > 0 ? 520.0 : _model.State.Locked ? 268.0 : 200.0, PillHeight, PillK, PillC),
+            // Without words the capsule of a recording is 200 (268 locked); with the words of the model being loaded — as wide as they are.
+            PillKind.Listening => (_model.Partial.Length > 0 ? 520.0 : _model.State.Locked ? 268.0 : _model.ModelLoading ? ModelHintWidth : 200.0, PillHeight, PillK, PillC),
             PillKind.Processing => (_model.Partial.Length > 0 ? 520.0 : _model.Slow ? 220.0 : 132.0, PillHeight, PillK, PillC),
             PillKind.Success => (PillHeight, PillHeight, PillK, PillC),
-            PillKind.Notice => (Math.Min(560, text + Padding * 2 + JotUI.Xxs), PillHeight, PillK, PillC),
-            PillKind.Error => (Math.Min(600, text + Padding * 2 + JotUI.Xxs + 21), PillHeight, PillK, PillC),   // + the "!" icon
+            PillKind.Notice => (Math.Min(NoticeCapsule, text + Padding * 2 + JotUI.Xxs), PillHeight, PillK, PillC),
+            PillKind.Error => (Math.Min(ErrorCapsule, text + Padding * 2 + JotUI.Xxs + 21), PillHeight, PillK, PillC),   // + the "!" icon
             _ => (200.0, PillHeight, PillK, PillC),
         };
         if (kind == PillKind.Hidden)
@@ -371,6 +400,7 @@ public sealed class PillView : FrameworkElement
         {
             ("listen", new PillState(PillKind.Listening)),
             ("wait", new PillState(PillKind.Listening)),            // the microphone has not begun to hear
+            ("model", new PillState(PillKind.Listening)),           // the model of the local engine is being loaded
             ("process", new PillState(PillKind.Processing)),
             ("error", new PillState(PillKind.Error, Text: PillTexts.Error(FailureKind.Network))),
             ("dot", new PillState(PillKind.IdleDot)),
@@ -379,6 +409,7 @@ public sealed class PillView : FrameworkElement
         })
         {
             model.Waiting = name == "wait";
+            model.ModelLoading = name == "model";
             model.State = state;
             view.Retarget();
             var opacityAtStart = view.EnteringOpacity;     // what comes in is fully transparent
@@ -397,12 +428,30 @@ public sealed class PillView : FrameworkElement
             changes.Add(new ChangeReport(name, frames, opacityAtStart, widthFirst, widthEnd, smallest == double.MaxValue ? 0 : smallest, largest,
                 view.EnteringOpacity, view.IsLeaving, view.Animating, view.TakeTimerLabel()));
             model.Waiting = false;
+            model.ModelLoading = false;
         }
+        // The notices a dictation can end with, as wide as the pill draws them: a notice is one line of its capsule.
+        double Notice(string text) => view.Format(text, JotUI.Label, Theme.Pick(JotUI.OnSurfacePair)).Width;
+        string Words(AiMouseDictation.Core.Engines.TranscribeException reason) => reason.Notice ?? reason.Message;      // as the coordinator hands them over
+        var notices = new List<(string Name, double Width)>
+        {
+            ("offline", Notice(PillTexts.Queued(false))),
+            ("local-missing", Notice(PillTexts.Queued(true, Words(LocalService.NotReady(LocalModelState.Missing, 0, null))))),
+            ("local-downloading", Notice(PillTexts.Queued(true, Words(LocalService.NotReady(LocalModelState.Downloading, 0.4312, null))))),
+            ("local-failed", Notice(PillTexts.Queued(true, Words(LocalService.NotReady(LocalModelState.Failed, 0, "HTTP 503"))))),
+            ("local-slow", Notice(PillTexts.Queued(true, Words(LocalService.TooSlow())))),
+            ("local-other", Notice(PillTexts.Queued(true))),
+            ("copied", Notice(PillTexts.CopiedToClipboard)),
+            ("switched", Notice(PillTexts.SwitchedApps)),
+            ("held", Notice(T("Здесь нельзя вставить — сохранено в истории"))),
+        };
+        foreach (var failure in Enum.GetValues<FailureKind>())
+            notices.Add(("error-" + failure, Notice(PillTexts.Error(failure))));
         return new PopReport(Frames: given.Length, ScaleStart: scaleStart, OpacityStart: opacityStart,
             CircleMin: circleMin, CircleMax: circleMax, OpacityMin: opacityMin, OpacityMax: opacityMax, PopStillLeaving: popStillLeaving,
             ExitFrames: exitFrames, DotMin: dotMin, DotMax: dotMax, DotOpacity: dotOpacity, ExitStillLeaving: exitStillLeaving,
             DrawFailureContained: drawFailureContained, ClockMs: (int)clock.ElapsedMilliseconds, ClockAnimating: view.Animating, EndScale: view.SuccessScale,
-            Changes: changes);
+            Changes: changes, Notices: notices);
     }
 
     /// <summary>
@@ -439,7 +488,7 @@ public sealed class PillView : FrameworkElement
     }
 
     /// <summary>The changes of the state of the pill that are not the check mark, for pictures.</summary>
-    public enum PillChange { DotToListening, ListeningToProcessing, WordsToCorrection, ProcessingToError, ErrorToDot, DotToHidden, HiddenToDot }
+    public enum PillChange { DotToListening, ListeningToProcessing, WordsToCorrection, ProcessingToError, ErrorToDot, DotToHidden, HiddenToDot, WaitingToModel }
 
     /// <summary>
     /// One of those changes as pictures, for a look without a window: the state before it, then half a second of frames after
@@ -461,16 +510,21 @@ public sealed class PillView : FrameworkElement
             PillChange.ProcessingToError => (new PillState(PillKind.Processing), new PillState(PillKind.Error, Text: error)),
             PillChange.ErrorToDot => (new PillState(PillKind.Error, Text: error), new PillState(PillKind.IdleDot)),
             PillChange.DotToHidden => (new PillState(PillKind.IdleDot), new PillState(PillKind.Hidden)),
+            // The same recording: the words of waiting become those of the model being loaded, and the capsule widens.
+            PillChange.WaitingToModel => (new PillState(PillKind.Listening), new PillState(PillKind.Listening)),
             _ => (new PillState(PillKind.Hidden), new PillState(PillKind.IdleDot)),
         };
         var live = change == PillChange.WordsToCorrection;
         model.Partial = live ? words : "";
+        model.Waiting = change == PillChange.WaitingToModel;
         model.State = before;
         view.Retarget();
         view.Settle(0.55f);
         model.Level = 0.55f;
         var frames = new List<(string, BitmapSource)> { (change.ToString(), PillPictures.Picture(view, width, height, zoom)) };
         model.Partial = live ? words : "";
+        model.Waiting = false;
+        model.ModelLoading = change == PillChange.WaitingToModel;
         model.State = after;
         view.Retarget();
         for (var i = 1; i * frame <= 0.5; i++)
@@ -842,8 +896,10 @@ public sealed class PillView : FrameworkElement
         // The seconds are there from the first one: Jot shows them only after ten, but the user asked for them at once
         // (2026-12-09) — and until the microphone begins to hear the pill asks to wait in their place. What is leaving keeps
         // the seconds it had.
-        var waiting = layer.Live && kind == PillKind.Listening && _model.Waiting;
-        var seconds = waiting ? T("Секунду…") : TimerText(layer.Elapsed);
+        // While the model of the local engine is being loaded the pill says so in the same place (0.1.25: seven seconds
+        // without a word at the first dictation looked as if the engine had not switched).
+        var waiting = layer.Live && kind == PillKind.Listening && layer.Partial.Length == 0 && (_model.Waiting || _model.ModelLoading);
+        var seconds = waiting ? (_model.ModelLoading && !_model.Waiting ? T("Загружаю модель…") : T("Секунду…")) : TimerText(layer.Elapsed);
         if (layer.Live)
             _timerLabel = seconds;
         var timerText = Format(seconds, JotUI.Label, onSurfaceVariant, FontWeights.Medium);

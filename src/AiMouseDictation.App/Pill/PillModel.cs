@@ -21,6 +21,8 @@ public sealed class PillModel
     public string Language = "";
     /// <summary>The button is pressed, but the microphone has not begun to hear: in place of the seconds the pill asks to wait.</summary>
     public volatile bool Waiting;
+    /// <summary>The microphone hears the user, but the model of the local engine is still being loaded: in place of the seconds the pill says so.</summary>
+    public volatile bool ModelLoading;
     /// <summary>The pointer is over the resting dot: it blooms into the «Диктовать» button.</summary>
     public volatile bool Hover;
 }

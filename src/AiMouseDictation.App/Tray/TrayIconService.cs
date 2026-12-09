@@ -48,11 +48,18 @@ public sealed class TrayIconService : IDisposable
     [DllImport("user32.dll")]
     private static extern int GetSystemMetrics(int index);
 
-    public TaskbarIcon Icon { get; } = new();
+    /// <summary>Null in a screenshot or probe copy. The control creates its icon in its own constructor — so says the IL of
+    /// Hardcodet 2.0.1 — and nothing done after it can keep that icon out of the tray: a copy that must not be seen makes no
+    /// control at all. Everything of the tray is asked through this service and skips itself when there is no control.</summary>
+    public TaskbarIcon? Icon { get; }
 
-    public TrayIconService()
+    /// <param name="noIcon">A screenshot or probe copy puts nothing into the tray: with every check its icon appeared next
+    /// to the user's own and vanished again — «a test copy appearing and disappearing», the user said on 2026-12-09.</param>
+    public TrayIconService(bool noIcon = false)
     {
-        Icon.ToolTipText = T("Диктовка AiMouse");
+        Icon = noIcon ? null : new TaskbarIcon();
+        if (Icon is not null)
+            Icon.ToolTipText = T("Диктовка AiMouse");
         _timer.Tick += (_, _) => Step();
         Theme.Changed += () =>
         {
@@ -65,8 +72,12 @@ public sealed class TrayIconService : IDisposable
 
     public string ToolTip
     {
-        get => Icon.ToolTipText;
-        set => Icon.ToolTipText = value;
+        get => Icon?.ToolTipText ?? "";
+        set
+        {
+            if (Icon is not null)
+                Icon.ToolTipText = value;
+        }
     }
 
     /// <summary>A demo or test copy runs next to the user's real one: it gets a dot in the corner of its icon
@@ -77,7 +88,8 @@ public sealed class TrayIconService : IDisposable
         set
         {
             _testMode = value;
-            Icon.ToolTipText = value ? T("Диктовка AiMouse — тестовая копия") : T("Диктовка AiMouse");
+            if (Icon is not null)
+                Icon.ToolTipText = value ? T("Диктовка AiMouse — тестовая копия") : T("Диктовка AiMouse");
             Apply();
         }
     }
@@ -171,6 +183,8 @@ public sealed class TrayIconService : IDisposable
 
     private void Apply()
     {
+        if (Icon is null)
+            return;
         Icon.Icon = _visual switch
         {
             TrayVisual.Listening => Render(ListeningFrames[_frame % ListeningFrames.Length], 1.0),
@@ -188,6 +202,8 @@ public sealed class TrayIconService : IDisposable
 
     public void StartAnimation()
     {
+        if (Icon is null)
+            return;                                                 // nothing to turn: the timer would tick for nobody
         _timer.Interval = _visual == TrayVisual.Processing ? TimeSpan.FromMilliseconds(250) : TimeSpan.FromMilliseconds(120);
         if (!_timer.IsEnabled)
         {
@@ -205,7 +221,7 @@ public sealed class TrayIconService : IDisposable
     public void Dispose()
     {
         _timer.Stop();
-        Icon.Dispose();                                             // the tray lets go of the icon it was given
+        Icon?.Dispose();                                           // the tray lets go of the icon it was given
         foreach (var icon in _frames.Values.Concat(_retired))
             icon.Dispose();
         _frames.Clear();

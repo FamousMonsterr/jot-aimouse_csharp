@@ -4,6 +4,43 @@ using static AiMouseDictation.Core.Localization.Text;
 namespace AiMouseDictation.Core.Engines.Local;
 
 /// <summary>
+/// What is true of the local engine at a moment, said in one word: the page and the pill choose their words by it.
+/// </summary>
+public enum LocalEngineWord
+{
+    /// <summary>The engine is not chosen and its model is not installed: the cloud works, nothing is to be done.</summary>
+    Off,
+    /// <summary>The model is installed and the engine is not chosen: one press turns this engine on.</summary>
+    InstalledNotChosen,
+    /// <summary>The engine is on and its model is in memory: the words come at once.</summary>
+    On,
+    /// <summary>The engine is on, its model installed but not in memory: it is loaded at the next dictation — several seconds.</summary>
+    OnCold,
+    /// <summary>The engine is chosen and its model is not installed: a dictation waits for the installation.</summary>
+    NotInstalled,
+    /// <summary>The engine is chosen and an installation was interrupted: it goes on from the same place.</summary>
+    Interrupted,
+    /// <summary>The engine is chosen and the installation is going on: a dictation waits for its end.</summary>
+    Installing,
+    /// <summary>The engine is chosen and the installation failed: a dictation waits for a new attempt.</summary>
+    Failed,
+}
+
+public static class LocalEngineWords
+{
+    /// <summary>The one word for the facts of the moment (a check goes over every combination).</summary>
+    public static LocalEngineWord Of(bool chosen, LocalModelState state, double part, bool inMemory) => !chosen
+        ? state == LocalModelState.Ready ? LocalEngineWord.InstalledNotChosen : LocalEngineWord.Off
+        : state switch
+        {
+            LocalModelState.Ready => inMemory ? LocalEngineWord.On : LocalEngineWord.OnCold,
+            LocalModelState.Downloading => LocalEngineWord.Installing,
+            LocalModelState.Failed => LocalEngineWord.Failed,
+            _ => part > 0 ? LocalEngineWord.Interrupted : LocalEngineWord.NotInstalled,
+        };
+}
+
+/// <summary>
 /// Recognition on this computer with Parakeet TDT 0.6B v3: no cloud, no key, the sound never leaves the machine.
 /// A dictation is recognized whole; the pill shows guesses that are the same recognition of the sound so far, made
 /// again and again while the user speaks. The model finds the language itself (25 European languages), so the language
@@ -14,7 +51,9 @@ public sealed class LocalService(LocalModel model) : ITranscriptionService
 {
     public string Provider => "local";
     public bool SupportsBatchFallback => true;
-    public string ModelId => LocalModel.Name + "/auto";
+    /// <summary>What History keeps as the model of a record made with this engine.</summary>
+    public const string Id = LocalModel.Name + "/auto";
+    public string ModelId => Id;
     public LocalModel Model => model;
     internal LocalRecognizer Recognizer { get; } = new(model);
 
@@ -52,10 +91,35 @@ public sealed class LocalService(LocalModel model) : ITranscriptionService
         if (samples.Length < LocalAudio.Rate / 10)
             return new TranscriptionResult("", ModelId);
         var clock = Stopwatch.StartNew();
-        var text = await Recognizer.DecodeAsync(LocalAudio.Pieces(LocalAudio.Lead(samples)), ct);
+        string text;
+        try
+        {
+            text = await Recognizer.DecodeAsync(LocalAudio.Pieces(LocalAudio.Lead(samples)), ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // The clock of the coordinator ran out before the processor answered: the recording goes to the retry queue, as
+            // with a model that is not in place — and the pill gets whole words, not those of the timeout.
+            throw TooSlow();
+        }
         AppLog.Info($"local: {samples.Length / (double)LocalAudio.Rate:0.0} s of a recording recognized in {clock.Elapsed.TotalSeconds:0.00} s");
         return new TranscriptionResult(text, ModelId);
     }
+
+    /// <summary>The exception of a dictation that cannot be recognized now. Its message is what History keeps as the details
+    /// of the record; <see cref="TranscribeException.Notice"/> is what the pill shows — whole words that fit one line of it
+    /// (the check of the pop measures them).</summary>
+    public static TranscribeException NotReady(LocalModelState state, double part, string? error) => state switch
+    {
+        LocalModelState.Downloading => new TranscribeException(TranscribeErrorKind.Offline, T("Модель устанавливается ({0:P0}) — запись в истории", part)),
+        LocalModelState.Failed => new TranscribeException(TranscribeErrorKind.Offline, T("Модель не установилась: {0} — запись сохранена в истории. Повторите установку на странице «Диктовка».", error ?? T("ошибка")),
+            notice: T("Модель не установилась — запись в истории. Повторите: «Диктовка»")),
+        _ => new TranscribeException(TranscribeErrorKind.Offline, T("Модель не установлена — запись в истории. Установка: «Диктовка»")),
+    };
+
+    /// <summary>The processor did not answer before the clock of the coordinator ran out.</summary>
+    public static TranscribeException TooSlow() => new(TranscribeErrorKind.Offline, T("Модель не успела распознать запись за отведённое время — запись сохранена в истории и будет распознана позже"),
+        notice: T("Модель не успела — запись в истории"));
 
     /// <summary>The model is not in place. The kind is «offline»: the recording goes to the retry queue and is recognized
     /// when the model is there.</summary>
@@ -63,12 +127,7 @@ public sealed class LocalService(LocalModel model) : ITranscriptionService
     {
         if (model.IsReady)
             return;
-        throw model.State switch
-        {
-            LocalModelState.Downloading => new TranscribeException(TranscribeErrorKind.Offline, T("локальная модель скачивается ({0:P0})", model.Progress)),
-            LocalModelState.Failed => new TranscribeException(TranscribeErrorKind.Offline, T("локальная модель не скачалась: {0}", model.Error ?? T("ошибка"))),
-            _ => new TranscribeException(TranscribeErrorKind.Offline, T("локальная модель не скачана — страница «Диктовка»")),
-        };
+        throw NotReady(model.State, model.Progress, model.Error);
     }
 }
 

@@ -11,12 +11,14 @@ namespace AiMouseDictation.Core.Engines;
 /// <summary>Creates the transcription service chosen in the settings.</summary>
 public sealed class EngineFactory
 {
-    public EngineFactory(SettingsStore settings, AppPaths paths)
+    /// <param name="localParts">The files of the local model: the real ones, unless a check puts small ones in their place.</param>
+    /// <param name="localHosts">Where the files of the local model are asked for: the real ones, unless a check names a server of its own.</param>
+    public EngineFactory(SettingsStore settings, AppPaths paths, LocalModelFile[]? localParts = null, string[]? localHosts = null)
     {
         Settings = settings;
         Keys = new AppKeyStore();
         Gemini = new GeminiService(settings, Keys);
-        LocalModel = new LocalModel(paths);
+        LocalModel = new LocalModel(paths, localParts, localHosts);
         Local = new LocalService(LocalModel);
     }
 

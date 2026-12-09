@@ -17,7 +17,7 @@ public static class PillTexts
     public static string Error(FailureKind kind) => kind switch
     {
         FailureKind.NoAudio => T("Микрофон мыши не прислал звук — попробуйте ещё раз"),
-        FailureKind.NoMicrophone => T("Микрофон не найден — подключите его или смените источник в настройках"),
+        FailureKind.NoMicrophone => T("Микрофон не найден — смените источник звука в настройках"),
         FailureKind.Audio => T("Микрофон не запустился — попробуйте ещё раз"),
         FailureKind.Network => T("Нет связи с облаком распознавания — сохранено в истории"),
         FailureKind.Auth => T("Ключ API не подходит — проверьте настройки"),
@@ -36,11 +36,12 @@ public static class PillTexts
 
     public static string CopiedToClipboard => T("Скопировано — щёлкните в поле ввода и нажмите Ctrl+V");
     public static string SwitchedApps => T("Вы переключили окно — нажмите Ctrl+V");
-    /// <summary>Why the dictation went to the retry queue: with the cloud the network was gone; with the local model it was
-    /// not in place yet.</summary>
-    public static string Queued(bool localModel) => localModel
-        ? T("Локальная модель ещё не готова — запись сохранена в истории и будет распознана позже")
-        : T("Нет сети — запись сохранена в истории и будет распознана позже");
+    /// <summary>Why the dictation went to the retry queue. With the cloud the network was gone; with the local model the words
+    /// are its own — what is the matter with the model and where it is installed (<paramref name="reason"/>). A notice is one
+    /// line of the pill: the check of the pop measures every one of them.</summary>
+    public static string Queued(bool localModel, string? reason = null) => !localModel
+        ? T("Нет сети — запись сохранена в истории и будет распознана позже")
+        : reason ?? T("Модель ещё не готова — запись в истории");
 }
 
 /// <summary>Maps coordinator state to the pill, the tray icon and the earcons (Jot's DictationController).</summary>
@@ -58,6 +59,10 @@ public sealed class PillController(DictationCoordinator coordinator, SettingsSto
     private bool _sound;                         // the first sound frame of the dictation has come
     private bool _hiddenByFullScreen;
     private Notice? _queuedNotice;
+    private bool _modelLoading;
+    /// <summary>True while the engine «On this computer» is chosen and its model is not in memory: the first words of a
+    /// dictation wait for its loading, and the pill says so in place of the seconds.</summary>
+    public Func<bool>? ModelLoading { get; set; }
 
     public PillModel Model => _model;
     public TrayVisual Tray { get; private set; }
@@ -87,6 +92,7 @@ public sealed class PillController(DictationCoordinator coordinator, SettingsSto
         _elapsedTimer.Tick += (_, _) =>
         {
             _model.Elapsed = (DateTimeOffset.Now - _sessionStartedAt).TotalSeconds;
+            FollowModel();
             var slow = _model.State.Kind == PillKind.Processing && (DateTimeOffset.Now - _processingAt).TotalSeconds >= 3;
             if (slow != _slow)
             {
@@ -115,6 +121,7 @@ public sealed class PillController(DictationCoordinator coordinator, SettingsSto
                 _model.Waiting = false;
                 Window?.View.InvalidateVisual();
             }
+            FollowModel();
         }));
         _dismissTimer.Tick += (_, _) =>
         {
@@ -155,7 +162,9 @@ public sealed class PillController(DictationCoordinator coordinator, SettingsSto
         _fullScreenTimer.Start();
     }
 
-    private static string Badge(string? language) => language?.ToUpperInvariant() switch
+    private string Badge(string? language) => settings.Read(s => s.Provider) == TranscriptionProvider.Local
+        ? "LOCAL"                                   // the model finds the language itself: the badge says which engine listens
+        : language?.ToUpperInvariant() switch
     {
         null or "" => "",
         var l when l.StartsWith("RU") => "RU",
@@ -170,6 +179,8 @@ public sealed class PillController(DictationCoordinator coordinator, SettingsSto
         _model.Partial = "";
         _model.Elapsed = 0;
         _model.Waiting = false;
+        _modelLoading = false;
+        _model.ModelLoading = false;
         var shown = settings.Read(s => s.ShowIdleIndicator);
         var fullScreen = shown && RestingStepsAside();
         if (fullScreen != _hiddenByFullScreen)
@@ -185,6 +196,19 @@ public sealed class PillController(DictationCoordinator coordinator, SettingsSto
     /// <summary>A game, a film, a video in the browser: while the user is not dictating, nothing of ours lies over the picture.
     /// The pill of a dictation itself is shown whatever is in front.</summary>
     private bool RestingStepsAside() => settings.Read(s => s.HideIndicatorFullScreen) && FullScreen.InFront();
+
+    /// <summary>The user already speaks and the words wait for the model of the local engine: said in place of the seconds —
+    /// from the moment the microphone hears until the model is in memory or the first words have come.</summary>
+    private void FollowModel()
+    {
+        var loading = ModelWait.Said(_sound, _model.Partial.Length, _model.State.Kind == PillKind.Listening, ModelLoading?.Invoke() == true,
+            (DateTimeOffset.Now - _sessionStartedAt).TotalSeconds);
+        if (loading == _modelLoading)
+            return;
+        _modelLoading = loading;
+        _model.ModelLoading = loading;
+        Window?.Retarget();                         // the capsule widens to hold the words, or takes its width back
+    }
 
     private void ApplyState(PillState state, bool clickThrough)
     {
@@ -254,6 +278,8 @@ public sealed class PillController(DictationCoordinator coordinator, SettingsSto
                 _model.Partial = "";
                 _model.Slow = false;
                 _slow = false;
+                _modelLoading = false;
+                _model.ModelLoading = false;
                 ApplyState(new PillState(PillKind.Listening), true);
                 sounds.Play(Earcon.Start);
                 _sessionStartedAt = DateTimeOffset.Now;
@@ -274,6 +300,8 @@ public sealed class PillController(DictationCoordinator coordinator, SettingsSto
                 _elapsedTimer.Stop();
                 _soundTimer.Stop();
                 _model.Waiting = false;
+                _modelLoading = false;
+                _model.ModelLoading = false;
                 _processingAt = DateTimeOffset.Now;
                 _model.Slow = false;
                 _slow = false;
@@ -331,7 +359,7 @@ public sealed class PillController(DictationCoordinator coordinator, SettingsSto
                 ScheduleDismiss(TimeSpan.FromSeconds(5), null);
                 break;
             case Outcome.QueuedForRetry:
-                ApplyState(new PillState(PillKind.Notice, Text: PillTexts.Queued(settings.Read(s => s.Provider) == TranscriptionProvider.Local)), true);
+                ApplyState(new PillState(PillKind.Notice, Text: PillTexts.Queued(settings.Read(s => s.Provider) == TranscriptionProvider.Local, coordinator.QueuedReason)), true);
                 ScheduleDismiss(TimeSpan.FromSeconds(4), null);
                 break;
             case Outcome.HeldForSecureField:

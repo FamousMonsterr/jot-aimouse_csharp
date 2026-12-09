@@ -113,6 +113,8 @@ public sealed class DictationCoordinator : IAsyncDisposable
 
     public DictationState State => _state;
     public string? LastResult => _lastResult;
+    /// <summary>Why the last dictation went to the retry queue — the words the pill shows then (null when the last one did not).</summary>
+    public string? QueuedReason { get; private set; }
     public DateTimeOffset? SessionStartedAt { get; private set; }
     /// <summary>Window the current session is dictated into (0 when no session).</summary>
     public nint TargetWindow => _session?.TargetWindow ?? 0;
@@ -608,6 +610,7 @@ public sealed class DictationCoordinator : IAsyncDisposable
                 ex = new TranscribeException(TranscribeErrorKind.Offline, ex.Message);
             if (ex.Kind == TranscribeErrorKind.Offline || ex.Kind == TranscribeErrorKind.Timeout)
             {
+                QueuedReason = ex.Notice ?? ex.Message;
                 s.Meta.Status = SessionStatus.QueuedForRetry;
                 s.Meta.ErrorCode = ex.Kind == TranscribeErrorKind.Offline ? "offline" : "timeout";
                 s.Meta.ErrorMessage = ex.Message;
