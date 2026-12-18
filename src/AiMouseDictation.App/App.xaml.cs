@@ -406,7 +406,7 @@ public partial class App : Application
         // Those probes show nothing of their own — only what they were asked for. Until 0.1.25 the last four started the working
         // pill of the copy all the same, and its resting indicator stood on the screen for as long as the copy lived (found on
         // 2026-12-18 by a look at the windows of a copy, by its id: `Checks` watch them from now on).
-        string[] showsNothingOfItsOwn = ["--pill-pop-probe", "--pill-window-probe", "--local-flow-probe", "--pill-hint-probe", "--blind-paste-probe", "--pill-blind-probe"];
+        string[] showsNothingOfItsOwn = ["--pill-pop-probe", "--pill-window-probe", "--local-flow-probe", "--pill-hint-probe", "--blind-paste-probe", "--pill-blind-probe", "--focus-restore-probe"];
         if (!showsNothingOfItsOwn.Any(probe => args.Contains(probe)))
             pill.Start();
         // The microphone of the mouse for other programs: it opens by itself when the setting, the mouse and a cable allow it.
@@ -610,6 +610,14 @@ public partial class App : Application
                 Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(async () =>
                 {
                     await Task.Delay(int.TryParse(ArgValue(args, "--probe-delay"), out var probeDelay) ? probeDelay : 3000);
+                    // With `--probe-known <program>`: the History of this copy holds a dictation inserted into that program — the rule of
+                    // the paste without a check knows the program of the window in front then (a check of the whole path, `Checks blind-live`).
+                    if (ArgValue(args, "--probe-known") is { } knownProgram)
+                        _ctx.History.Upsert(new AiMouseDictation.Core.History.SessionMeta
+                        {
+                            Status = AiMouseDictation.Core.History.SessionStatus.Inserted, TargetAppId = knownProgram, TargetAppName = "probe",
+                            RawTranscript = "inserted", CleanedTranscript = "inserted",
+                        });
                     var restored = FocusedInput.TryFocusInputField();
                     // With `--probe-caret`: what stands before the caret in the focused field, read after the focus is where it goes.
                     var caret = args.Contains("--probe-caret") ? FocusedInput.TextBeforeCaret() : null;

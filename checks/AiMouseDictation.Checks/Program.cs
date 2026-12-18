@@ -97,6 +97,8 @@ public static class Program
                 return await FocusRestoreAsync(args.Length > 1 ? args[1] : Path.Combine(AppContext.BaseDirectory, "AiMouseDictation.exe"));
             case "pill-blind":
                 return await PillBlindAsync(args.Length > 1 ? args[1] : Path.Combine(AppContext.BaseDirectory, "AiMouseDictation.exe"));
+            case "blind-live":
+                return await BlindLiveAsync(args.Length > 1 ? args[1] : Path.Combine(AppContext.BaseDirectory, "AiMouseDictation.exe"));
             case "blind-paste":
                 return await BlindPasteAsync(args.Length > 1 ? args[1] : Path.Combine(AppContext.BaseDirectory, "AiMouseDictation.exe"));
             case "creds":
@@ -2968,6 +2970,117 @@ public static class Program
 
     /// <summary>Starts the app in its screenshot mode with the focus probe and the given test window in front. Returns the lines the
     /// probe wrote: the focus restored, what has the focus, the outcome of the paste, Enter sent.</summary>
+    [DllImport("user32.dll")] private static extern short GetKeyState(int key);
+
+    /// <summary>
+    /// The whole path of a paste without a check with everything of the program real — the look at the focus, the one round of asking,
+    /// the rule with the History of the copy, the keystroke — on a window of the check that is built like a page of Chromium showing UI
+    /// Automation nothing: the classes Chromium gives its window and the page window in it, and nothing under them. The window is brought
+    /// to the front and the clipboard is taken (the user's clipboard is put back at the end whatever happens): only while the user is away.
+    /// Two rounds: a program the History of the copy holds an inserted dictation of (the text is pasted and stays on the clipboard), and a
+    /// program nothing is known about (nothing is sent, the text is on the clipboard).
+    /// </summary>
+    private static async Task<int> BlindLiveAsync(string exe)
+    {
+        const uint WM_CLOSE = 0x0010, WM_KEYDOWN = 0x0100;
+        if (!File.Exists(exe))
+        {
+            Console.WriteLine($"FAIL blind live: no app at {exe}");
+            _failed++;
+            return 1;
+        }
+        var created = new TaskCompletionSource<nint>();
+        var keys = 0;                                   // the Ctrl+V the page saw (its own thread writes)
+        string? received = null;                        // what the page read from the clipboard at that moment
+        var thread = new Thread(() =>
+        {
+            var instance = Native.GetModuleHandleW(null);
+            Native.WNDCLASSW window = new()
+            {
+                Style = 0,
+                WndProc = (hwnd, msg, wparam, lparam) =>
+                {
+                    // The page «pastes» when Ctrl+V reaches it: it reads the clipboard itself, the way Chromium does.
+                    if (msg == WM_KEYDOWN && wparam == 0x56 && (GetKeyState(0x11) & 0x8000) != 0)
+                    {
+                        keys++;
+                        received = TextOf(Clipboard.Take());
+                        return (nint)1;
+                    }
+                    return Native.DefWindowProcW(hwnd, msg, wparam, lparam);
+                },
+                Instance = instance,
+                ClassName = "Chrome_WidgetWin_1",
+            };
+            Native.WNDCLASSW body = new() { Style = 0, WndProc = Native.DefWindowProcW, Instance = instance, ClassName = "Chrome_RenderWidgetHostHWND" };
+            Native.RegisterClassW(ref window);
+            Native.RegisterClassW(ref body);
+            var testWindow = Native.CreateWindowExW(0, "Chrome_WidgetWin_1", "AiMouse check: a page that shows nothing", 0x10CF0000, 260, 260, 640, 420, 0, 0, instance, 0);
+            _ = Native.CreateWindowExW(0, "Chrome_RenderWidgetHostHWND", "", 0x50000000, 0, 0, 600, 360, testWindow, 0, instance, 0);   // WS_CHILD | WS_VISIBLE
+            Native.ShowWindow(testWindow, 5);
+            created.SetResult(testWindow);
+            Native.MSG msg;
+            while (Native.GetMessageW(out msg, 0, 0, 0) > 0)
+            {
+                Native.TranslateMessage(ref msg);
+                Native.DispatchMessageW(ref msg);
+            }
+        }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        var page = await created.Task;
+        var failedBefore = _failed;
+        var clipboard = Clipboard.Take();                                   // the user's clipboard, put back at the end whatever happens
+        var clipboardText = TextOf(clipboard);
+        const string text = "Focus restore check 42";                      // what the probe of the app pastes (`--probe-paste`)
+        var data = Path.Combine(Path.GetTempPath(), "aimouse-blind-live-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(data);
+        try
+        {
+            await WaitUntilIdleAsync();
+            foreach (var known in new[] { true, false })
+            {
+                keys = 0;
+                received = null;
+                var what = known ? "a program History holds an inserted dictation of" : "a program nothing is known about";
+                var probe = Path.Combine(data, "probe.txt");
+                using var copy = StartDemo(exe, $"--shots --lang en --focus-restore-probe \"{probe}\" --probe-delay 6000 --probe-paste" + (known ? " --probe-known AiMouseDictation.Checks" : ""), data);
+                using var watch = new WindowWatch(copy);        // nothing of the copy may stand on the screen while it lives
+                await Task.Delay(2500);                          // the single-file app is up by now and listens to the focus
+                var front = await BringToFrontAsync(page);
+                var until = DateTime.UtcNow.AddSeconds(25);
+                while (!File.Exists(probe) && DateTime.UtcNow < until)
+                    await Task.Delay(100);
+                var ended = await RunDemo(copy);
+                WatchNothing(watch, "blind live");
+                var lines = File.Exists(probe) ? File.ReadAllLines(probe) : [];
+                Console.WriteLine($"     the copy says ({what}): " + (lines.Length > 0 ? string.Join(" | ", lines.Take(3)) : "nothing (no report)"));
+                var appLog = Path.Combine(Path.GetTempPath(), "AiMouseDictation-shots", "app.log");   // the journal of the copy: how the look and the rule went
+                var journal = File.Exists(appLog) ? File.ReadAllLines(appLog) : [];
+                foreach (var line in journal.Where(l => l.Contains("paste without a check") || l.Contains("insert:") || l.Contains("is Chromium:") || l.Contains("not asked again")))
+                    Console.WriteLine("     app: " + (line.Length > 11 ? line[11..] : line));
+                bool Says(string part) => journal.Any(l => l.Contains(part));
+                Check(front && ended && lines.ElementAtOrDefault(0) == "null", $"blind live ({what}): the page is in front and the look says that nothing can be focused in it (in front {front}, got {lines.ElementAtOrDefault(0) ?? "no answer"})");
+                Check(Says("is Chromium:") && !Says("after the cover"), $"blind live ({what}): the page was asked as a Chromium one, in one round, with no cover");
+                Check(Says("not asked again"), $"blind live ({what}): asked a second time by the paste, it was not asked again");
+                Check(Says(known ? "is allowed" : "is not allowed"), $"blind live ({what}): the rule says {(known ? "allowed" : "not allowed")}");
+                Check(lines.ElementAtOrDefault(2) == (known ? "InsertedBlind" : "FellBackToClipboard"), $"blind live ({what}): the outcome is {(known ? "a paste without a check" : "a copy")} (got {lines.ElementAtOrDefault(2)})");
+                Check(known ? keys == 1 && received == text : keys == 0, $"blind live ({what}): {(known ? "the real Ctrl+V reached the page and it read the dictated text" : "no keystroke reached the page")} (keys {keys}, read '{received}')");
+                Check(TextOf(Clipboard.Take()) == text, $"blind live ({what}): the text stays on the clipboard");
+                if (File.Exists(probe))
+                    File.Delete(probe);
+            }
+        }
+        finally
+        {
+            Clipboard.Set(clipboard);
+            Native.PostMessageW(page, WM_CLOSE, 0, 0);
+        }
+        Check(TextOf(Clipboard.Take()) == clipboardText, "blind live: the user's clipboard is back");
+        try { Directory.Delete(data, true); } catch { }
+        return _failed == failedBefore ? 0 : 1;
+    }
+
     private static async Task<string[]> ProbeAsync(string exe, nint window, bool focusTheField, string extra = "")
     {
         const uint WM_FOCUS_EDIT = 0x8001;
