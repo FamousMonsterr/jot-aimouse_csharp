@@ -174,7 +174,9 @@ public sealed class DictationCoordinator : IAsyncDisposable
             return;
         }
         var outcome = _services.Insertion.InsertIntoForeground(_lastResult);
-        if (outcome != InsertOutcome.Inserted)
+        if (outcome == InsertOutcome.InsertedBlind)
+            Notice(T("Вставлено без проверки — нет текста? Он в буфере обмена"), TimeSpan.FromSeconds(5));
+        else if (outcome != InsertOutcome.Inserted)
             Notice(T("Скопировано — щёлкните в поле ввода и нажмите Ctrl+V"), TimeSpan.FromSeconds(3));
     }
 
@@ -686,6 +688,10 @@ public sealed class DictationCoordinator : IAsyncDisposable
             case InsertOutcome.Inserted:
                 s.Meta.Status = SessionStatus.Inserted;
                 Apply(SessionEvent.Inserted);
+                break;
+            case InsertOutcome.InsertedBlind:
+                s.Meta.Status = SessionStatus.InsertedBlind;
+                Apply(SessionEvent.InsertedBlind);
                 break;
             case InsertOutcome.FrontmostChanged:
                 s.Meta.Status = SessionStatus.AwaitingChip;

@@ -79,6 +79,27 @@ internal sealed class OfflineEngine(string notice) : ITranscriptionService
         IReadOnlyList<string> vocabulary, CancellationToken ct) => throw new TranscribeException(TranscribeErrorKind.Offline, "the details of the record", notice: notice);
 }
 
+/// <summary>For a check: an engine that gives the same text for every recording.</summary>
+internal sealed class TextEngine(string text) : ITranscriptionService
+{
+    public string Provider => "local";
+    public bool SupportsBatchFallback => true;
+    public ILiveTranscriber? CreateLive(SessionLanguage language, IReadOnlyList<string> vocabulary) => null;
+    public Task<TranscriptionResult> TranscribeAsync(ReadOnlyMemory<byte> wavBytes, double durationSeconds, SessionLanguage language,
+        IReadOnlyList<string> vocabulary, CancellationToken ct) => Task.FromResult(new TranscriptionResult(text, "probe/text"));
+}
+
+/// <summary>For a check: an insertion that answers as the real one does after a paste into a page that showed nothing — nothing
+/// is pasted here.</summary>
+internal sealed class BlindInsertion : IInsertionCoordinator
+{
+    public InsertOutcome InsertText(string text, nint targetWindow) => InsertOutcome.InsertedBlind;
+    public InsertOutcome InsertIntoForeground(string text) => InsertOutcome.InsertedBlind;
+    public bool PressEnter() => true;
+    public bool PressCopy() => true;
+    public void CopyToClipboard(string text) { }
+}
+
 /// <summary>What the pill does in a dictation, for a check — through its real controller and its real window.</summary>
 public static class PillProbes
 {
@@ -138,6 +159,68 @@ public static class PillProbes
         }
         lines.Add($"notice={model.State.Text}");
         lines.Add($"notice-kind={model.State.Kind}");
+        window.Close();
+        return string.Join(Environment.NewLine, lines);
+    }
+
+    /// <summary>The text the engine of the check gives for a dictation that ends with a paste without a check.</summary>
+    public const string BlindText = "the text of the check";
+
+    /// <summary>
+    /// A dictation whose engine gives a text and whose insertion answers «pasted without a check», fed by a tone, with the window
+    /// of the pill beyond every screen: the pill says what became of it, and the record of History has the status of its own.
+    /// Nothing is played and nothing is inserted. Returns what became of it, as lines «what=value».
+    /// </summary>
+    public static async Task<string> ControllerBlind(AppContext ctx)
+    {
+        var paths = ctx.Paths;
+        var settings = new SettingsStore(Path.Combine(paths.Root, "probe-hint-settings.json"));
+        settings.Update(s =>
+        {
+            s.AudioSource = AudioSource.SystemMic;
+            s.Provider = TranscriptionProvider.Local;
+        }, save: false);
+        var tone = new short[AudioMath.CaptureSampleRate * 4];
+        for (var i = 0; i < tone.Length; i++)
+            tone[i] = (short)(8000 * Math.Sin(2 * Math.PI * 220 * i / (double)AudioMath.CaptureSampleRate));
+        var history = new HistoryStore(paths);
+        var services = new CoordinatorServices(settings, ctx.Mouse, () => new TextEngine(BlindText), new BlindInsertion(), new NullForegroundTracker(), paths, history,
+            SystemMicrophoneFactory: () => new ToneCapture(MemoryMarshal.AsBytes(tone.AsSpan()).ToArray()));
+        await using var coordinator = new DictationCoordinator(services);
+        var controller = new PillController(coordinator, settings, new EarconPlayer(paths.SoundsDir, () => false));
+        var window = new PillWindow(controller.Model) { OffScreen = true };
+        controller.Attach(window);
+        controller.Start();
+        var model = controller.Model;
+        var lines = new List<string>();
+        try
+        {
+            coordinator.Handle(HotkeyIntent.Begin, SessionLanguage.Default);
+            for (var i = 0; i < 80 && model.State.Kind != PillKind.Listening; i++)
+                await Task.Delay(50);
+            await Task.Delay(2600);                                 // as long a record as the tone of the check allows
+            coordinator.Handle(HotkeyIntent.Finalize);
+            for (var i = 0; i < 200 && coordinator.State.IsActive; i++)
+                await Task.Delay(50);
+            await Task.Delay(300);                                  // the state of the pill arrives through the dispatcher
+            lines.Add($"blind-outcome={coordinator.State.Outcome}");
+            lines.Add($"blind-notice={model.State.Text}");
+            lines.Add($"blind-notice-is-blind={model.State.Text == PillTexts.InsertedBlind}");
+            lines.Add($"blind-notice-copied={model.State.Text == PillTexts.CopiedToClipboard}");
+            lines.Add($"blind-kind={model.State.Kind}");
+            lines.Add($"blind-words={coordinator.LastResult}");
+            lines.Add($"blind-words-own={coordinator.LastResult == BlindText}");
+            var newest = history.All().FirstOrDefault();
+            lines.Add($"blind-status={newest?.Status}");
+            lines.Add($"blind-visible={newest?.IsVisible}");
+            lines.Add($"own-window-on-screen={PillWindow.OffScreenWindowShownOnScreen}");
+        }
+        finally
+        {
+            coordinator.Handle(HotkeyIntent.Finalize);
+            for (var i = 0; i < 200 && coordinator.State.IsActive; i++)
+                await Task.Delay(50);
+        }
         window.Close();
         return string.Join(Environment.NewLine, lines);
     }

@@ -4,6 +4,7 @@ using System.Text;
 using System.Windows.Automation;
 using System.Windows.Automation.Text;
 using AiMouseDictation.Core;
+using AiMouseDictation.Core.Input;
 using AiMouseDictation.Core.Platform;
 
 namespace AiMouseDictation.App.Platform;
@@ -25,15 +26,26 @@ public static class FocusedInput
     private static bool _tracking;
 
     /// <summary>
-    /// The app's way to hide the window in front for a moment and show it again: an opaque window of our own is laid over
-    /// it and taken away. A Chromium page that shows UI Automation nothing at all builds its tree when its window is
-    /// hidden and shown again (seen twice on 2026-12-04: a desktop chat app that showed nothing for a quarter of an hour
-    /// had its whole tree after another program had covered it) — whatever else was asked of it brought nothing back.
-    /// Tried once per window until a field has been found in that window again (or ten minutes have passed).
+    /// The name of the program a window belongs to (the tracker of the app). By it a program is known again on the day its page
+    /// shows UI Automation nothing at all.
     /// </summary>
-    public static Func<nint, bool>? Reveal;
-    private static readonly Dictionary<nint, DateTime> Revealed = [];
-    private const double RevealAgainMinutes = 10;
+    public static Func<nint, string> ProgramOf = _ => "";
+
+    /// <summary>Whether History holds a dictation that was inserted into the given program (the name of its process).</summary>
+    public static Func<string, bool> DictationsInsertedInto = _ => false;
+
+    /// <summary>The programs whose page got a dictation while a text field of it had the keyboard focus — in this run of the
+    /// program. History knows the earlier runs.</summary>
+    private static readonly HashSet<string> InsertedIntoThisRun = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// When the page of a window last showed UI Automation nothing at all, by window and by the process of the window (a handle
+    /// is given to another window sooner or later). Such a page is not asked again for a minute: it stays empty for the whole
+    /// life of the program behind it (33 dictations into one desktop chat program in five days, from two launches of it), and
+    /// every ask costs the user 2,4 seconds.
+    /// </summary>
+    private static readonly Dictionary<nint, (DateTime At, uint ProcessId)> BlindAt = [];
+    private const double BlindMemorySeconds = 60;
 
     [DllImport("user32.dll")]
     private static extern nint GetForegroundWindow();
@@ -63,9 +75,6 @@ public static class FocusedInput
 
     [DllImport("user32.dll")]
     private static extern bool IsWindowEnabled(nint hwnd);
-
-    [DllImport("user32.dll")]
-    private static extern bool IsIconic(nint hwnd);
 
     [DllImport("user32.dll")]
     private static extern nint GetParent(nint hwnd);
@@ -237,6 +246,73 @@ public static class FocusedInput
         }
     }
 
+    /// <summary>
+    /// A dictation was pasted while a text field of the window in front had the keyboard focus. A Chromium window remembers its
+    /// program from here on: the day its page shows nothing, the text is pasted into it all the same (BlindPasteAllowed).
+    /// </summary>
+    public static void NotePastedIntoField() => NotePastedIntoFieldFor(GetForegroundWindow());
+
+    /// <summary>The same for a given window (for a check).</summary>
+    public static void NotePastedIntoFieldFor(nint window)
+    {
+        try
+        {
+            var program = window != 0 && IsChromium(window) ? ProgramOf(window) : "";
+            if (program.Length == 0)
+                return;
+            lock (InsertedIntoThisRun)
+                InsertedIntoThisRun.Add(program);
+        }
+        catch (Exception e)
+        {
+            AppLog.Info($"focus: the program of the window in front was not noted: {e.GetType().Name}");
+        }
+    }
+
+    /// <summary>
+    /// Whether dictated text may be pasted without a check into the window in front, whose page shows UI Automation nothing at all
+    /// (the insertion asks when its look at the window gave exactly that): only into a Chromium window of a program a dictation
+    /// was inserted into before — in this run of the program or by the records of History — and never while a program runs full
+    /// screen in front. Into anything else the text is only copied, as before: a keystroke sent into a page that shows nothing
+    /// «for the page to decide» went nowhere three times on 2026-12-04.
+    /// </summary>
+    public static bool BlindPasteAllowed() => BlindPasteAllowedFor(GetForegroundWindow());
+
+    /// <summary>The same for a given window (for a check).</summary>
+    public static bool BlindPasteAllowedFor(nint window)
+    {
+        try
+        {
+            if (window == 0 || !IsChromium(window))
+            {
+                AppLog.Info($"focus: a paste without a check is not allowed: 0x{window:X} is not a window of a Chromium program");
+                return false;
+            }
+            var program = ProgramOf(window);
+            if (program.Length == 0)
+            {
+                AppLog.Info($"focus: a paste without a check is not allowed: the program of 0x{window:X} is not known");
+                return false;
+            }
+            bool known;
+            lock (InsertedIntoThisRun)
+                known = InsertedIntoThisRun.Contains(program);
+            known |= DictationsInsertedInto(program);
+            var allowed = BlindPaste.Decide(pageShowsNothing: true, chromiumWindow: true, dictationsInsertedIntoThisProgramBefore: known, FullScreen.InFront());
+            AppLog.Info($"focus: a paste without a check into \"{program}\" is {(allowed ? "allowed" : "not allowed")}" +
+                $" (the program is {(known ? "known" : "not known")} for dictations, a program runs full screen in front: {FullScreen.InFront()})");
+            return allowed;
+        }
+        catch (Exception e)
+        {
+            AppLog.Info($"focus: whether a paste without a check is allowed could not be told: {e.GetType().Name}");
+            return false;
+        }
+    }
+
+    /// <summary>Whether a window is «a Chromium window» by its class name alone (for a check).</summary>
+    public static bool LooksLikeChromium(nint window) => IsChromium(window);
+
     /// <summary>Can the field still be read? (A field of a window whose accessibility tree is down answers nothing.)</summary>
     private static bool IsAlive(AutomationElement element)
     {
@@ -274,12 +350,14 @@ public static class FocusedInput
     /// nothing is remembered for this window, as with a user who dictates without ever clicking into the field — the field
     /// a search finds. Chat apps take the focus out of their input box once a message is sent; the next dictation would go
     /// nowhere. False when there is no such field or it refuses the focus. Null when the window is a Chromium page that
-    /// shows nothing to UI Automation even after the window was hidden and shown once: nothing can be focused from here,
-    /// and the text is only copied.
+    /// shows nothing to UI Automation even after it was asked again: nothing can be focused from here — the text is pasted without
+    /// a check when the program is known for dictations (BlindPasteAllowed), and only copied otherwise.
     /// </summary>
-    public static bool? TryFocusInputField()
+    public static bool? TryFocusInputField() => TryFocusInputFieldFor(GetForegroundWindow());
+
+    /// <summary>The same for a given window (for a check: a window that is never shown).</summary>
+    public static bool? TryFocusInputFieldFor(nint window)
     {
-        var window = GetForegroundWindow();
         if (window == 0)
             return false;
         try
@@ -300,9 +378,9 @@ public static class FocusedInput
             }
             // Chromium — Electron apps such as desktop chats, Edge, Chrome — drops its accessibility tree when nobody has
             // asked for it for a few minutes, and does not put it back for a single ask: after a pause every dictation
-            // found no field. Such a window is asked a few more times, with short waits, before the text is only copied.
+            // found no field. Such a window is asked again for a moment before its page is taken for one that shows nothing.
             if (IsChromium(window))
-                return SearchWithWaiting(window);
+                return AskChromiumPage(window);
             AppLog.Info($"focus: no input field found in the window in front (0x{window:X}), {LastTextField.Count} known");
             return false;
         }
@@ -358,36 +436,36 @@ public static class FocusedInput
         return false;
     }
 
-    private static bool? SearchWithWaiting(nint window)
+    /// <summary>
+    /// The page of a Chromium window that gave no field is asked again for a moment — the tree of a page comes up on the first
+    /// ask, and the search that follows finds the fields. A page that showed nothing a moment ago is not asked again (BlindAt).
+    /// False when the page shows elements, only no usable field: the keystroke would go nowhere. Null when the page shows UI
+    /// Automation nothing at all: nothing can be focused or checked from there — the text is then pasted without a check when
+    /// the program is one dictations were inserted into before (BlindPasteAllowed), and only copied otherwise.
+    /// Until 0.1.25 such a window was covered for two seconds by a black window of ours and asked again: 26 times in ten days,
+    /// and it helped never — the user saw it as the shell of the program reloading, and waited 8–15 seconds.
+    /// </summary>
+    private static bool? AskChromiumPage(nint window)
     {
-        var verdict = SearchRound(window);
-        if (verdict is not null || Reveal is null)
-            return verdict;                 // false: the page shows elements, only no usable field — hiding the window would not change that
-        // The page shows UI Automation nothing at all. Such a page showed its whole tree again after its window had been
-        // covered by another program, so the window is covered once by our own opaque window and asked again.
-        lock (Revealed)
+        GetWindowThreadProcessId(window, out var pid);
+        lock (BlindAt)
         {
-            if ((Revealed.TryGetValue(window, out var at) && (DateTime.UtcNow - at).TotalMinutes < RevealAgainMinutes) || GetForegroundWindow() != window || !CanCover(window))
+            if (BlindAt.TryGetValue(window, out var blind) && blind.ProcessId == pid && (DateTime.UtcNow - blind.At).TotalSeconds < BlindMemorySeconds)
+            {
+                AppLog.Info($"focus: the page of 0x{window:X} showed nothing {(DateTime.UtcNow - blind.At).TotalSeconds:0} s ago: not asked again");
                 return null;
-            Revealed[window] = DateTime.UtcNow;
+            }
         }
-        AppLog.Info($"focus: the page of 0x{window:X} shows nothing; the window is covered for a moment and shown again: {PageLook(window)}");
-        try
+        var verdict = SearchRound(window);
+        lock (BlindAt)
         {
-            AppLog.Info($"focus: the cover {(Reveal(window) ? "was laid over the window" : "could not be laid over the window")}");
+            if (verdict is null)
+                BlindAt[window] = (DateTime.UtcNow, pid);
+            else
+                BlindAt.Remove(window);             // the page shows its field again: the next time it shows nothing, it is asked again
         }
-        catch (Exception e)
-        {
-            AppLog.Info($"focus: the cover did not work: {e.GetType().Name}");
-        }
-        verdict = GetForegroundWindow() == window ? SearchRound(window) : null;
-        AppLog.Info($"focus: after the cover: {(verdict is null ? "the page still shows nothing: " + PageLook(window) : verdict.ToString())}");
         return verdict;
     }
-
-    /// <summary>The window may be covered: it is on screen (not minimised) and no program is running full screen in front —
-    /// a film or a game must not have a rectangle flashed over it.</summary>
-    private static bool CanCover(nint window) => IsWindowVisible(window) && !IsIconic(window) && !FullScreen.InFront();
 
     private static bool? SearchRound(nint window)
     {
@@ -505,11 +583,6 @@ public static class FocusedInput
         try
         {
             var found = FindInputField(window, how, quiet);
-            if (found is not null)
-            {
-                lock (Revealed)
-                    Revealed.Remove(window);             // the page shows its field again: the next time it shows nothing, the window may be covered again
-            }
             return found;
         }
         catch (Exception e)

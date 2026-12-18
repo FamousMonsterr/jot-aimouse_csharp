@@ -159,8 +159,16 @@ public partial class App : Application
         // The field the user last worked in, per window: the focus goes back there before a paste when nothing text-capable has it.
         FocusedInput.StartTracking();
         InsertionCoordinator.FocusRestore = FocusedInput.TryFocusInputField;
-        // A Chromium page that shows UI Automation nothing is asked again after its window was covered for a moment.
-        FocusedInput.Reveal = Cover.Over;
+        // A Chromium page that shows UI Automation nothing at all gets the text without a check when dictations were inserted into
+        // that program before — in this run of the program or by the records of History, which name the program of every record.
+        FocusedInput.ProgramOf = tracker.ProcessName;
+        // Records of pastes without a check count as well: such a program was known before the first of them, and the records of
+        // ordinary pastes go by their term of storage — a program every launch of which shows nothing would be forgotten in a month.
+        FocusedInput.DictationsInsertedInto = program => history.All().Any(m =>
+            (m.Status == AiMouseDictation.Core.History.SessionStatus.Inserted || m.Status == AiMouseDictation.Core.History.SessionStatus.InsertedBlind)
+            && string.Equals(m.TargetAppId, program, StringComparison.OrdinalIgnoreCase));
+        InsertionCoordinator.BlindPasteAllowed = FocusedInput.BlindPasteAllowed;
+        InsertionCoordinator.PastedIntoField = FocusedInput.NotePastedIntoField;
         // The space in front of dictated text when the caret stands after other text (the setting is read at every insertion).
         InsertionCoordinator.TextBeforeCaret = () => settings.Read(s => s.InsertLeadingSpace) ? FocusedInput.TextBeforeCaret() : null;
         var insertion = new InsertionCoordinator(() => settings.Read(s => s.Insertion));
@@ -395,8 +403,12 @@ public partial class App : Application
             if (s.Buttons.SecondaryHold == MouseAction.Disabled)
                 s.Buttons.SecondaryHold = MouseAction.QuickPaste;
         }, save: true, nameof(AppSettings.QuickPasteMenuDefaultApplied));
-        if (!args.Contains("--cover-probe") && !args.Contains("--pill-pop-probe") && !args.Contains("--pill-window-probe"))
-            pill.Start();                      // those probes show nothing of their own: only what they were asked for
+        // Those probes show nothing of their own — only what they were asked for. Until 0.1.25 the last four started the working
+        // pill of the copy all the same, and its resting indicator stood on the screen for as long as the copy lived (found on
+        // 2026-12-18 by a look at the windows of a copy, by its id: `Checks` watch them from now on).
+        string[] showsNothingOfItsOwn = ["--pill-pop-probe", "--pill-window-probe", "--local-flow-probe", "--pill-hint-probe", "--blind-paste-probe", "--pill-blind-probe"];
+        if (!showsNothingOfItsOwn.Any(probe => args.Contains(probe)))
+            pill.Start();
         // The microphone of the mouse for other programs: it opens by itself when the setting, the mouse and a cable allow it.
         // (A test or screenshot copy shares the mouse with the real program and leaves its microphone alone.)
         if (!demoRun)
@@ -545,6 +557,35 @@ public partial class App : Application
                 }))));
                 return;
             }
+            if (ArgValue(args, "--blind-paste-probe") is { } blindOut)
+            {
+                // A test asks for it: whether a paste without a check is allowed — asked of windows of this copy that are never
+                // shown. Nothing is pasted and no keystroke is sent: only the answers are written.
+                Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+                {
+                    string report;
+                    try { report = BlindPasteProbe.Run(ctx); }
+                    catch (Exception e) { report = "FAILED " + e.GetType().Name + ": " + e.Message; }
+                    File.WriteAllText(blindOut, report);
+                    Shutdown();
+                }));
+                return;
+            }
+            if (ArgValue(args, "--pill-blind-probe") is { } blindPillOut)
+            {
+                // A test asks for it: the pill in its real window (beyond every screen), through its real controller, lives
+                // through a dictation that ends with a paste without a check. A tone stands for the sound; nothing is played
+                // and nothing is inserted — the insertion of the check only answers as the real one does.
+                Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() => Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(async () =>
+                {
+                    string report;
+                    try { report = await PillProbes.ControllerBlind(ctx); }
+                    catch (Exception e) { report = "FAILED " + e.GetType().Name + ": " + e.Message; }
+                    File.WriteAllText(blindPillOut, report);
+                    Shutdown();
+                }))));
+                return;
+            }
             if (ArgValue(args, "--local-flow-probe") is { } flowOut)
             {
                 // A test asks for it: the page «Dictation» of a window that is never shown lives through the installation of the
@@ -560,24 +601,6 @@ public partial class App : Application
                     File.WriteAllText(flowOut, report);
                     Shutdown();
                 }))));
-                return;
-            }
-            if (ArgValue(args, "--cover-probe") is { } coverOut)
-            {
-                // A test asks for it: after `--probe-delay` milliseconds cover the window `--probe-window <handle in hex>`
-                // for a moment, the way a page that shows nothing is covered, and write what came of it.
-                Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(async () =>
-                {
-                    await Task.Delay(int.TryParse(ArgValue(args, "--probe-delay"), out var probeDelay) ? probeDelay : 3000);
-                    var target = Convert.ToInt64(ArgValue(args, "--probe-window") ?? "0", 16);
-                    _ = Task.Run(() =>
-                    {
-                        var clock = System.Diagnostics.Stopwatch.StartNew();
-                        var done = Cover.Over((nint)target);
-                        File.WriteAllText(coverOut, $"{done} in {clock.ElapsedMilliseconds} ms: {Cover.LastReport}");
-                        Dispatcher.Invoke(Shutdown);
-                    });
-                }));
                 return;
             }
             if (ArgValue(args, "--focus-restore-probe") is { } probeOut)
@@ -905,7 +928,9 @@ public partial class App : Application
         {
             case QuickCommandKind.Text:
                 var outcome = _ctx.Insertion.InsertText(value, _ctx.Foreground.LastUserWindow);
-                if (outcome != InsertOutcome.Inserted)
+                if (outcome == InsertOutcome.InsertedBlind)
+                    _ctx.Coordinator.RaiseNotice(PillTexts.InsertedBlind, TimeSpan.FromSeconds(5), NoticeSound.Success);
+                else if (outcome != InsertOutcome.Inserted)
                     _ctx.Coordinator.RaiseNotice(PillTexts.CopiedToClipboard, TimeSpan.FromSeconds(4), NoticeSound.Success);
                 break;
             case QuickCommandKind.Keys:

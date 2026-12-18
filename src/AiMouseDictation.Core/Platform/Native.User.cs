@@ -408,7 +408,7 @@ public static class Clipboard
                     continue;
                 }
                 Marshal.Copy(data, 0, pointer, data.Length);
-                Native.GlobalUnlock(pointer);
+                Native.GlobalUnlock(handle);                // the HANDLE: until 0.1.25 the pointer was unlocked instead, and the block stayed locked
                 Native.SetClipboardData(format, handle);   // the system now owns the block
             }
             return true;

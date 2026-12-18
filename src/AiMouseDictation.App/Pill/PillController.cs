@@ -36,6 +36,9 @@ public static class PillTexts
 
     public static string CopiedToClipboard => T("Скопировано — щёлкните в поле ввода и нажмите Ctrl+V");
     public static string SwitchedApps => T("Вы переключили окно — нажмите Ctrl+V");
+    /// <summary>The text went into a page that showed UI Automation nothing, without a check: it is where the keyboard focus of
+    /// that page was, and on the clipboard. A notice is one line of the pill: the check of the pop measures it.</summary>
+    public static string InsertedBlind => T("Вставлено без проверки — нет текста? Он в буфере обмена");
     /// <summary>Why the dictation went to the retry queue. With the cloud the network was gone; with the local model the words
     /// are its own — what is the matter with the model and where it is installed (<paramref name="reason"/>). A notice is one
     /// line of the pill: the check of the pop measures every one of them.</summary>
@@ -353,6 +356,11 @@ public sealed class PillController(DictationCoordinator coordinator, SettingsSto
                 ApplyState(new PillState(PillKind.Notice, Text: PillTexts.CopiedToClipboard), true);
                 sounds.Play(Earcon.Success);
                 ScheduleDismiss(TimeSpan.FromSeconds(4), null);
+                break;
+            case Outcome.InsertedBlind:
+                ApplyState(new PillState(PillKind.Notice, Text: PillTexts.InsertedBlind), true);
+                sounds.Play(Earcon.Success);
+                ScheduleDismiss(TimeSpan.FromSeconds(5), null);
                 break;
             case Outcome.AwaitingChip:
                 ApplyState(new PillState(PillKind.Notice, Text: PillTexts.SwitchedApps), true);

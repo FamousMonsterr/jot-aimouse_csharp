@@ -608,7 +608,9 @@ public sealed class QuickMenuController
         AppLog.Info($"quick menu: phrase {number} chosen ({text.Length} chars)");
         Close();
         var outcome = (InsertOverride ?? _insert)(text, _target);
-        if (outcome != InsertOutcome.Inserted)
+        if (outcome == InsertOutcome.InsertedBlind)
+            _notice(PillTexts.InsertedBlind, TimeSpan.FromSeconds(5), NoticeSound.Success);
+        else if (outcome != InsertOutcome.Inserted)
             _notice(PillTexts.CopiedToClipboard, TimeSpan.FromSeconds(4), NoticeSound.Success);
     }
 

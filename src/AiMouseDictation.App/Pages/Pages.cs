@@ -54,6 +54,7 @@ public static class Pages
         SessionStatus.QueuedForRetry => T("В очереди на распознавание"),
         SessionStatus.Recovered => T("Восстановлено"),
         SessionStatus.CopiedToClipboard => T("Скопировано"),
+        SessionStatus.InsertedBlind => T("Вставлено без проверки"),
         SessionStatus.Inserted => T("Вставлено"),
         _ => "",
     };
@@ -62,6 +63,7 @@ public static class Pages
     {
         SessionStatus.Inserted => T("Вставлено в окно"),
         SessionStatus.CopiedToClipboard => T("Скопировано в буфер обмена"),
+        SessionStatus.InsertedBlind => T("Вставлено без проверки — текст и в буфере обмена"),
         SessionStatus.AwaitingChip => T("Готово к вставке"),
         SessionStatus.Recovered => T("Восстановлено — скопируйте текст"),
         SessionStatus.QueuedForRetry => T("В очереди — повторится автоматически"),

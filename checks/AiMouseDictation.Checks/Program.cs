@@ -87,14 +87,18 @@ public static class Program
                 return await PasteAsync(live: false);
             case "paste-live":
                 return await PasteAsync(live: true);
+            case "clipboard-watch":
+                return ClipboardWatch(args.Length > 1 && int.TryParse(args[1], out var watchMs) ? watchMs : 3000);
             case "fullscreen":
                 return await FullScreenAsync();
             case "pill-fullscreen":
                 return await PillFullScreenAsync(args[1], args[2]);
             case "focus-restore":
                 return await FocusRestoreAsync(args.Length > 1 ? args[1] : Path.Combine(AppContext.BaseDirectory, "AiMouseDictation.exe"));
-            case "cover":
-                return await CoverAsync(args.Length > 1 ? args[1] : Path.Combine(AppContext.BaseDirectory, "AiMouseDictation.exe"), args.Contains("--off-screen"));
+            case "pill-blind":
+                return await PillBlindAsync(args.Length > 1 ? args[1] : Path.Combine(AppContext.BaseDirectory, "AiMouseDictation.exe"));
+            case "blind-paste":
+                return await BlindPasteAsync(args.Length > 1 ? args[1] : Path.Combine(AppContext.BaseDirectory, "AiMouseDictation.exe"));
             case "creds":
                 return CredentialCheck();
             case "clipboard-bitmap":
@@ -124,6 +128,8 @@ public static class Program
                 Check(VirtualMicUnit(), "virtual microphone: cables by name, key combinations, the audio ring, the settings");
                 Check(PackageUnit(), "virtual microphone: the VB-CABLE package is the original one the program knows");
                 Check(LeadingSpaceUnit(), "leading space: a space in front of dictated text only when the caret stands after other words");
+                Check(BlindPasteUnit(), "paste without a check: all sixteen combinations of the four facts — only one allows it");
+                Check(BlindPasteInsertionUnit(), "paste without a check: the insertion, the keystroke and the clipboard replaced by its own");
                 Check(FullScreenUnit(), "full screen: only a frameless window over a whole monitor is full screen");
                 Check(PillSpringUnit(), "pill spring: the sizes of the pill stay inside their range on late frames");
                 Check(CredentialCheck() == 0, "credentials: a key is written to the Credential Manager, read back and deleted (a record of the check's own name)");
@@ -3008,6 +3014,195 @@ public static class Program
     }
 
     /// <summary>The space in front of dictated text: a pure decision on what stands before the caret, and the defaults of the settings.</summary>
+    /// <summary>Whether dictated text may be pasted into a page that shows UI Automation nothing: all sixteen combinations of the
+    /// four facts — only one of them allows it.</summary>
+    private static bool BlindPasteUnit()
+    {
+        var ok = true;
+        void C(bool condition, string name)
+        {
+            if (!condition) ok = false;
+            Check(condition, name);
+        }
+        var facts = new[] { "the page shows nothing", "a Chromium window", "dictations were inserted into this program before", "a program runs full screen in front" };
+        for (var mask = 0; mask < 16; mask++)
+        {
+            var allowed = BlindPaste.Decide((mask & 1) != 0, (mask & 2) != 0, (mask & 4) != 0, (mask & 8) != 0);
+            var expected = mask == 7;
+            var given = string.Join(" and ", facts.Where((_, i) => (mask & (1 << i)) != 0));
+            C(allowed == expected, $"paste without a check: {given} -> {(expected ? "allowed" : "not allowed")}");
+        }
+        return ok;
+    }
+
+    /// <summary>
+    /// The insertion into a page that shows UI Automation nothing: the coordinator with its keystroke and its clipboard replaced
+    /// by its own — nothing here reaches a window or the clipboard of the user's.
+    /// </summary>
+    private static bool BlindPasteInsertionUnit()
+    {
+        var ok = true;
+        void C(bool condition, string name)
+        {
+            if (!condition) ok = false;
+            Check(condition, name);
+        }
+        var wasAllowed = InsertionCoordinator.BlindPasteAllowed;
+        var wasPaste = InsertionCoordinator.UncheckedPaste;
+        var wasCopy = InsertionCoordinator.CopyForUser;
+        var wasCheck = InsertionCoordinator.FocusCheck;
+        var wasRestore = InsertionCoordinator.FocusRestore;
+        var wasBefore = InsertionCoordinator.TextBeforeCaret;
+        var pasted = new List<string>();
+        var copied = new List<string>();
+        bool? page = null;                                  // what the look at the window in front said
+        var allowed = false;
+        var sends = true;
+        var coordinator = new InsertionCoordinator(() => InsertionMode.Paste);
+        InsertionCoordinator.FocusCheck = () => false;
+        InsertionCoordinator.FocusRestore = () => page;
+        InsertionCoordinator.BlindPasteAllowed = () => allowed;
+        InsertionCoordinator.UncheckedPaste = text => { pasted.Add(text); return sends; };
+        InsertionCoordinator.CopyForUser = text => copied.Add(text);
+        InsertionCoordinator.TextBeforeCaret = null;
+        try
+        {
+            page = null; allowed = true; sends = true;
+            C(coordinator.InsertIntoForeground("hello there") == InsertOutcome.InsertedBlind && pasted.SequenceEqual(["hello there"]) && copied.Count == 0,
+                "paste without a check: a page that shows nothing, the program known: Ctrl+V, and nothing is only copied");
+            page = null; allowed = true; sends = false; pasted.Clear();
+            C(coordinator.InsertIntoForeground("how are you") == InsertOutcome.FellBackToClipboard && pasted.SequenceEqual(["how are you"]) && copied.SequenceEqual(["how are you"]),
+                "paste without a check: when Ctrl+V could not be sent the text is on the clipboard as with a copy");
+            page = null; allowed = false; pasted.Clear(); copied.Clear();
+            C(coordinator.InsertIntoForeground("good day") == InsertOutcome.FellBackToClipboard && pasted.Count == 0 && copied.SequenceEqual(["good day"]),
+                "paste without a check: a program no dictation was inserted into: only copied, and Ctrl+V is never sent");
+            page = false; allowed = true;
+            C(coordinator.InsertIntoForeground("see you") == InsertOutcome.FellBackToClipboard && pasted.Count == 0,
+                "paste without a check: a page that shows elements, only no field: never pasted without a check");
+            InsertionCoordinator.BlindPasteAllowed = null;
+            page = null;
+            C(coordinator.InsertIntoForeground("no rule") == InsertOutcome.FellBackToClipboard && pasted.Count == 0,
+                "paste without a check: with no rule installed nothing is ever pasted without a check");
+            InsertionCoordinator.BlindPasteAllowed = () => allowed;
+            sends = true;
+            InsertionCoordinator.TextBeforeCaret = () => "Hi";
+            C(coordinator.InsertIntoForeground("how are you") == InsertOutcome.InsertedBlind && pasted.SequenceEqual([" how are you"]),
+                "paste without a check: the space in front is asked for all the same (the caret stands after other words)");
+            InsertionCoordinator.TextBeforeCaret = null;
+            InsertionCoordinator.UncheckedPaste = _ => throw new InvalidOperationException("the keystroke was refused");
+            C(coordinator.InsertIntoForeground("keep it") == InsertOutcome.FellBackToClipboard && copied.Last() == "keep it",
+                "paste without a check: when sending throws, the text is on the clipboard and nothing breaks");
+            InsertionCoordinator.PastedIntoField = null;
+            var done = DictationStateMachine.Reduce(DictationState.Inserting, SessionEvent.InsertedBlind);
+            C(done is { Kind: DictationStateKind.Done, Outcome: Outcome.InsertedBlind }, "paste without a check: the dictation ends with the outcome of its own");
+            C(Enum.IsDefined(typeof(SessionStatus), (SessionStatus)11) && ((SessionStatus)11).ToString() == "InsertedBlind",
+                "paste without a check: the new status of a record is the last one, so the numbers of the records that exist keep their meaning");
+            C(new SessionMeta { Status = SessionStatus.InsertedBlind, CleanedTranscript = "x" }.IsVisible, "paste without a check: such a record is shown in History");
+        }
+        finally
+        {
+            InsertionCoordinator.BlindPasteAllowed = wasAllowed;
+            InsertionCoordinator.UncheckedPaste = wasPaste;
+            InsertionCoordinator.CopyForUser = wasCopy;
+            InsertionCoordinator.FocusCheck = wasCheck;
+            InsertionCoordinator.FocusRestore = wasRestore;
+            InsertionCoordinator.TextBeforeCaret = wasBefore;
+        }
+        return ok;
+    }
+
+    /// <summary>
+    /// The pill in a dictation that ends with a paste without a check (the copy answers with what became of it, through its real
+    /// controller and the real window of the pill beyond every screen — `--shots --pill-blind-probe`): the words of the pill, the
+    /// outcome, the record of History. Nothing appears: the check may run while the user works.
+    /// </summary>
+    private static async Task<int> PillBlindAsync(string exe)
+    {
+        if (!File.Exists(exe))
+        {
+            Console.WriteLine($"FAIL no app at {exe}");
+            _failed++;
+            return 1;
+        }
+        var data = Path.Combine(Path.GetTempPath(), "aimouse-pill-blind-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(data);
+        var report = Path.Combine(data, "blind-pill.txt");
+        using var copy = StartDemo(exe, $"--shots --pill-blind-probe \"{report}\"", data);
+        using var watch = new WindowWatch(copy);        // nothing of the copy may stand on the screen while it lives
+        var ended = await RunDemo(copy);
+        WatchNothing(watch, "pill blind");
+        var text = File.Exists(report) ? File.ReadAllText(report).Trim() : "";
+        Console.WriteLine($"     the copy says: {(text.Length > 0 ? OneLine(text) : "nothing (no result file)")}");
+        var values = Values(text);
+        var failedBefore = _failed;
+        var answered = ended && copy.ExitCode == 0 && values.ContainsKey("blind-outcome") && !text.StartsWith("FAILED");
+        void C(bool ok, string what) => Check(answered && ok, "pill blind: " + what + (answered ? "" : " (the copy did not answer)"));
+        C(true, "the copy lives through the dictation and ends by itself");
+        C(values.GetValueOrDefault("blind-outcome") == "InsertedBlind", $"the dictation ends with the outcome of a paste without a check («{values.GetValueOrDefault("blind-outcome")}»)");
+        // The checks project does not hold the program: the copy tells whether its pill showed the words of its own notice —
+        // and not those of a copy.
+        C(values.GetValueOrDefault("blind-notice-is-blind") == "True" && values.GetValueOrDefault("blind-kind") == "Notice",
+            $"the pill says that the text was pasted without a check and stays on the clipboard («{values.GetValueOrDefault("blind-notice")}»)");
+        C(values.GetValueOrDefault("blind-notice-copied") == "False", "the pill does not take it for a copy («press Ctrl+V»)");
+        C(values.GetValueOrDefault("blind-words-own") == "True", $"the text is the one the engine gave («{values.GetValueOrDefault("blind-words")}»)");
+        C(values.GetValueOrDefault("own-window-on-screen") == "False", $"the window of the pill of the check was beyond every screen at the moment it was shown (on the screen: {values.GetValueOrDefault("own-window-on-screen")})");
+        C(values.GetValueOrDefault("blind-status") == "InsertedBlind" && values.GetValueOrDefault("blind-visible") == "True",
+            $"the record of History has the status of its own and is shown ({values.GetValueOrDefault("blind-status")}, visible {values.GetValueOrDefault("blind-visible")})");
+        try { Directory.Delete(data, true); } catch { }
+        return _failed == failedBefore ? 0 : 1;
+    }
+
+    /// <summary>
+    /// Whether a paste without a check is allowed — asked of a copy of the program through windows of its own that are never shown
+    /// (`--shots --blind-paste-probe`). Nothing appears and nothing is sent: the check may run while the user works. The copy
+    /// answers with what it decided for windows whose class names and programs are given by the probe.
+    /// </summary>
+    private static async Task<int> BlindPasteAsync(string exe)
+    {
+        if (!File.Exists(exe))
+        {
+            Console.WriteLine($"FAIL no app at {exe}");
+            _failed++;
+            return 1;
+        }
+        var data = Path.Combine(Path.GetTempPath(), "aimouse-blind-paste-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(data);
+        var report = Path.Combine(data, "blind.txt");
+        using var copy = StartDemo(exe, $"--shots --blind-paste-probe \"{report}\"", data);
+        using var watch = new WindowWatch(copy);        // nothing of the copy may stand on the screen while it lives
+        var ended = await RunDemo(copy);
+        WatchNothing(watch, "blind paste");
+        var text = File.Exists(report) ? File.ReadAllText(report).Trim() : "";
+        Console.WriteLine($"     the copy says: {(text.Length > 0 ? OneLine(text) : "nothing (no result file)")}");
+        var values = Values(text);
+        var failedBefore = _failed;
+        // A copy that did not answer makes every line fail: nothing of this check may pass over a copy that said nothing.
+        var answered = ended && copy.ExitCode == 0 && values.ContainsKey("a0") && !text.StartsWith("FAILED");
+        void C(bool ok, string what) => Check(answered && ok, "blind paste: " + what + (answered ? "" : " (the copy did not answer)"));
+        bool B(string name) => values.GetValueOrDefault(name) == "True";
+        var fullScreen = values.GetValueOrDefault("fullscreen") == "True";
+        var why = fullScreen ? " (a program runs full screen in front now: nothing is allowed)" : "";
+        C(true, "the copy answers and ends by itself");
+        C(values.GetValueOrDefault("chrome-class") == "True/False", $"a window is «Chromium» by its class name alone ({values.GetValueOrDefault("chrome-class")})");
+        C(B("a0") == false, "a program no dictation was inserted into yet: not allowed");
+        C(B("a1") == !fullScreen, $"the same program after a dictation went into a text field of it in this run: {(fullScreen ? "not allowed" : "allowed")}{why}");
+        C(B("c") == false, "the same program, a window that is not Chromium: not allowed");
+        C(B("b0") == false, "another program, nothing known about it: not allowed");
+        C(B("b1") == false, "a program dictations were only copied into: not allowed");
+        C(B("b2") == !fullScreen, $"a program History holds an inserted dictation into, whatever the case of its name: {(fullScreen ? "not allowed" : "allowed")}{why}");
+        C(B("d0") == false, "a third program, nothing known about it: not allowed");
+        C(B("d1") == !fullScreen, $"a program History holds only pastes without a check into: {(fullScreen ? "not allowed" : "allowed")}{why} — it was known before the first of them");
+        int Ms(string name) => int.TryParse(values.GetValueOrDefault(name, ""), NumberStyles.Integer, CultureInfo.InvariantCulture, out var number) ? number : -1;
+        var first = Ms("ask1-ms");
+        var second = Ms("ask2-ms");
+        C(values.GetValueOrDefault("ask1") == "null", "a page built like one of Chromium that shows nothing: the look says that nothing can be focused there");
+        C(first is >= 1800 and <= 4000, $"asked for one round of about 2,4 seconds — not twice, with a cover between ({first} ms)");
+        C(values.GetValueOrDefault("ask2") == "null" && second is >= 0 and < 600, $"asked again at once: a page that showed nothing a moment ago is not asked again ({second} ms)");
+        C(values.GetValueOrDefault("cover-windows") == "0", $"no window of ours is laid over anything ({values.GetValueOrDefault("cover-windows")} of the class of the old cover)");
+        try { Directory.Delete(data, true); } catch { }
+        return _failed == failedBefore ? 0 : 1;
+    }
+
     private static bool LeadingSpaceUnit()
     {
         var ok = true;
@@ -3217,6 +3412,75 @@ public static class Program
         return Process.Start(start)!;
     }
 
+    [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
+    [DllImport("user32.dll")] private static extern nint SetThreadDpiAwarenessContext(nint context);
+
+    /// <summary>
+    /// Watches the windows of a copy of the program by its id while it lives: every 20 ms, is a window of the copy visible and
+    /// standing on the screen? Until 0.1.26 the probe copies `local-flow`, `pill-hint`, `blind-paste` and `pill-blind` started the
+    /// working pill of the copy, and its resting indicator stood at the top of the screen for as long as the copy lived (4–9 s);
+    /// and the window of the pill of a check stood, for a moment, where Windows puts a new one before it was moved beyond every
+    /// screen. The user had complained of it twice («появляется периодически какой-то твой тестовый образец, потом выключается»,
+    /// 2026-12-09 — then it was the icons of the tray). Nothing of any other program is read.
+    /// </summary>
+    private sealed class WindowWatch : IDisposable
+    {
+        private readonly Process _copy;
+        private readonly List<string> _seen = [];
+        private readonly ManualResetEventSlim _stop = new();
+        private readonly Thread _thread;
+        private int _looks;
+
+        public WindowWatch(Process copy)
+        {
+            _copy = copy;
+            _thread = new Thread(() =>
+            {
+                _ = SetThreadDpiAwarenessContext(-4);            // the screen and the windows as they are, in physical pixels (the system scales them otherwise)
+                while (!_stop.Wait(20) && !_copy.HasExited)
+                {
+                    var left = GetSystemMetrics(76);
+                    var top = GetSystemMetrics(77);
+                    var right = left + GetSystemMetrics(78);
+                    var bottom = top + GetSystemMetrics(79);
+                    _looks++;
+                    Native.EnumWindows((window, _) =>
+                    {
+                        Native.GetWindowThreadProcessId(window, out var owner);
+                        if (owner != _copy.Id || !Native.IsWindowVisible(window) || !Native.GetWindowRect(window, out var rect))
+                            return true;
+                        if (rect.Left < right && rect.Right > left && rect.Top < bottom && rect.Bottom > top)
+                        {
+                            var line = $"{rect.Right - rect.Left}x{rect.Bottom - rect.Top} at {rect.Left},{rect.Top}";
+                            if (!_seen.Contains(line))
+                                _seen.Add(line);
+                        }
+                        return true;
+                    }, 0);
+                }
+            }) { IsBackground = true };
+            _thread.Start();
+        }
+
+        /// <summary>Ends the watch and says what stood on the screen.</summary>
+        public (int Looks, IReadOnlyList<string> Windows) Stop()
+        {
+            _stop.Set();
+            _thread.Join(2000);
+            return (_looks, _seen);
+        }
+
+        public void Dispose() => Stop();
+    }
+
+    /// <summary>The look of a check at its copy after the copy has ended: nothing of it stood on the screen.</summary>
+    private static void WatchNothing(WindowWatch watch, string what)
+    {
+        var (looks, windows) = watch.Stop();
+        Check(windows.Count == 0, what + $": nothing of the copy stood on the screen while it lived ({looks} looks)" +
+            (windows.Count == 0 ? "" : " — seen: " + string.Join("; ", windows)));
+    }
+
     private static string[] Lines(string data)
     {
         var path = Path.Combine(data, "app.log");
@@ -3406,7 +3670,9 @@ public static class Program
             Directory.CreateDirectory(data);
             var report = Path.Combine(data, "pop.txt");
             using var copy = StartDemo(exe, $"--shots --pill-pop-probe \"{report}\" --probe-frames {frames}", data);
+            using var watch = new WindowWatch(copy);        // nothing of the copy may stand on the screen while it lives
             var ended = await RunDemo(copy);
+            WatchNothing(watch, "pill pop");
             var text = File.Exists(report) ? File.ReadAllText(report).Trim() : "";
             Console.WriteLine($"     the copy says ({name}): {(text.Length > 0 ? OneLine(text) : "nothing (no result file)")}");
             if (!ended)
@@ -3549,7 +3815,9 @@ public static class Program
         var report = Path.Combine(data, "window.txt");
         var frontBefore = GetForegroundWindow();
         using var copy = StartDemo(exe, $"--shots --pill-window-probe \"{report}\"", data);
+        using var watch = new WindowWatch(copy);        // nothing of the copy may stand on the screen while it lives
         var ended = await RunDemo(copy);
+        WatchNothing(watch, "pill window");
         var text = File.Exists(report) ? File.ReadAllText(report).Trim() : "";
         Console.WriteLine($"     the copy says: {(text.Length > 0 ? OneLine(text) : "nothing (no result file)")}");
         var v = Values(text);
@@ -3659,7 +3927,9 @@ public static class Program
         Directory.CreateDirectory(data);
         var report = Path.Combine(data, "pop.txt");
         using var copy = StartDemo(exe, $"--shots --pill-pop-probe \"{report}\" --pill-frames-dir \"{dir}\"", data);
+        using var watch = new WindowWatch(copy);        // nothing of the copy may stand on the screen while it lives
         var ended = await RunDemo(copy);
+        WatchNothing(watch, "pill frames");
         var text = File.Exists(report) ? File.ReadAllText(report).Trim() : "";
         Console.WriteLine($"     the copy says: {(text.Length > 0 ? OneLine(text) : "nothing (no result file)")}");
         var kinds = new[] { "pop", "exit", "pop-zoom-plain", "pop-zoom-words" }.ToList();
@@ -3694,7 +3964,9 @@ public static class Program
         Directory.CreateDirectory(data);
         var report = Path.Combine(data, "hint.txt");
         using var copy = StartDemo(exe, $"--shots --pill-hint-probe \"{report}\"", data);
+        using var watch = new WindowWatch(copy);        // nothing of the copy may stand on the screen while it lives
         var ended = await RunDemo(copy);
+        WatchNothing(watch, "pill hint");
         var text = File.Exists(report) ? File.ReadAllText(report).Trim() : "";
         Console.WriteLine($"     the copy says: {(text.Length > 0 ? OneLine(text) : "nothing (no result file)")}");
         var values = Values(text);
@@ -3758,7 +4030,9 @@ public static class Program
             }),
         }));
         using var copy = StartDemo(exe, $"--shots --local-test-model \"{manifest}\" --local-flow-probe \"{report}\"", data);
+        using var watch = new WindowWatch(copy);        // nothing of the copy may stand on the screen while it lives
         var ended = await RunDemo(copy);
+        WatchNothing(watch, "local flow");
         var text = File.Exists(report) ? File.ReadAllText(report).Trim() : "";
         Console.WriteLine($"     the copy says: {(text.Length > 0 ? OneLine(text) : "nothing (no result file)")}");
         var values = Values(text);
@@ -3928,161 +4202,6 @@ public static class Program
     private struct BITMAPINFOHEADERForSize
     {
         public uint Size; public int Width, Height; public ushort Planes, BitCount; public uint Compression, ImageSize; public int Xppm, Yppm; public uint ColorsUsed, ColorsImportant;
-    }
-
-    [DllImport("user32.dll")] private static extern nint WindowFromPoint(Native.POINT point);
-    [DllImport("user32.dll")] private static extern nint GetAncestor(nint hwnd, uint flags);
-
-    private static bool SameRect(nint window, Native.RECT rect) => Native.GetWindowRect(window, out var own) && own.Left == rect.Left && own.Top == rect.Top && own.Right == rect.Right && own.Bottom == rect.Bottom;
-
-    /// <summary>The visible top-level windows of a process: handle, title, place.</summary>
-    private static List<(nint, string, Native.RECT)> WindowsOf(int pid)
-    {
-        var found = new List<(nint, string, Native.RECT)>();
-        Native.EnumWindows((hwnd, _) =>
-        {
-            var thread = Native.GetWindowThreadProcessId(hwnd, out var owner);
-            if (owner == pid && Native.IsWindowVisible(hwnd) && GetAncestor(hwnd, 2) == hwnd && Native.GetWindowRect(hwnd, out var rect))
-            {
-                var text = new StringBuilder(128);
-                _ = Native.GetWindowTextW(hwnd, text, text.Capacity);
-                found.Add((hwnd, text.ToString(), rect));
-            }
-            return true;
-        }, 0);
-        return found;
-    }
-
-    /// <summary>A visible top-level window of a process with that title (0 when there is none).</summary>
-    private static nint TopWindowOf(int pid, string title)
-    {
-        nint found = 0;
-        Native.EnumWindows((hwnd, _) =>
-        {
-            var thread = Native.GetWindowThreadProcessId(hwnd, out var owner);
-            if (found == 0 && owner == pid && Native.IsWindowVisible(hwnd) && GetAncestor(hwnd, 2) == hwnd)
-            {
-                var text = new StringBuilder(128);
-                _ = Native.GetWindowTextW(hwnd, text, text.Capacity);
-                if (text.ToString() == title)
-                    found = hwnd;
-            }
-            return true;
-        }, 0);
-        return found;
-    }
-
-    /// <summary>A window of this process with a title bar, shown at the given place (with `ex` = 0x80 it gets no taskbar button).</summary>
-    private static async Task<nint> FramedWindowAsync(string title, int x, int y, int width, int height, uint ex = 0)
-    {
-        const string cls = "AiMouseCoverCheck";
-        var created = new TaskCompletionSource<nint>();
-        var thread = new Thread(() =>
-        {
-            var instance = Native.GetModuleHandleW(null);
-            Native.WNDCLASSW wc = new()
-            {
-                Style = 0,
-                WndProc = (hwnd, msg, w, l) => Native.DefWindowProcW(hwnd, msg, w, l),
-                Instance = instance,
-                ClassName = cls,
-            };
-            Native.RegisterClassW(ref wc);
-            const uint overlappedWindow = 0x00CF0000, visible = 0x10000000;
-            var window = Native.CreateWindowExW(ex, cls, title, overlappedWindow | visible, x, y, width, height, 0, 0, instance, 0);
-            created.SetResult(window);
-            Native.MSG msg;
-            while (Native.GetMessageW(out msg, 0, 0, 0) > 0)
-            {
-                Native.TranslateMessage(ref msg);
-                Native.DispatchMessageW(ref msg);
-            }
-        }) { IsBackground = true };
-        thread.SetApartmentState(ApartmentState.STA);
-        thread.Start();
-        return await created.Task;
-    }
-
-    /// <summary>The cover over a page that shows nothing: a copy of the app in its probe mode covers a window of this check for a
-    /// moment. Read from the windows themselves: the cover lies exactly over the window, the window in front stays the one it
-    /// was, the cover stays about two seconds and is gone afterwards. With `--off-screen` the window stands far outside every
-    /// monitor and is not brought to the front: nothing appears on the user's screen, and the window in front is the user's own
-    /// — the check can run while the user works (a click of the user's during the two seconds reads as a changed window then).</summary>
-    private static async Task<int> CoverAsync(string exe, bool offScreen)
-    {
-        var failedBefore = _failed;
-        if (!File.Exists(exe))
-        {
-            Console.WriteLine($"FAIL no app at {exe}");
-            _failed++;
-            return 1;
-        }
-        var data = Path.Combine(Path.GetTempPath(), "aimouse-cover-" + Guid.NewGuid().ToString("N")[..8]);
-        Directory.CreateDirectory(data);
-        var result = Path.Combine(data, "cover.txt");
-        // Off screen: above the top edge of the monitor, near enough for the system (it puts no window further than 32768 pixels
-        // from the origin, in the screen pixels of the program, which are fewer than the check's by the monitor's scale).
-        var target = await FramedWindowAsync("AiMouse cover check", offScreen ? 200 : 160, offScreen ? -3000 : 160, 560, 360, offScreen ? 0x80u : 0u);
-        var inFront = offScreen || await BringToFrontAsync(target);
-        Check(inFront, "cover: the test window is in front");
-        if (!inFront)
-        {
-            Directory.Delete(data, true);
-            return 1;
-        }
-        _ = Native.GetWindowRect(target, out var rect);
-        var middle = new Native.POINT { X = (rect.Left + rect.Right) / 2, Y = (rect.Top + rect.Bottom) / 2 };
-        var before = Native.GetForegroundWindow();
-        var copy = StartDemo(exe, $"--shots --cover-probe \"{result}\" --probe-window 0x{(long)target:X} --probe-delay 1200", data);
-        nint cover = 0;
-        var exact = false;
-        var covered = false;                                  // only on screen: the point asked lies outside every monitor otherwise
-        var kept = true;
-        DateTime first = DateTime.MinValue, last = DateTime.MinValue;
-        List<(nint, string, Native.RECT)> seen = [];
-        var until = DateTime.UtcNow.AddSeconds(10);
-        while (DateTime.UtcNow < until && !copy.HasExited)
-        {
-            var current = TopWindowOf(copy.Id, "AiMouseDictation");
-            if (current != 0)
-            {
-                cover = current;
-                _ = Native.GetWindowRect(current, out var place);
-                if (!exact)
-                    seen = [(current, "the cover", place)];
-                exact |= SameRect(current, rect);
-                covered |= GetAncestor(WindowFromPoint(middle), 2) == current;
-                first = first == DateTime.MinValue ? DateTime.UtcNow : first;
-                last = DateTime.UtcNow;
-            }
-            if (Native.GetForegroundWindow() != before)
-                kept = false;
-            if (!exact && WindowsOf(copy.Id) is { Count: > 0 } now)
-                seen = now;                                 // the last picture with windows in it: an exited copy has none
-            await Task.Delay(30);
-        }
-        var held = last == DateTime.MinValue ? 0 : (last - first).TotalMilliseconds;
-        try { await copy.WaitForExitAsync(new CancellationTokenSource(TimeSpan.FromSeconds(15)).Token); }
-        catch (OperationCanceledException) { }
-        if (!exact)
-            Console.WriteLine($"     the copy says: {(File.Exists(result) ? File.ReadAllText(result) : "nothing (no result file)")}; files: {string.Join(", ", Directory.GetFiles(data).Select(Path.GetFileName))}");
-        if (!exact)
-            foreach (var (hwnd, title, r) in seen)
-                Console.WriteLine($"     window 0x{hwnd:X} '{title}' {r.Left},{r.Top}-{r.Right},{r.Bottom}; the test window {rect.Left},{rect.Top}-{rect.Right},{rect.Bottom}");
-        Check(cover != 0, "cover: the copy laid a window over the test window");
-        Check(exact, "cover: the cover lies exactly over the window");
-        Check(offScreen || covered, "cover: the middle of the window is covered");
-        Check(kept, "cover: the window in front did not change while the cover was on");
-        Check(held is >= 1200 and <= 4500, $"cover: the cover stays about two seconds (seen for {held:F0} ms)");
-        try { await copy.WaitForExitAsync(new CancellationTokenSource(TimeSpan.FromSeconds(15)).Token); }
-            catch (OperationCanceledException) { }
-        Check(copy.HasExited, "cover: the copy finished by itself");
-        if (copy.HasExited && !offScreen)
-            Check(GetAncestor(WindowFromPoint(middle), 2) == target, "cover: after the cover the test window is in view again");
-        else
-            copy.Kill();                                      // the copy of the check, by its own process object
-        try { Directory.Delete(data, true); } catch { }
-        return _failed == failedBefore ? 0 : 1;
     }
 
     /// <summary>The resting indicator steps aside while a full-screen program is in front, and the pill of a dictation is shown all the
@@ -4263,6 +4382,56 @@ public static class Program
     /// no text field focused (only copied, nothing sent) and three times with the edit box focused (pasted, the user's
     /// clipboard restored a second later). The app's look at the focus is driven by the test; the look itself was probed against
     /// real windows. The user's clipboard is put back in any case.</summary>
+    [DllImport("user32.dll")] private static extern nint GetClipboardOwner();
+
+    /// <summary>
+    /// A diagnosis, for the journal of the clipboard: the program's snapshot of the clipboard is put back at once (the content is the
+    /// user's own, so nothing of theirs changes), and from then on, at every change of the clipboard, what it holds and who owns it —
+    /// for the given number of milliseconds. Nothing is shown; the user's clipboard is put back at the end whatever happens.
+    /// </summary>
+    private static int ClipboardWatch(int milliseconds)
+    {
+        var snapshot = Clipboard.Take();
+        var text = TextOf(snapshot);
+        var owner0 = GetClipboardOwner();
+        Console.WriteLine($"     before: {(snapshot is null ? "not readable" : snapshot.Items.Count + " items")}, text {text.Length} chars, owner 0x{owner0:X}, sequence {Clipboard.Sequence}");
+        var failedBefore = _failed;
+        try
+        {
+            var set = Clipboard.Set(snapshot);
+            Console.WriteLine($"     the snapshot is put back: {set}, sequence {Clipboard.Sequence}");
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            uint last = 0;
+            var changes = 0;
+            while (clock.ElapsedMilliseconds < milliseconds)
+            {
+                var current = Clipboard.Sequence;
+                if (current == last)
+                {
+                    Thread.Sleep(10);
+                    continue;
+                }
+                last = current;
+                changes++;
+                var now = Clipboard.Take();
+                var owner = GetClipboardOwner();
+                Native.GetWindowThreadProcessId(owner, out var pid);
+                var who = pid == 0 ? "nobody" : System.Diagnostics.Process.GetProcessById((int)pid).ProcessName;
+                var items = now is null ? "not readable" : string.Join(", ", now.Items.Select(item => item.Format + ":" + item.Data.Length));
+                Console.WriteLine($"     +{clock.ElapsedMilliseconds} ms, sequence {current}: text {(TextOf(now)?.Length ?? -1)} chars; owner 0x{owner:X} ({who}); {(now is null ? items : now.Items.Count + " items: " + items)}");
+            }
+            var end = Clipboard.Take();
+            Console.WriteLine($"     after {milliseconds} ms: {changes} change(s) of the clipboard, text {(TextOf(end)?.Length ?? -1)} chars" +
+                (snapshot is not null && TextOf(end) == text ? "" : " — NOT what was put back"));
+            Check(snapshot is null || TextOf(end) == text, $"clipboard watch: {milliseconds} ms after the program put the snapshot back the text of the user's clipboard is still there ({text.Length} chars)");
+        }
+        finally
+        {
+            Clipboard.Set(snapshot);
+        }
+        return _failed == failedBefore ? 0 : 1;
+    }
+
     private static async Task<int> PasteAsync(bool live)
     {
         const uint WM_PASTE = 0x0302, WM_CLOSE = 0x0010, WM_FOCUS_EDIT = 0x8001;
@@ -4377,6 +4546,8 @@ public static class Program
             {
                 observed = promise.WaitUntilRead(TimeSpan.FromMilliseconds(300));     // a clipboard manager reads every new clipboard at once
                 Console.WriteLine($"     a program reads new clipboards at once (the paste cannot be watched): {observed}");
+                Thread.Sleep(120);                               // as the program does before Ctrl+V: a reader of new clipboards is done by now
+                _ = Clipboard.WaitUntilFree(TimeSpan.FromMilliseconds(500)); // (2026-12-18 13:34: the clipboard was open for a reader at the moment of the paste — it failed silently)
                 Native.SendMessageW(editBox, WM_PASTE, 0, 0);
                 Check(EditText(editBox) == text, "paste: an edit box pastes the promised text (WM_PASTE)");
                 Check(promise.WaitUntilRead(TimeSpan.Zero), "paste: the paste was seen (WM_RENDERFORMAT)");
@@ -4439,6 +4610,31 @@ public static class Program
                 InsertionCoordinator.FocusRestore = null;
                 Check(outcome == InsertOutcome.FellBackToClipboard && EditText(editBox) == "", $"paste live: a page that shows nothing and nothing focused: no keystroke is sent (got {outcome}, '{EditText(editBox)}')");
                 Check(TextOf(Clipboard.Take()) == text, "paste live: the text stays on the clipboard for the user (second time)");
+                // 1d. The page shows nothing, the look says so (null) — and the rule of the program allows a paste without a check (a
+                // Chromium window of a program dictations were inserted into before; `Checks blind-paste` asks the rule itself). The text
+                // is laid on the clipboard to stay and real Ctrl+V goes to the window: it lands in whatever has the focus in it.
+                Clipboard.Set(snapshot);
+                InsertionCoordinator.BlindPasteAllowed = () => true;
+                Native.SendMessageW(testWindow, WM_FOCUS_EDIT, 1, 0);
+                await Task.Delay(200);
+                InsertionCoordinator.FocusRestore = () => null;
+                outcome = Front() == InsertOutcome.Inserted ? insertion.InsertIntoForeground(text) : InsertOutcome.FrontmostChanged;
+                await Task.Delay(100);
+                InsertionCoordinator.FocusRestore = null;
+                Check(outcome == InsertOutcome.InsertedBlind && EditText(editBox) == text, $"paste live: a paste without a check with the edit box focused: real Ctrl+V pastes the text (got {outcome}, '{EditText(editBox)}')");
+                var kept = TextOf(Clipboard.Take());
+                Check(kept == text, $"paste live: after a paste without a check the text stays on the clipboard ({(kept == snapshotText ? "the old clipboard is back" : kept.Length + " chars")})");
+                // 1e. The same page, and the rule forbids: nothing is sent, the text is on the clipboard — as in 1b.
+                Clipboard.Set(snapshot);
+                Native.SetWindowTextW(editBox, "");
+                InsertionCoordinator.BlindPasteAllowed = () => false;
+                await Task.Delay(200);
+                InsertionCoordinator.FocusRestore = () => null;
+                outcome = Front() == InsertOutcome.Inserted ? insertion.InsertIntoForeground(text) : InsertOutcome.FrontmostChanged;
+                await Task.Delay(100);
+                InsertionCoordinator.FocusRestore = null;
+                Check(outcome == InsertOutcome.FellBackToClipboard && EditText(editBox) == "", $"paste live: a page that shows nothing and the rule forbids a paste without a check: no keystroke is sent (got {outcome}, '{EditText(editBox)}')");
+                Check(TextOf(Clipboard.Take()) == text, "paste live: the text stays on the clipboard for the user (the rule forbids)");
                 await Task.Delay(1700);
                 // 2. The focus is in the edit box: real Ctrl+V keystrokes, the user's clipboard back a second later — three times.
                 Clipboard.Set(snapshot);                       // the copy of round 1 off the clipboard: the snapshot below is the user's again
@@ -4455,13 +4651,15 @@ public static class Program
                     Native.SetWindowTextW(editBox, "");
                     await Task.Delay(1600);
                     var after = TextOf(Clipboard.Take());
-                    Check(after == snapshotText, $"paste live {round}: the user's clipboard is back a second later ({(after == text ? "still the pasted text" : "something else, " + after.Length + " chars")})");
+                    Check(after == snapshotText, $"paste live {round}: the user's clipboard is back a second later ({(after == text ? "still the pasted text" : "something else, " + after.Length + " chars")})" +
+                        (after == snapshotText ? "" : $" — the clipboard holds: {Clipboard.Describe()}"));
                 }
             }
         }
         finally
         {
             InsertionCoordinator.FocusCheck = null;
+            InsertionCoordinator.BlindPasteAllowed = null;
             Clipboard.Set(snapshot);
             Native.PostMessageW(testWindow, WM_CLOSE, 0, 0);
         }

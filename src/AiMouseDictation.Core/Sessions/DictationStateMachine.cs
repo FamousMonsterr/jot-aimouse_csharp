@@ -1,6 +1,6 @@
 namespace AiMouseDictation.Core.Sessions;
 
-public enum Outcome { Inserted, CopiedToClipboard, AwaitingChip, QueuedForRetry, Silent, HeldForSecureField }
+public enum Outcome { Inserted, CopiedToClipboard, AwaitingChip, QueuedForRetry, Silent, HeldForSecureField, InsertedBlind }
 
 public enum FailureKind
 {
@@ -35,7 +35,7 @@ public enum SessionEvent
 {
     HotkeyBegin, LockIn, Finalize, Cancel, AbortAccidental, EngineStarted, EngineFailed, AudioFinalized, NoAudioCaptured,
     SilenceOnly, TranscriptReady, TranscriptFailed, QueuedForRetry, Inserted, InsertionFellBackToClipboard,
-    FrontmostChangedAwaitingChip, InsertionBlockedSecure,
+    FrontmostChangedAwaitingChip, InsertionBlockedSecure, InsertedBlind,
 }
 
 /// <summary>Pure transition table. Anything not listed is ignored (returns null).</summary>
@@ -74,6 +74,7 @@ public static class DictationStateMachine
                 break;
             case DictationStateKind.Inserting:
                 if (ev == SessionEvent.Inserted) return DictationState.DoneWith(Outcome.Inserted);
+                if (ev == SessionEvent.InsertedBlind) return DictationState.DoneWith(Outcome.InsertedBlind);
                 if (ev == SessionEvent.InsertionFellBackToClipboard) return DictationState.DoneWith(Outcome.CopiedToClipboard);
                 if (ev == SessionEvent.FrontmostChangedAwaitingChip) return DictationState.DoneWith(Outcome.AwaitingChip);
                 if (ev == SessionEvent.InsertionBlockedSecure) return DictationState.DoneWith(Outcome.HeldForSecureField);

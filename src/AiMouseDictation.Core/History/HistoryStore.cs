@@ -6,6 +6,9 @@ namespace AiMouseDictation.Core.History;
 public enum SessionStatus
 {
     Recording, Recorded, Transcribing, Inserted, CopiedToClipboard, AwaitingChip, QueuedForRetry, Recovered, Silent, Cancelled, Failed,
+    /// <summary>Pasted into a page that showed UI Automation nothing, without a check; the text stands on the clipboard too.
+    /// The last of the list, so that the numbers of the records that exist keep their meaning.</summary>
+    InsertedBlind,
 }
 
 /// <summary>Everything remembered about one dictation (ported from Jot's SessionMeta).</summary>

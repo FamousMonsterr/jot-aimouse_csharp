@@ -442,6 +442,7 @@ public sealed class PillView : FrameworkElement
             ("local-slow", Notice(PillTexts.Queued(true, Words(LocalService.TooSlow())))),
             ("local-other", Notice(PillTexts.Queued(true))),
             ("copied", Notice(PillTexts.CopiedToClipboard)),
+            ("blind", Notice(PillTexts.InsertedBlind)),
             ("switched", Notice(PillTexts.SwitchedApps)),
             ("held", Notice(T("Здесь нельзя вставить — сохранено в истории"))),
         };

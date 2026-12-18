@@ -73,7 +73,7 @@ public sealed class RetryQueue(HistoryStore history, AppPaths paths, Func<ITrans
             return (false, null);
         if (!string.IsNullOrWhiteSpace(meta.DisplayText))
         {
-            if (meta.Status != SessionStatus.Recovered && meta.Status is not (SessionStatus.Inserted or SessionStatus.CopiedToClipboard or SessionStatus.AwaitingChip))
+            if (meta.Status != SessionStatus.Recovered && meta.Status is not (SessionStatus.Inserted or SessionStatus.InsertedBlind or SessionStatus.CopiedToClipboard or SessionStatus.AwaitingChip))
             {
                 meta.Status = SessionStatus.Recovered;
                 history.Upsert(meta);

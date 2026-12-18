@@ -79,6 +79,10 @@ public partial class PillWindow : Window
     {
         _hwnd = new WindowInteropHelper(this).Handle;
         WindowInterop.MakeNonActivating(_hwnd);
+        // Beyond every screen BEFORE the first frame: until 0.1.25 the window of a check stood, for a moment, where Windows puts
+        // a new window — and the check of the real window (0.1.20) may have shown a dot there for that moment.
+        if (OffScreen && WindowInterop.GetRect(_hwnd) is { } start)
+            WindowInterop.Move(_hwnd, start.Left - OffScreenShift, start.Top);
     }
 
     /// <summary>Pass clicks through everywhere except the states with controls (resting dot, Stop button).</summary>
@@ -97,6 +101,11 @@ public partial class PillWindow : Window
             AiMouseDictation.Core.AppLog.Info($"pill show: visibility={Visibility} hwnd={_hwnd} state={_view.Model.State.Kind}");
             Show();
             AiMouseDictation.Core.AppLog.Info($"pill shown: IsVisible={IsVisible} visibility={Visibility} rect={WindowInterop.GetRect(_hwnd)}");
+            if (OffScreen && WindowInterop.GetRect(_hwnd) is { } shown && shown.Left > -OffScreenShift / 2)
+            {
+                OffScreenWindowShownOnScreen = true;
+                AiMouseDictation.Core.AppLog.Warn("pill shown ON THE SCREEN though it is the window of a check");
+            }
             UpdatePosition();
         }
         StartTimer();
@@ -185,6 +194,9 @@ public partial class PillWindow : Window
     /// it — beyond every screen. The pill lives through its real window and its real frames, and nobody sees it.</summary>
     public bool OffScreen { get; set; }
     private const int OffScreenShift = 30000;
+    /// <summary>For a check: the window of the check (OffScreen) stood on this side of the screens at the moment it was shown —
+    /// the first frame could have been seen then. It must never happen.</summary>
+    public static bool OffScreenWindowShownOnScreen { get; private set; }
     /// <summary>Where the window was placed last (without the shift of <see cref="OffScreen"/>), and the work area it was
     /// placed in — for the check.</summary>
     public Point PlacedAt { get; private set; }

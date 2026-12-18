@@ -139,7 +139,7 @@ public sealed class DeferredText
             return;
         }
         Marshal.Copy(bytes, 0, pointer, bytes.Length);
-        Native.GlobalUnlock(pointer);
+        Native.GlobalUnlock(handle);                                 // the HANDLE: until 0.1.25 the pointer was unlocked instead, and the block stayed locked
         Native.SetClipboardData(Native.CF_UNICODETEXT, handle);      // the system owns the block from now on
         _read.Set();
     }

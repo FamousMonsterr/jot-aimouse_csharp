@@ -6,7 +6,13 @@ using System.Text;
 
 namespace AiMouseDictation.Core.Input;
 
-public enum InsertOutcome { Inserted, FrontmostChanged, FellBackToClipboard, BlockedSecureField }
+/// <summary>What became of an insertion.</summary>
+public enum InsertOutcome
+{
+    Inserted, FrontmostChanged, FellBackToClipboard, BlockedSecureField,
+    /// <summary>Pasted into a page that showed UI Automation nothing, without a check: the text stands on the clipboard too.</summary>
+    InsertedBlind,
+}
 
 /// <summary>Puts recognized text into the app the user was dictating into.</summary>
 public interface IInsertionCoordinator
@@ -34,13 +40,35 @@ public sealed class InsertionCoordinator(Func<InsertionMode> mode) : IInsertionC
     /// <summary>The app's way to put the focus back into the input field the user last worked in, in the window in front, when
     /// no text field has the focus. True when it succeeded — the paste goes ahead then. False: there is no field to put it in.
     /// Null: the window in front is a page that shows nothing to UI Automation (a Chromium window right after its start) —
-    /// nothing can be focused or checked from there; the text is only copied, exactly as with false. Null when nothing
+    /// nothing can be focused or checked from there — the text is pasted without a check (InsertedBlind) when BlindPasteAllowed
+    /// says so, and only copied otherwise, exactly as with false. Null when nothing
     /// is installed.</summary>
     public static Func<bool?>? FocusRestore;
 
     /// <summary>The app's look at the text that stands before the caret in the focused field; null when it cannot be told.
     /// The space in front of the dictated text is decided from it.</summary>
     public static Func<string?>? TextBeforeCaret;
+
+    /// <summary>
+    /// The app's answer to «may the text be pasted into the page in front that shows UI Automation nothing at all?»: true only into
+    /// a Chromium page of a program dictations were inserted into before. Null when nothing is installed: never then.
+    /// </summary>
+    public static Func<bool>? BlindPasteAllowed;
+
+    /// <summary>
+    /// How a text is pasted without a check: laid on the clipboard — to stay there — and sent with Ctrl+V to the window in front.
+    /// False when the clipboard could not be set or the keystroke not sent. The checks put their own here: no keystroke of a check
+    /// ever reaches a window of the user's.
+    /// </summary>
+    public static Func<string, bool> UncheckedPaste = PasteByKeyboard;
+
+    /// <summary>How text is laid on the clipboard for the user, to stay there. The checks put their own here: the clipboard of the
+    /// user's is never touched by a check.</summary>
+    public static Action<string> CopyForUser = text => _ = Clipboard.SetText(text, null, out _);
+
+    /// <summary>A dictation was pasted while a text field of the window in front had the keyboard focus: the app remembers the
+    /// program of the window for the day its page shows nothing.</summary>
+    public static Action? PastedIntoField;
 
     public InsertOutcome InsertText(string text, nint targetWindow)
     {
@@ -102,24 +130,27 @@ public sealed class InsertionCoordinator(Func<InsertionMode> mode) : IInsertionC
     /// nowhere (found with a desktop chat app that takes the focus out of its input box once a message is sent: pastes
     /// in a row were reported as inserted and never appeared). The focus is put back into the field the user last worked
     /// in; when that cannot be done, the text goes to the clipboard with a notice instead. That holds for a Chromium page
-    /// that shows nothing to UI Automation too: a keystroke sent there «for the page to decide» went nowhere three times
-    /// on 2026-12-04, was reported as inserted, and the previous clipboard was put back over the dictated text.</summary>
+    /// that shows nothing to UI Automation too, with one exception (PasteWithoutACheck: a program dictations were inserted into
+    /// before): a keystroke sent there «for the page to decide» went nowhere three times on 2026-12-04, was reported as inserted,
+    /// and the previous clipboard was put back over the dictated text.</summary>
     private InsertOutcome Paste(string text)
     {
         var focus = FocusCheck?.Invoke();
         if (focus == false && FocusRestore is not null)
         {
             focus = FocusRestore();                      // true: the focus is in a field again; false: nowhere to put it; null: a page that shows nothing
+            if (focus is null && BlindPasteAllowed?.Invoke() == true)
+                return PasteWithoutACheck(text);
             if (focus is null)
             {
-                CopyToClipboard(text);
+                CopyForUser(text);
                 AppLog.Info($"insert: {text.Length} chars not pasted, the page in front shows nothing to UI Automation: {ForegroundDescription()}");
                 return InsertOutcome.FellBackToClipboard;
             }
         }
         if (focus == false)
         {
-            CopyToClipboard(text);
+            CopyForUser(text);
             AppLog.Info($"insert: {text.Length} chars not pasted, no text field has the focus: {ForegroundDescription()}");
             return InsertOutcome.FellBackToClipboard;
         }
@@ -135,7 +166,10 @@ public sealed class InsertionCoordinator(Func<InsertionMode> mode) : IInsertionC
                 return InsertOutcome.FellBackToClipboard;
             var plain = KeyboardInput.Paste();
             Clipboard.RestoreAfter(snapshot, plainSequence, text, RestoreDelay);
-            return plain ? InsertOutcome.Inserted : InsertOutcome.FellBackToClipboard;
+            if (!plain)
+                return InsertOutcome.FellBackToClipboard;
+            NotePastedIntoField(focus == true);
+            return InsertOutcome.Inserted;
         }
         // A clipboard manager (or the Windows clipboard history) reads every new clipboard at once. Then the first
         // request says nothing about the paste, and the keystroke is trusted as before.
@@ -150,7 +184,66 @@ public sealed class InsertionCoordinator(Func<InsertionMode> mode) : IInsertionC
         if (!pasted)
             return InsertOutcome.FellBackToClipboard;      // the text is still on the clipboard: "Copied — press Ctrl+V"
         Clipboard.RestoreAfter(snapshot, sequence, text, RestoreDelay);
+        NotePastedIntoField(focus == true);
         return InsertOutcome.Inserted;
+    }
+
+    /// <summary>
+    /// The page in front shows UI Automation nothing at all, and the program is one dictations were inserted into before: the text
+    /// is laid on the clipboard — to stay there — and Ctrl+V goes to the window all the same. Nothing checks where it lands: it goes
+    /// to whatever has the keyboard focus in that page. When the keystroke went nowhere the user is where a copy would have put
+    /// them: the text is on the clipboard. Into any other window the text is only copied: a keystroke sent «for the page to
+    /// decide» went nowhere three times on 2026-12-04, was reported as inserted, and the previous clipboard was put back over the
+    /// dictated text.
+    /// </summary>
+    private InsertOutcome PasteWithoutACheck(string text)
+    {
+        text = WithLeadingSpace(text);             // asked all the same: the focused element may answer where the search found nothing
+        bool sent;
+        try
+        {
+            sent = UncheckedPaste(text);
+        }
+        catch (Exception e)
+        {
+            AppLog.Info($"insert: pasted without a check — {e.GetType().Name}");
+            sent = false;
+        }
+        if (!sent)
+            CopyForUser(text);                     // the keystroke could not be sent, or the clipboard was not free: the text must at least be on the clipboard
+        AppLog.Info(sent
+            ? $"insert: {text.Length} chars pasted WITHOUT A CHECK (the page in front shows nothing), Ctrl+V to {ForegroundDescription()}; the text stays on the clipboard"
+            : $"insert: {text.Length} chars not pasted without a check, Ctrl+V could not be sent: {ForegroundDescription()}");
+        return sent ? InsertOutcome.InsertedBlind : InsertOutcome.FellBackToClipboard;
+    }
+
+    /// <summary>
+    /// The text goes on the clipboard — to stay — and Ctrl+V goes to the window in front. The clipboard is given a moment and
+    /// asked whether it is free, as before every paste: a program that reads every new clipboard at once (a clipboard manager, the
+    /// clipboard history of Windows) makes the paste of the target fail silently.
+    /// </summary>
+    public static bool PasteByKeyboard(string text)
+    {
+        if (!Clipboard.SetText(text, null, out _))
+            return false;
+        Thread.Sleep(120);
+        return Clipboard.WaitUntilFree(TimeSpan.FromMilliseconds(500)) && KeyboardInput.Paste();
+    }
+
+    /// <summary>The app remembers the program of the window — only when a text field of it had the keyboard focus: the paste
+    /// certainly went into a field then. Never let it spoil the result of the paste.</summary>
+    private static void NotePastedIntoField(bool intoAField)
+    {
+        if (!intoAField)
+            return;
+        try
+        {
+            PastedIntoField?.Invoke();
+        }
+        catch (Exception e)
+        {
+            AppLog.Info($"insert: the program of the window in front was not noted: {e.GetType().Name}");
+        }
     }
 
     /// <summary>The window in front and where its keyboard focus is, for the log.</summary>
@@ -188,7 +281,7 @@ public sealed class InsertionCoordinator(Func<InsertionMode> mode) : IInsertionC
 
     public void CopyToClipboard(string text)
     {
-        _ = Clipboard.SetText(text, null, out _);
+        CopyForUser(text);
     }
 }
 
