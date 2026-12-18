@@ -444,7 +444,9 @@ public static class Program
         waited = await MicLinkFinish.WaitAsync(silentCloud, () => false, TimeSpan.FromMilliseconds(450), grace, CancellationToken.None);
         Check(waited >= TimeSpan.FromMilliseconds(450) && waited < TimeSpan.FromMilliseconds(1200), $"miclink finish: words still waiting and a silent cloud — the whole deadline ({waited.TotalMilliseconds:0} ms)");
         waited = await MicLinkFinish.WaitAsync(Task.Delay(80), () => false, TimeSpan.FromSeconds(3), grace, CancellationToken.None);
-        Check(waited >= TimeSpan.FromMilliseconds(80) && waited < TimeSpan.FromMilliseconds(900), $"miclink finish: the final message ends the wait at once ({waited.TotalMilliseconds:0} ms)");
+        // The delay starts a moment before the wait is measured, so the measured wait may be a fraction of a millisecond under 80
+        // (the build server failed on that hair on 2026-12-18): the lower bound leaves that room. The point is «at once, not the deadline».
+        Check(waited >= TimeSpan.FromMilliseconds(60) && waited < TimeSpan.FromMilliseconds(900), $"miclink finish: the final message ends the wait at once ({waited.TotalMilliseconds:0} ms)");
         var settledLater = false;
         _ = Task.Delay(150).ContinueWith(_ => settledLater = true, CancellationToken.None);
         waited = await MicLinkFinish.WaitAsync(silentCloud, () => settledLater, TimeSpan.FromSeconds(3), grace, CancellationToken.None);
