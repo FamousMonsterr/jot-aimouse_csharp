@@ -1,11 +1,12 @@
 using System.Runtime.InteropServices;
 using AiMouseDictation.Core.Input;
-using AiMouseDictation.Core.Sessions;
+using AiMouseDictation.Core.Mouse;
 
 namespace AiMouseDictation.App.Platform;
 
-/// <summary>A global low-level keyboard hook feeding the hotkey grammar. Must be installed on a
-/// thread with a message loop (the UI thread). Our own synthetic keystrokes are ignored.</summary>
+/// <summary>A global low-level keyboard hook. Every key is given to the router — the buttons of the keyboard, any key among
+/// them (Print Screen too: swallowed, it takes no picture). Our own synthetic keystrokes are ignored. Must be installed on a
+/// thread with a message loop (the UI thread).</summary>
 public sealed class KeyboardHook : IDisposable
 {
     private const int WhKeyboardLl = 13;
@@ -33,30 +34,40 @@ public sealed class KeyboardHook : IDisposable
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
     private static extern nint GetModuleHandleW(string? moduleName);
 
-    private readonly HotkeyProcessor _processor;
-    private readonly Func<ushort> _hotkeyVk;
-    private readonly Func<DictationState> _sessionState;
-    private readonly Action<DictationState>? _cancelSession;
+    [DllImport("user32.dll")]
+    private static extern short GetAsyncKeyState(int vKey);
+
+    private readonly KeyboardRouter _router;
     private readonly HookProc _proc;              // keep the delegate alive for the unmanaged caller
     private nint _hook;
-    private bool _down;
 
-    public KeyboardHook(HotkeyProcessor processor, Func<ushort> hotkeyVk, Func<DictationState> sessionState, Action<DictationState> cancelSession)
+    /// <summary>Shift, Ctrl, Alt and Win — the general codes and the left / right ones.</summary>
+    private static readonly ushort[] ModifierKeys = [0x10, 0x11, 0x12, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C];
+
+    public KeyboardHook(KeyboardRouter router)
     {
-        _processor = processor;
-        _hotkeyVk = hotkeyVk;
-        _sessionState = sessionState;
-        _cancelSession = cancelSession;
+        _router = router;
         _proc = Callback;
     }
 
     public bool IsInstalled => _hook != 0;
+
+    /// <summary>A demo, screenshot or probe copy shares the keyboard with the user's real copy: its hook sees every key and
+    /// swallows none — whatever its own throwaway settings say.</summary>
+    public bool Passive { get; set; }
 
     /// <summary>True while the quick menu is open: then digits and Esc go to the menu.</summary>
     public Func<bool>? MenuOpen { get; set; }
 
     /// <summary>Receives key-down codes while the menu is open; returns true to swallow the key.</summary>
     public Func<ushort, bool>? MenuKey { get; set; }
+
+    /// <summary>Set while a page waits for the key of a new button: the next key pressed is given to it and swallowed.</summary>
+    public Func<ushort, ushort, bool>? Captured
+    {
+        get => _router.Captured;
+        set => _router.Captured = value;
+    }
 
     public bool Install()
     {
@@ -71,6 +82,8 @@ public sealed class KeyboardHook : IDisposable
     {
         if (code != 0)
             return CallNext(code, wParam, lParam);
+        if (Passive)
+            return CallNext(code, wParam, lParam);
         var key = Marshal.PtrToStructure<KbdLlHookStruct>(lParam);
         if ((key.flags & LlkhfInjected) != 0 || key.dwExtraInfo == (nint)SyntheticTag)
             return CallNext(code, wParam, lParam);
@@ -83,34 +96,20 @@ public sealed class KeyboardHook : IDisposable
                 return CallNext(code, wParam, lParam);
             return MenuKey?.Invoke(vk) == true ? 1 : CallNext(code, wParam, lParam);
         }
-        if (_hotkeyVk() == 0)
-            return CallNext(code, wParam, lParam);
-        var isHotkey = vk == _hotkeyVk();
-        var swallow = false;
-        if (isUp)
+        return _router.OnKey(isUp, vk) ? 1 : CallNext(code, wParam, lParam);
+    }
+
+    /// <summary>The modifiers held right now, asked of the system: a key that another program swallowed before us is not
+    /// held either, and the keys this hook swallows are never held (the system does not see them).</summary>
+    public static ushort HeldModifiers()
+    {
+        ushort held = 0;
+        foreach (var vk in ModifierKeys)
         {
-            if (!isHotkey || !_down)
-                return CallNext(code, wParam, lParam);
-            _down = false;
-            swallow = _processor.KeyUp();
+            if ((GetAsyncKeyState(vk) & 0x8000) != 0)
+                held |= KeyTrigger.BitOf(vk);
         }
-        else
-        {
-            if (_down && isHotkey)
-                return CallNext(code, wParam, lParam);        // autorepeat
-            if (isHotkey)
-                _down = true;
-            if (vk == HotkeyKeys.Escape && _processor.CurrentPhase == HotkeyProcessor.Phase.Idle)
-            {
-                // Esc cancels a session started from the mouse or the UI, as in Jot.
-                var state = _sessionState();
-                if (state.Kind is DictationStateKind.Warming or DictationStateKind.Recording)
-                    _cancelSession(state);
-                return CallNext(code, wParam, lParam);
-            }
-            swallow = _processor.KeyDown(isHotkey, vk == HotkeyKeys.Space, vk == HotkeyKeys.Escape);
-        }
-        return swallow ? 1 : CallNext(code, wParam, lParam);
+        return held;
     }
 
     [DllImport("user32.dll")]

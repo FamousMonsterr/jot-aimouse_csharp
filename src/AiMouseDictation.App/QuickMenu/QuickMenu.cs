@@ -16,334 +16,6 @@ using static AiMouseDictation.Core.Localization.Text;
 
 namespace AiMouseDictation.App.QuickMenu;
 
-/// <summary>One line of the quick menu.</summary>
-public sealed record QuickMenuEntry(string Text, string FullText, string Hint);
-
-/// <summary>A cell of quick commands: its name, a line about its state (empty when there is nothing to say) and what
-/// a click does. An emphasized cell is a switch that is on now.</summary>
-public sealed record QuickTile(string Label, string Detail, Action Run, bool Emphasized = false);
-
-/// <summary>
-/// Draws the quick menu: a title with a «×» that closes it, cells of quick commands, and the latest phrases folded
-/// under their own header — a click on the header unfolds them (without cells the phrases are the menu and are
-/// shown at once). The pointer highlights a cell, the header or a row; a click chooses it. The window never takes
-/// the focus from the user's app.
-/// </summary>
-public sealed class QuickMenuView : FrameworkElement
-{
-    public const double Width = 600;
-    public const double RowHeight = 44;
-    public const int Columns = 4;
-    public const double TileWidth = 134;
-    public const double TileHeight = 62;
-    public const double Gap = 8;
-    public const double CloseSize = 28;
-    public const double HeaderHeight = 38;
-    private const double Top = 58;          // title block + spacing
-    private const double TitleTop = 24;
-    private const double Inner = 12;        // panel margin + inner padding
-    private const double Edge = 18;         // panel margin + inner padding of the texts
-    private readonly Typeface _font = new(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
-    private IReadOnlyList<QuickMenuEntry> _items = [];
-    private IReadOnlyList<QuickTile> _tiles = [];
-    private int _hoverRow = -1;
-    private int _hoverTile = -1;
-    private bool _hoverClose;
-    private bool _hoverHeader;
-    private bool _phrasesOpen;
-
-    /// <summary>How many mouse moves and left presses the window brought here (a check reads them).</summary>
-    public int DebugMoves { get; private set; }
-    public int DebugDowns { get; private set; }
-    public int DebugUps { get; private set; }
-
-    public event Action<int>? Chosen;       // 1-based phrase
-    /// <summary>A cell was clicked (0-based).</summary>
-    public event Action<int>? TileChosen;
-    /// <summary>The «×» was clicked.</summary>
-    public event Action? CloseRequested;
-    /// <summary>A click anywhere on the menu (the one who shows it starts its timeout anew).</summary>
-    public event Action? Interacted;
-
-    public QuickMenuView()
-    {
-        IsHitTestVisible = true;
-        Focusable = false;
-    }
-
-    /// <summary>Are the latest phrases unfolded? They start folded when there are cells.</summary>
-    public bool PhrasesOpen => _phrasesOpen;
-    /// <summary>Do the phrases have their own header (there are cells above them)?</summary>
-    public bool HasHeader => _tiles.Count > 0;
-
-    public void SetItems(IReadOnlyList<QuickMenuEntry> items, IReadOnlyList<QuickTile>? tiles = null)
-    {
-        _items = items;
-        _tiles = tiles ?? [];
-        _phrasesOpen = false;
-        _hoverRow = -1;
-        _hoverTile = -1;
-        _hoverClose = false;
-        _hoverHeader = false;
-        InvalidateMeasure();
-        InvalidateVisual();
-    }
-
-    /// <summary>Folds or unfolds the phrases (the header, or a digit pressed while they are folded).</summary>
-    public void TogglePhrases()
-    {
-        _phrasesOpen = !_phrasesOpen;
-        InvalidateMeasure();
-        InvalidateVisual();
-    }
-
-    private int TileRows => (_tiles.Count + Columns - 1) / Columns;
-    private double TilesBottom => Top + TileRows * (TileHeight + Gap) - Gap;
-
-    /// <summary>The top of the phrases part: their header under the cells, the title itself without cells.</summary>
-    private double HeaderTop => _tiles.Count == 0 ? TitleTop : TilesBottom + 14;
-    private double RowsTop => HeaderTop + HeaderHeight;
-    private bool RowsShown => _tiles.Count == 0 || _phrasesOpen;
-
-    public double RequiredHeight => RowsTop + (RowsShown ? Math.Max(1, _items.Count) * RowHeight : 0) + 12;
-
-    protected override Size MeasureOverride(Size availableSize) => new(Width, RequiredHeight);
-
-    private Rect Panel => new(10, 10, ActualWidth - 20, Math.Max(ActualHeight, RequiredHeight) - 20);
-    private Rect CloseRect => new(Panel.Right - Inner - CloseSize, TitleTop - 6, CloseSize, CloseSize);
-    private Rect HeaderRect => new(Panel.Left + 10, HeaderTop - 12, Panel.Width - 20, HeaderHeight);
-
-    public static Rect TileRect(int index)
-    {
-        var column = index % Columns;
-        var row = index / Columns;
-        return new Rect(Inner + column * (TileWidth + Gap), Top + row * (TileHeight + Gap), TileWidth, TileHeight);
-    }
-
-    /// <summary>Centres of what can be clicked, for checks that post clicks to the window.</summary>
-    public Point CenterOfTile(int index)
-    {
-        var rect = TileRect(index);
-        return new Point(rect.Left + rect.Width / 2, rect.Top + rect.Height / 2);
-    }
-    public Point CenterOfClose => new(CloseRect.Left + CloseSize / 2, CloseRect.Top + CloseSize / 2);
-    public Point CenterOfHeader => new(HeaderRect.Left + HeaderRect.Width / 2, HeaderRect.Top + HeaderRect.Height / 2);
-    public Point CenterOfRow(int index) => new(Width / 2, RowsTop + index * RowHeight + RowHeight / 2);
-
-    private FormattedText Format(string text, double emSize, Color color, FontWeight weight)
-    {
-        var typeface = new Typeface(_font.FontFamily, FontStyles.Normal, weight, FontStretches.Normal);
-        return new FormattedText(text, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, typeface, emSize, new SolidColorBrush(color), VisualTreeHelper.GetDpi(this).PixelsPerDip);
-    }
-
-    /// <summary>One line, cut with an ellipsis when it does not fit.</summary>
-    private static FormattedText OneLine(FormattedText text, double width)
-    {
-        text.MaxTextWidth = Math.Max(40, width);
-        text.MaxLineCount = 1;
-        text.Trimming = TextTrimming.CharacterEllipsis;
-        return text;
-    }
-
-    private int RowAt(Point p)
-    {
-        if (!RowsShown || p.X < Inner || p.X > ActualWidth - Inner)
-            return -1;
-        var row = (int)Math.Floor((p.Y - RowsTop) / RowHeight);
-        return row >= 0 && row < _items.Count ? row : -1;
-    }
-
-    private static int TileAt(Point p)
-    {
-        for (var i = 0; i < Columns * 4; i++)
-        {
-            if (TileRect(i).Contains(p))
-                return i;
-        }
-        return -1;
-    }
-
-    private bool OverTile(Point p) => TileAt(p) is var tile && tile >= 0 && tile < _tiles.Count;
-
-    protected override void OnRender(DrawingContext dc)
-    {
-        var height = Math.Max(ActualHeight, RequiredHeight);
-        var panel = Panel;
-        for (var i = 5; i >= 1; i--)
-        {
-            var grow = i * 1.5;
-            var shadow = new Rect(panel.Left - grow, panel.Top - grow + 2, panel.Width + 2 * grow, panel.Height + 2 * grow);
-            dc.DrawRoundedRectangle(new SolidColorBrush(Color.FromArgb(0x0A, 0, 0, 0)), null, shadow, 16 + grow, 16 + grow);
-        }
-        var surface = Theme.Pick(JotUI.SurfacePair);
-        var onSurface = Theme.Pick(JotUI.OnSurfacePair);
-        var onSurfaceVariant = Theme.Pick(JotUI.OnSurfaceVariantPair);
-        dc.DrawRoundedRectangle(new SolidColorBrush(Color.FromArgb(0xF7, surface.R, surface.G, surface.B)), null, panel, 16, 16);
-
-        var hasCells = _tiles.Count > 0;
-        var title = Format(hasCells ? T("Быстрые команды") : T("Последние фразы"), JotUI.Label, onSurfaceVariant, FontWeights.Medium);
-        dc.DrawText(title, new Point(panel.Left + Edge, TitleTop + 2));
-        var hint = Format(hasCells ? T("клик — выполнить") : T("номер или клик — вставить"), JotUI.LabelSmall, onSurfaceVariant, FontWeights.Normal);
-        dc.DrawText(hint, new Point(CloseRect.Left - 12 - hint.Width, TitleTop + 4));
-        DrawClose(dc, onSurface, onSurfaceVariant);
-
-        for (var i = 0; i < _tiles.Count; i++)
-            DrawTile(dc, i, onSurface, onSurfaceVariant);
-
-        if (hasCells)
-        {
-            // The phrases under their header: folded until the header is clicked.
-            var line = new Rect(panel.Left + 10, HeaderTop - 12, panel.Width - 20, 1);
-            dc.DrawRectangle(new SolidColorBrush(Color.FromArgb(0x22, onSurface.R, onSurface.G, onSurface.B)), null, line);
-            if (_hoverHeader)
-                dc.DrawRoundedRectangle(new SolidColorBrush(Color.FromArgb(0x1A, onSurface.R, onSurface.G, onSurface.B)), null, new Rect(HeaderRect.Left, HeaderRect.Top + 3, HeaderRect.Width, HeaderRect.Height - 3), 10, 10);
-            var chevronX = panel.Left + 24;
-            var chevronY = HeaderTop + 9;
-            var pen = new Pen(new SolidColorBrush(onSurface), 1.6) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
-            if (_phrasesOpen)
-            {
-                dc.DrawLine(pen, new Point(chevronX - 4, chevronY - 2), new Point(chevronX, chevronY + 2));
-                dc.DrawLine(pen, new Point(chevronX + 4, chevronY - 2), new Point(chevronX, chevronY + 2));
-            }
-            else
-            {
-                dc.DrawLine(pen, new Point(chevronX - 2, chevronY - 4), new Point(chevronX + 2, chevronY));
-                dc.DrawLine(pen, new Point(chevronX - 2, chevronY + 4), new Point(chevronX + 2, chevronY));
-            }
-            dc.DrawText(Format(T("Последние фразы"), JotUI.Label, onSurface, FontWeights.Medium), new Point(panel.Left + 40, HeaderTop));
-            if (_items.Count > 0)
-            {
-                var chip = new Rect(panel.Right - Edge - 24, HeaderTop - 4, 24, 24);
-                dc.DrawRoundedRectangle(Theme.Get("Brush.PrimaryContainer"), null, chip, 8, 8);
-                var count = Format(_items.Count.ToString(), JotUI.LabelSmall, Theme.Pick(JotUI.OnPrimaryContainerPair), FontWeights.SemiBold);
-                dc.DrawText(count, new Point(chip.Left + (24 - count.Width) / 2, chip.Top + (24 - count.Height) / 2));
-            }
-        }
-        if (!RowsShown)
-            return;
-        if (_items.Count == 0)
-        {
-            var empty = Format(T("Пока нет фраз — продиктуйте что-нибудь, и фраза появится здесь."), JotUI.Body, onSurfaceVariant, FontWeights.Normal);
-            dc.DrawText(empty, new Point(panel.Left + Edge, RowsTop + 11));
-            return;
-        }
-        for (var i = 0; i < _items.Count; i++)
-        {
-            var row = new Rect(panel.Left + 10, RowsTop + i * RowHeight + 2, panel.Width - 20, RowHeight - 4);
-            if (i == _hoverRow)
-                dc.DrawRoundedRectangle(new SolidColorBrush(Color.FromArgb(0x1A, onSurface.R, onSurface.G, onSurface.B)), null, row, 10, 10);
-            var chip = new Rect(row.Left + 6, row.Top + (row.Height - 24) / 2, 24, 24);
-            dc.DrawRoundedRectangle(Theme.Get("Brush.PrimaryContainer"), null, chip, 8, 8);
-            var number = Format((i + 1).ToString(), JotUI.LabelSmall, Theme.Pick(JotUI.OnPrimaryContainerPair), FontWeights.SemiBold);
-            dc.DrawText(number, new Point(chip.Left + (24 - number.Width) / 2, chip.Top + (24 - number.Height) / 2));
-            var hint2 = Format(_items[i].Hint, JotUI.LabelSmall, onSurfaceVariant, FontWeights.Normal);
-            var textLeft = chip.Right + 12;
-            var text = Format(_items[i].Text, JotUI.Body, onSurface, FontWeights.Normal);
-            text.MaxTextWidth = Math.Max(60, row.Right - 18 - hint2.Width - 16 - textLeft);
-            text.MaxLineCount = 1;                // one short line per entry, cut with an ellipsis
-            text.Trimming = TextTrimming.CharacterEllipsis;
-            dc.DrawText(text, new Point(textLeft, row.Top + (row.Height - text.Height) / 2));
-            dc.DrawText(hint2, new Point(row.Right - 18 - hint2.Width, row.Top + (row.Height - hint2.Height) / 2));
-        }
-    }
-
-    /// <summary>The «×» at the top right: the way to close the menu with the mouse alone.</summary>
-    private void DrawClose(DrawingContext dc, Color onSurface, Color onSurfaceVariant)
-    {
-        if (_hoverClose)
-            dc.DrawRoundedRectangle(new SolidColorBrush(Color.FromArgb(0x1F, onSurface.R, onSurface.G, onSurface.B)), null, CloseRect, 8, 8);
-        var pen = new Pen(new SolidColorBrush(_hoverClose ? onSurface : onSurfaceVariant), 1.6) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
-        var inset = 9;
-        dc.DrawLine(pen, new Point(CloseRect.Left + inset, CloseRect.Top + inset), new Point(CloseRect.Right - inset, CloseRect.Bottom - inset));
-        dc.DrawLine(pen, new Point(CloseRect.Right - inset, CloseRect.Top + inset), new Point(CloseRect.Left + inset, CloseRect.Bottom - inset));
-    }
-
-    private void DrawTile(DrawingContext dc, int index, Color onSurface, Color onSurfaceVariant)
-    {
-        var tile = _tiles[index];
-        var rect = TileRect(index);
-        var container = Theme.Pick(JotUI.SurfaceContainerPair);
-        var fill = tile.Emphasized ? Theme.Pick(JotUI.PrimaryContainerPair) : container;
-        dc.DrawRoundedRectangle(new SolidColorBrush(Color.FromArgb(0xFF, fill.R, fill.G, fill.B)), null, rect, 12, 12);
-        if (index == _hoverTile)
-            dc.DrawRoundedRectangle(new SolidColorBrush(Color.FromArgb(0x1F, onSurface.R, onSurface.G, onSurface.B)), null, rect, 12, 12);
-        var titleColor = tile.Emphasized ? Theme.Pick(JotUI.OnPrimaryContainerPair) : onSurface;
-        // The name may take two lines when there is nothing to say under it; one line, cut with an ellipsis, otherwise.
-        var label = Format(tile.Label, 13, titleColor, FontWeights.SemiBold);
-        label.MaxTextWidth = TileWidth - 20;
-        label.MaxLineCount = tile.Detail.Length == 0 ? 2 : 1;
-        label.Trimming = TextTrimming.CharacterEllipsis;
-        var top = rect.Top + (tile.Detail.Length == 0 ? Math.Max(8, (TileHeight - label.Height) / 2) : 9);
-        dc.DrawText(label, new Point(rect.Left + 10, top));
-        if (tile.Detail.Length > 0)
-            dc.DrawText(OneLine(Format(tile.Detail, 11.5, tile.Emphasized ? titleColor : onSurfaceVariant, FontWeights.Normal), TileWidth - 20), new Point(rect.Left + 10, top + label.Height + 3));
-    }
-
-    protected override void OnMouseMove(System.Windows.Input.MouseEventArgs e)
-    {
-        base.OnMouseMove(e);
-        DebugMoves++;
-        UpdateHover(e.GetPosition(this));
-    }
-
-    protected override void OnMouseLeftButtonUp(System.Windows.Input.MouseButtonEventArgs e)
-    {
-        base.OnMouseLeftButtonUp(e);
-        DebugUps++;
-    }
-
-    protected override void OnMouseLeave(System.Windows.Input.MouseEventArgs e)
-    {
-        base.OnMouseLeave(e);
-        SetHover(-1, -1, false, false);
-    }
-
-    /// <summary>What the pointer is over: a cell, the «×», the header of the phrases, or a row.</summary>
-    private void UpdateHover(Point p)
-    {
-        var close = CloseRect.Contains(p);
-        var header = HasHeader && !close && HeaderRect.Contains(p);
-        var tile = !close && !header && TileAt(p) is var t && t >= 0 && t < _tiles.Count ? t : -1;
-        var row = !close && !header && tile < 0 ? RowAt(p) : -1;
-        SetHover(tile, row, close, header);
-    }
-
-    private void SetHover(int tile, int row, bool close, bool header)
-    {
-        if (tile == _hoverTile && row == _hoverRow && close == _hoverClose && header == _hoverHeader)
-            return;
-        _hoverTile = tile;
-        _hoverRow = row;
-        _hoverClose = close;
-        _hoverHeader = header;
-        Cursor = tile >= 0 || row >= 0 || close || header ? Cursors.Hand : Cursors.Arrow;
-        InvalidateVisual();
-    }
-
-    protected override void OnMouseLeftButtonDown(System.Windows.Input.MouseButtonEventArgs e)
-    {
-        base.OnMouseLeftButtonDown(e);
-        DebugDowns++;
-        Press(e.GetPosition(this));
-        e.Handled = true;
-    }
-
-    /// <summary>A left click at this point of the menu (its units): the «×», a cell, the header of the phrases, or a
-    /// phrase. What the click handler does — in one method, so that checks can press the menu the same way.</summary>
-    public void Press(Point p)
-    {
-        Interacted?.Invoke();
-        if (CloseRect.Contains(p))
-            CloseRequested?.Invoke();
-        else if (TileAt(p) is var tile && tile >= 0 && tile < _tiles.Count)
-            TileChosen?.Invoke(tile);
-        else if (HasHeader && HeaderRect.Contains(p))
-            TogglePhrases();
-        else if (RowAt(p) is var row && row >= 0)
-            Chosen?.Invoke(row + 1);
-    }
-}
-
 /// <summary>A non-activating, always-on-top frame for the quick menu, placed next to the pointer and kept whole on
 /// the screen when the menu grows (the phrases unfolded).</summary>
 public sealed class QuickMenuWindow : Window
@@ -513,6 +185,13 @@ public sealed class QuickMenuController
     /// <summary>Replaces the cells (tests and demos): gets the number of the chosen cell (0-based), returns whether it ran.</summary>
     public Func<int, bool>? TileOverride { get; set; }
 
+    /// <summary>A right click on a cell (0-based): the owner shows what can be changed there — through <see cref="ShowPopup"/>.</summary>
+    public event Action<int>? TileMenuRequested;
+    /// <summary>The «＋» cell after the cells was clicked: the owner shows what can be added.</summary>
+    public event Action? AddRequested;
+    /// <summary>A line of the list over the cells was chosen (the list closes by itself).</summary>
+    public event Action<PopupRow>? PopupChosen;
+
     /// <summary>Shows the menu (on the thread of the interface): a menu that is still open goes first.</summary>
     public void Show(IReadOnlyList<QuickMenuEntry> items, IReadOnlyList<QuickTile>? tiles = null)
     {
@@ -526,6 +205,9 @@ public sealed class QuickMenuController
         window.View.SetItems(_items, _tiles);
         window.View.Chosen += Choose;
         window.View.TileChosen += ChooseTile;
+        window.View.TileMenuRequested += index => TileMenuRequested?.Invoke(index);
+        window.View.AddRequested += () => AddRequested?.Invoke();
+        window.View.PopupChosen += row => PopupChosen?.Invoke(row);
         window.View.CloseRequested += Close;
         window.View.Interacted += Arm;
         _shown.Add(window);
@@ -539,6 +221,21 @@ public sealed class QuickMenuController
         Arm();
         AppLog.Info($"quick menu opened with {_tiles.Count} cells and {_items.Count} phrases");
     }
+
+    /// <summary>The cells changed while the menu is open (a cell was made bigger, taken away or added): the menu shows the
+    /// new ones at once; the phrases and the pointer stay where they are. Only on the thread of the interface.</summary>
+    public void SetTiles(IReadOnlyList<QuickTile> tiles)
+    {
+        _tiles = tiles.ToList();
+        _window?.View.SetTiles(_tiles);
+    }
+
+    /// <summary>A list of lines over the cells, under the given place of the grid (a cell, or the «＋» cell): what a cell can
+    /// do, or what can be added. It stands until a line is chosen or the menu is clicked elsewhere.</summary>
+    public void ShowPopup(IReadOnlyList<PopupRow> rows, int placeIndex) => _window?.View.ShowPopup(rows, placeIndex);
+
+    /// <summary>Does a list stand over the cells?</summary>
+    public bool PopupOpen => _window?.View.PopupOpen ?? false;
 
     /// <summary>Closes the menu. May be called from any thread: from another one it only asks the thread of the
     /// interface, where the window lives.</summary>

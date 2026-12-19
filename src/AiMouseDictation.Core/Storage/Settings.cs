@@ -1,8 +1,10 @@
 using AiMouseDictation.Core.Engines.MicLink;
+using AiMouseDictation.Core.Input;
 using AiMouseDictation.Core.Mouse;
 using System.Globalization;
 using System.Reflection;
 using System.Text.Json;
+using static AiMouseDictation.Core.Localization.Text;
 
 namespace AiMouseDictation.Core.Storage;
 
@@ -25,6 +27,7 @@ public enum MouseAction
     [System.ComponentModel.Description("Копировать выделение (Ctrl+C)")] CopySelection,
     [System.ComponentModel.Description("Отменить диктовку")] Cancel,
     [System.ComponentModel.Description("Меню последних фраз (вставка)")] QuickPaste,
+    [System.ComponentModel.Description("Своя команда")] Command,
 }
 
 public static class MouseActionExtensions
@@ -79,22 +82,100 @@ public sealed class ButtonBindings
     };
 }
 
-/// <summary>What the user's own cell of the quick menu does.</summary>
+/// <summary>What a command of the list does. A command of the list can be a cell of the quick menu and what any button does.</summary>
 public enum QuickCommandKind
 {
     [System.ComponentModel.Description("Не задана")] Disabled,
     [System.ComponentModel.Description("Вставить текст")] Text,
     [System.ComponentModel.Description("Нажать клавиши")] Keys,
     [System.ComponentModel.Description("Открыть ссылку или программу")] Open,
+    [System.ComponentModel.Description("Макрос — шаги по строкам")] Macro,
 }
 
 public sealed class QuickCommand
 {
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public QuickCommandKind Kind { get; set; } = QuickCommandKind.Disabled;
     /// <summary>The name on the cell; empty = the name of what it does.</summary>
     public string Label { get; set; } = "";
-    /// <summary>The text to insert, the keys («ctrl+shift+m») or the address / program to open.</summary>
+    /// <summary>The text to insert, the keys («ctrl+shift+m»), the address / program to open, or the lines of a macro.</summary>
     public string Value { get; set; } = "";
+}
+
+/// <summary>A key of the keyboard — or a key with the modifiers held with it — that works as a button: what it does is chosen
+/// from the same actions as for the buttons of the mouse.</summary>
+public sealed class KeyboardButton
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    /// <summary>The key as it is kept: «printscreen», «f9», «rctrl», «ctrl+alt+p».</summary>
+    public string Keys { get; set; } = "";
+    public MouseAction Action { get; set; } = MouseAction.DictateHold;
+    /// <summary>The command of the list when the action is «Своя команда».</summary>
+    public string? CommandId { get; set; }
+}
+
+/// <summary>A cell of the quick menu: what it does and how many squares of the grid it takes. Any cell can be changed — the
+/// standard ones too — and the cells of the list are the menu, in its order.</summary>
+public sealed class QuickCell
+{
+    /// <summary>What the cell does: the name of a standard command (<see cref="QuickCells"/>) or «cmd:» + the id of a command of the list.</summary>
+    public string Item { get; set; } = QuickCells.PasteLast;
+    /// <summary>The name on the cell; empty = the name of what it does.</summary>
+    public string Label { get; set; } = "";
+    /// <summary>The size in squares of the grid: from 1×1 to 8×3 (a standard cell is 2×1).</summary>
+    public int Width { get; set; } = 2;
+    public int Height { get; set; } = 1;
+}
+
+/// <summary>The standard cells of the quick menu.</summary>
+public static class QuickCells
+{
+    public const string MouseMic = "mic", HandsFree = "handsfree", PasteLast = "pastelast", History = "history", Language = "language",
+        Source = "source", Settings = "settings";
+    public const string CommandPrefix = "cmd:";
+    public static readonly string[] Standard = [MouseMic, HandsFree, PasteLast, History, Language, Source, Settings];
+
+    /// <summary>The menu as it is before anything is changed: the seven standard cells, two squares wide.</summary>
+    public static List<QuickCell> StandardCells() => [.. Standard.Select(item => new QuickCell { Item = item })];
+
+    public static bool IsCommand(string item) => item.StartsWith(CommandPrefix, StringComparison.Ordinal);
+    public static string CommandId(string item) => IsCommand(item) ? item[CommandPrefix.Length..] : "";
+    public static string OfCommand(string commandId) => CommandPrefix + commandId;
+
+    /// <summary>The name of what a standard cell does, in the language of the interface.</summary>
+    public static string ItemName(string item) => item switch
+    {
+        MouseMic => T("Мышь-микрофон"),
+        HandsFree => T("Диктовка без рук"),
+        PasteLast => T("Вставить фразу"),
+        History => T("История"),
+        Language => T("Язык"),
+        Source => T("Откуда звук"),
+        Settings => T("Настройки"),
+        _ => IsCommand(item) ? T("Своя команда") : T("Пустая ячейка"),
+    };
+
+    /// <summary>What can be chosen for a cell: the standard commands and the commands of the list (their ids, named).</summary>
+    public static List<(string Item, string Name)> Candidates(IReadOnlyList<QuickCommand> commands)
+    {
+        var list = Standard.Select(item => (item, ItemName(item))).ToList();
+        list.AddRange(commands.Select(c => (OfCommand(c.Id), CommandName(c))));
+        return list;
+    }
+
+    /// <summary>The name of a command of the list: its own name, else what it does.</summary>
+    public static string CommandName(QuickCommand command) =>
+        command.Label.Trim().Length > 0 ? command.Label.Trim() : T(command.Kind.Description());
+
+    /// <summary>The name on a cell: its own name, else the name of what it does.</summary>
+    public static string CellName(QuickCell cell, IReadOnlyList<QuickCommand> commands)
+    {
+        if (cell.Label.Trim().Length > 0)
+            return cell.Label.Trim();
+        return IsCommand(cell.Item)
+            ? commands.Where(c => c.Id == CommandId(cell.Item)).Select(CommandName).FirstOrDefault() ?? T("Своя команда")
+            : ItemName(cell.Item);
+    }
 }
 
 public sealed class AppSettings
@@ -159,13 +240,27 @@ public sealed class AppSettings
     public string? CableInstallSpeakers { get; set; }
     public string? CableInstallMicrophone { get; set; }
 
-    // The cell of the quick menu the user fills in themselves
+    // The commands of the user's own list — cells of the quick menu and the work of any button
+    /// <summary>The one cell of the versions before 0.1.27. Kept to read their settings; the list below is what works now.</summary>
     public QuickCommand CustomCommand { get; set; } = new();
+    /// <summary>Null in the settings of the versions before 0.1.27: made once from their one cell.</summary>
+    public List<QuickCommand>? Commands { get; set; }
 
-    // Keyboard hotkey
+    /// <summary>The cells of the quick menu in their order. Null in the settings of the versions before 0.1.27: made once
+    /// from their eight cells (an empty list is the user's doing and stays).</summary>
+    public List<QuickCell>? MenuCells { get; set; }
+
+    // Keyboard buttons
+    /// <summary>The one hot key of the versions before 0.1.27 (its switch and its key). Kept to read their settings: the list
+    /// of buttons is what works now.</summary>
     public bool KeyboardHotkeyEnabled { get; set; } = false;
     public HotkeyKey HotkeyKey { get; set; } = HotkeyKey.RightCtrl;
     public bool DoubleTapLock { get; set; } = false;
+    /// <summary>Null in the settings of the versions before 0.1.27: made once from their hot key.</summary>
+    public List<KeyboardButton>? KeyboardButtons { get; set; }
+    /// <summary>The command of the list for the buttons of the mouse whose action is «Своя команда»: the name of the button
+    /// («PrimaryHold», «SecondaryClick»…) → the id of the command. The buttons of the keyboard keep theirs in their own record.</summary>
+    public Dictionary<string, string> ButtonCommands { get; set; } = new();
 
     // General
     public bool SoundsEnabled { get; set; } = true;
@@ -213,7 +308,54 @@ public sealed class SettingsStore
         Value = JsonFile.Load<AppSettings>(path) ?? new AppSettings();
         Value.Buttons ??= new ButtonBindings();
         Value.CustomCommand ??= new QuickCommand();
+        Value.ButtonCommands ??= [];
+        Upgrade();
     }
+
+    /// <summary>What the settings of the versions before 0.1.27 kept in other places becomes the lists of buttons, commands and
+    /// cells. It is done in memory every time an old file is read (nothing depends on the moment); the file is rewritten with
+    /// the lists at the first change.</summary>
+    private void Upgrade()
+    {
+        var value = Value;
+        if (value.Commands is null)
+        {
+            value.Commands = [];
+            if (value.CustomCommand is { Kind: not QuickCommandKind.Disabled } command && command.Value.Trim().Length > 0)
+            {
+                command.Id = "custom";
+                value.Commands.Add(command);
+            }
+        }
+        if (value.MenuCells is null)
+        {
+            value.MenuCells = QuickCells.StandardCells();
+            if (value.Commands.Count > 0)
+                value.MenuCells.Add(new QuickCell { Item = QuickCells.OfCommand(value.Commands[0].Id) });
+        }
+        if (value.KeyboardButtons is null)
+        {
+            value.KeyboardButtons = [];
+            var key = HotkeyKeys.VirtualKey(value.HotkeyKey);
+            if (value.KeyboardHotkeyEnabled && key != 0)
+                value.KeyboardButtons.Add(new KeyboardButton { Id = "hotkey", Keys = KeyTrigger.Format(key, 0), Action = MouseAction.DictateHold });
+        }
+    }
+
+    /// <summary>The name of the slot of a button of the mouse, as <see cref="AppSettings.ButtonCommands"/> knows it.</summary>
+    public static string Slot(MouseKey key, MouseGesture gesture) => (key, gesture) switch
+    {
+        (MouseKey.Primary, MouseGesture.Click) => nameof(ButtonBindings.PrimaryClick),
+        (MouseKey.Primary, MouseGesture.DoubleClick) => nameof(ButtonBindings.PrimaryDoubleClick),
+        (MouseKey.Primary, _) => nameof(ButtonBindings.PrimaryHold),
+        (MouseKey.Secondary, MouseGesture.Click) => nameof(ButtonBindings.SecondaryClick),
+        (MouseKey.Secondary, MouseGesture.DoubleClick) => nameof(ButtonBindings.SecondaryDoubleClick),
+        (MouseKey.Secondary, _) => nameof(ButtonBindings.SecondaryHold),
+        (MouseKey.Ai, MouseGesture.Click) => nameof(ButtonBindings.Ai),
+        (MouseKey.Side1, _) => nameof(ButtonBindings.Side1),
+        (MouseKey.Side2, _) => nameof(ButtonBindings.Side2),
+        _ => "",
+    };
 
     public AppSettings Value { get; private set; }
     public event Action<string>? Changed;

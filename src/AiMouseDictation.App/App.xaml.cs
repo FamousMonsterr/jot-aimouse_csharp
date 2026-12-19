@@ -45,6 +45,10 @@ public partial class App : Application
     private QuickMenuController? _quickMenu;
     /// <summary>What the router does with a button (the checks of the quick menu drive it without the mouse).</summary>
     private Action<MouseKey, MouseAction, MouseGesture>? _route;
+    /// <summary>The list over the cells of the quick menu stands for this cell (0-based) and either offers a new cell (the «＋»
+    /// was clicked) or another work for that cell.</summary>
+    private int _popupFor = -1;
+    private bool _popupAdds;
     private MenuItem _statusItem = null!;
     private MenuItem _handsFreeItem = null!;
     private MenuItem _mouseMicItem = null!;
@@ -207,7 +211,34 @@ public partial class App : Application
                 if (gesture == MouseGesture.HoldDown)
                     menu.Close();
             }
+            if (action == MouseAction.Command)
+            {
+                // A command of the user's list — the same for every button of the mouse.
+                if (gesture != MouseGesture.HoldUp)
+                    _ = RunButtonCommandAsync(key, gesture);
+                return;
+            }
             handler.Handle(key, action, gesture);
+        }
+        // A button of the keyboard was pressed (one of dictation goes through the grammar, not here). As the router of the
+        // mouse acts: on a thread of the pool, never on the thread of the hook.
+        void PressKeyboard(KeyboardButton button)
+        {
+            AppLog.Info($"action keyboard · {KeyTrigger.Describe(button.Keys)} -> {button.Action}");
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    if (button.Action == MouseAction.Command)
+                        _ = RunCommandByIdAsync(button.CommandId);
+                    else
+                        Route(MouseKey.Keyboard, button.Action, MouseGesture.Click);
+                }
+                catch (Exception e)
+                {
+                    AppLog.Error($"button action keyboard {button.Action}", e);
+                }
+            });
         }
         _route = Route;
         var router = new MouseActionRouter((key, gesture) => settings.Read(s => s.Buttons).Resolve(key, gesture), Route)
@@ -219,7 +250,8 @@ public partial class App : Application
         if (demoRun)
             router.TestMode = true;        // a demo/test instance shares the mouse with the real app: report buttons, never act
 
-        // Keyboard hotkey (off by default): the grammar feeds the same coordinator as the mouse buttons.
+        // The buttons of the keyboard (none by default): their keys go through the router and the grammar to the same
+        // coordinator as the mouse buttons; every other key passes on to the program in front.
         var hotkey = new HotkeyProcessor(() => DateTimeOffset.Now, (action, delay) => Task.Delay(delay).ContinueWith(_ => action(), TaskScheduler.Default),
             () => settings.Read(s => s.DoubleTapLock));
         hotkey.Intent += intent =>
@@ -229,10 +261,13 @@ public partial class App : Application
             else
                 coordinator.Handle(intent);
         };
-        var keyboardHook = new KeyboardHook(hotkey,
-            () => settings.Read(s => s.KeyboardHotkeyEnabled) ? HotkeyKeys.VirtualKey(settings.Read(s => s.HotkeyKey)) : (ushort)0,
+        var keyboardHook = new KeyboardHook(new KeyboardRouter(hotkey,
+            () => settings.Read(s => s.KeyboardButtons ?? []),
+            KeyboardHook.HeldModifiers,
+            PressKeyboard,
             () => coordinator.State,
-            _ => coordinator.Handle(HotkeyIntent.Cancel));
+            _ => coordinator.Handle(HotkeyIntent.Cancel)));
+        keyboardHook.Passive = demoRun;          // a demo / screenshot / probe copy never swallows a key of the user
         keyboardHook.Install();
         _keyboardHook = keyboardHook;
 
@@ -259,9 +294,14 @@ public partial class App : Application
         updates.Changed += () => OnUpdatesChanged(updates);
         var quickMenu = new QuickMenuController(() => tracker.LastUserWindow, (text, target) => insertion.InsertText(text, target), coordinator.RaiseNotice);
         _quickMenu = quickMenu;
+        quickMenu.TileMenuRequested += OnTileMenu;
+        quickMenu.AddRequested += () => ShowCandidates(adds: true, quickMenu.Window?.View.AddIndex ?? -1);
+        quickMenu.PopupChosen += OnPopupChosen;
         keyboardHook.MenuOpen = () => quickMenu.IsOpen;
         keyboardHook.MenuKey = quickMenu.HandleKey;
-        var ctx = new AppContext(paths, settings, history, hub, router, coordinator, insertion, tracker, pill, tray, sounds, engines, dictionary, retry, updates, mouseMic);
+        var ctx = new AppContext(paths, settings, history, hub, router, coordinator, insertion, tracker, pill, tray, sounds, engines, dictionary, retry, updates, mouseMic)
+        { Keyboard = keyboardHook };
+        ctx.OpenMenuRequested = () => Dispatcher.BeginInvoke(new Action(OpenQuickMenu));
         _ctx = ctx;
         // The local model: while its engine is chosen, a model that is in place comes into memory before the first dictation,
         // and the records that waited for it are recognized once it is there.
@@ -350,7 +390,17 @@ public partial class App : Application
         {
             // The images of the README that need no window chrome: the pill in every state, the quick menu.
             // (With `--settings` or `--onboarding`, `--render` draws that window instead: below, in the screenshot session.)
-            Screenshots.Render(renderDir);
+            // Whatever goes wrong while drawing, this copy ends: it has no window and no icon, and on 2026-12-19 one that
+            // could not draw stood hidden for ten minutes.
+            try
+            {
+                Screenshots.Render(renderDir);
+            }
+            catch (Exception error)
+            {
+                AppLog.Error("screenshots: drawing", error);
+                Environment.ExitCode = 1;
+            }
             Shutdown();
             return;
         }
@@ -406,8 +456,10 @@ public partial class App : Application
         // Those probes show nothing of their own — only what they were asked for. Until 0.1.25 the last four started the working
         // pill of the copy all the same, and its resting indicator stood on the screen for as long as the copy lived (found on
         // 2026-12-18 by a look at the windows of a copy, by its id: `Checks` watch them from now on).
-        string[] showsNothingOfItsOwn = ["--pill-pop-probe", "--pill-window-probe", "--local-flow-probe", "--pill-hint-probe", "--blind-paste-probe", "--pill-blind-probe", "--focus-restore-probe"];
-        if (!showsNothingOfItsOwn.Any(probe => args.Contains(probe)))
+        string[] showsNothingOfItsOwn = ["--pill-pop-probe", "--pill-window-probe", "--local-flow-probe", "--pill-hint-probe", "--blind-paste-probe", "--pill-blind-probe", "--focus-restore-probe", "--buttons-probe"];
+        // Nor does a session of pictures (`--render`) start the pill: on 2026-12-19 a copy that drew a settings page showed its own
+        // pill for a moment at the top of the screen (the path existed since the pages were first drawn without their window).
+        if (!showsNothingOfItsOwn.Any(probe => args.Contains(probe)) && !args.Contains("--render"))
             pill.Start();
         // The microphone of the mouse for other programs: it opens by itself when the setting, the mouse and a cable allow it.
         // (A test or screenshot copy shares the mouse with the real program and leaves its microphone alone.)
@@ -603,6 +655,30 @@ public partial class App : Application
                 }))));
                 return;
             }
+            if (ArgValue(args, "--buttons-probe") is { } buttonsOut)
+            {
+                // A test asks for it: the page «Мышь и кнопки» of a copy whose window is never shown is driven through its real
+                // controls (a keyboard button is added from the page's wait for a key, a command is added, given and taken away);
+                // the report goes to the file. The wait of the probe runs in an operation of the usual priority, as the others do.
+                Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() => Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(async () =>
+                {
+                    string report;
+                    var failed = 1;
+                    try
+                    {
+                        report = await AiMouseDictation.App.Pages.Pages.ButtonsProbe(ctx);
+                        failed = report.Contains(" 0 failed") ? 0 : 1;
+                    }
+                    catch (Exception e)
+                    {
+                        report = "FAILED " + e.GetType().Name + ": " + e.Message;
+                    }
+                    File.WriteAllText(buttonsOut, report);
+                    Environment.ExitCode = failed;
+                    Shutdown();
+                }))));
+                return;
+            }
             if (ArgValue(args, "--focus-restore-probe") is { } probeOut)
             {
                 // A test asks for it: after `--probe-delay` milliseconds put the focus back into the last input field of the
@@ -640,14 +716,16 @@ public partial class App : Application
             {
                 AiMouseDictation.App.Pages.Pages.InstallSample = ArgValue(args, "--install-sample");     // the page «Microphone for programs» as after a failed or unfinished installation
                 AiMouseDictation.App.Pages.Pages.LocalSample = ArgValue(args, "--local-sample");             // the local engine: missing, interrupted, downloading, failed or ready, with -chosen / -notchosen
+                AiMouseDictation.App.Pages.Pages.ButtonsSample = args.Contains("--buttons-sample");           // the page «Mouse & buttons» with a key of the keyboard and a command of every kind
+                var part = ArgValue(args, "--render-part");                                                   // only the cards of that part of the page («buttons»)
                 var hiddenWindow = new MainWindow(ctx);
                 hiddenWindow.Show(hidden);
-                var hiddenFile = Path.Combine(ArgValue(args, "--render")!, hidden + ".png");
+                var hiddenFile = Path.Combine(ArgValue(args, "--render")!, hidden + (part is null ? "" : "-" + part) + ".png");
                 Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
                 {
                     try
                     {
-                        Screenshots.RenderWindow(hiddenWindow, hiddenFile, fullPage: args.Contains("--render-full"));
+                        Screenshots.RenderWindow(hiddenWindow, hiddenFile, fullPage: args.Contains("--render-full"), part: part is null ? null : AiMouseDictation.App.Pages.Pages.Part(part));
                         AppLog.Info($"screenshot: drew {hiddenFile} without showing the window");
                     }
                     catch (Exception e)
@@ -892,42 +970,233 @@ public partial class App : Application
         }
     }
 
-    /// <summary>The cells of the quick menu: the standard commands, then the user's own one.</summary>
+    /// <summary>The cells of the quick menu: the list of the settings, in their order and with their size. Any cell can be
+    /// changed — the standard ones too; after them the menu draws its «＋» itself.</summary>
     private List<QuickTile> QuickTiles()
+    {
+        var commands = _ctx.Settings.Read(s => s.Commands ?? []);
+        return _ctx.Settings.Read(s => s.MenuCells ?? []).Take(TileGrid.MaxCells).Select(cell => TileOf(cell, commands)).ToList();
+    }
+
+    private QuickTile TileOf(QuickCell cell, IReadOnlyList<QuickCommand> commands)
     {
         var ctx = _ctx;
         var settings = ctx.Settings;
         var mic = ctx.MouseMic;
         var active = ctx.Coordinator.State.IsActive;
+        var name = QuickCells.CellName(cell, commands);
+        if (QuickCells.IsCommand(cell.Item))
+        {
+            var command = commands.FirstOrDefault(c => c.Id == QuickCells.CommandId(cell.Item));
+            // A cell of a command that is gone says so and leads to the page of the commands.
+            return command is null
+                ? new QuickTile(name, T("назначить"), () => ctx.OpenPage("mouse"), Width: cell.Width, Height: cell.Height)
+                : new QuickTile(name, CommandDetail(command), () => RunCommand(command), Width: cell.Width, Height: cell.Height);
+        }
         var language = settings.Read(s => s.MicLinkLanguage);
         var nextLanguage = language == "RU_RU" ? "EN_US" : "RU_RU";
         var source = settings.Read(s => s.AudioSource);
-        return
-        [
-            new(T("Мышь-микрофон"), mic.ShortText, () => mic.SetEnabled(!mic.Enabled), mic.State == MouseMicState.On),
-            new(T("Диктовка без рук"), active ? T("идёт — остановить") : "", () => ctx.Coordinator.ToggleHandsFree(), active),
-            new(T("Вставить фразу"), "", () => _ = ctx.Coordinator.PasteLastAsync()),
-            new(T("История"), "", () => ctx.OpenPage("history")),
-            new(T("Язык"), "→ " + T(MicLinkOptions.LanguageName(nextLanguage)), () => SetLanguage(nextLanguage)),
-            new(T("Откуда звук"), source == AudioSource.MouseMic ? T("мышь") : T("компьютер"),
-                () => settings.Update(s => s.AudioSource = s.AudioSource == AudioSource.MouseMic ? AudioSource.SystemMic : AudioSource.MouseMic, save: true, nameof(AppSettings.AudioSource))),
-            new(T("Настройки"), "", () => ctx.OpenPage("general")),
-            CustomTile(settings.Read(s => s.CustomCommand)),
-        ];
+        switch (cell.Item)
+        {
+            case QuickCells.MouseMic:
+                return new(name, mic.ShortText, () => mic.SetEnabled(!mic.Enabled), mic.State == MouseMicState.On, cell.Width, cell.Height);
+            case QuickCells.HandsFree:
+                return new(name, active ? T("идёт — остановить") : "", () => ctx.Coordinator.ToggleHandsFree(), active, cell.Width, cell.Height);
+            case QuickCells.PasteLast:
+                return new(name, "", () => _ = ctx.Coordinator.PasteLastAsync(), Width: cell.Width, Height: cell.Height);
+            case QuickCells.History:
+                return new(name, "", () => ctx.OpenPage("history"), Width: cell.Width, Height: cell.Height);
+            case QuickCells.Language:
+                return new(name, "→ " + T(MicLinkOptions.LanguageName(nextLanguage)), () => SetLanguage(nextLanguage), Width: cell.Width, Height: cell.Height);
+            case QuickCells.Source:
+                return new(name, source == AudioSource.MouseMic ? T("мышь") : T("компьютер"),
+                    () => settings.Update(s => s.AudioSource = s.AudioSource == AudioSource.MouseMic ? AudioSource.SystemMic : AudioSource.MouseMic, save: true, nameof(AppSettings.AudioSource)),
+                    Width: cell.Width, Height: cell.Height);
+            case QuickCells.Settings:
+                return new(name, "", () => ctx.OpenPage("general"), Width: cell.Width, Height: cell.Height);
+            default:
+                return new(name, T("назначить"), () => ctx.OpenPage("mouse"), Width: cell.Width, Height: cell.Height);
+        }
     }
 
-    private QuickTile CustomTile(QuickCommand command)
+    /// <summary>The line under the name of a cell of a command: what it does.</summary>
+    private string CommandDetail(QuickCommand command) => command.Kind switch
     {
-        var label = command.Label.Trim().Length > 0 ? command.Label.Trim() : T("Своя команда");
-        if (command.Kind == QuickCommandKind.Disabled || command.Value.Trim().Length == 0)
-            return new QuickTile(label, T("назначить"), () => _ctx.OpenPage("mouse"));
-        return command.Kind switch
+        QuickCommandKind.Text => T("вставить текст"),
+        QuickCommandKind.Macro => T("макрос"),
+        QuickCommandKind.Open => T("открыть"),
+        _ => KeyCombo.Describe(command.Value),
+    };
+
+    /// <summary>A command of the list was chosen — from a cell of the menu or by a button. Its work goes to the window the
+    /// user was in; a macro runs in the background, step after step.</summary>
+    private void RunCommand(QuickCommand command)
+    {
+        try
         {
-            QuickCommandKind.Text => new QuickTile(label, T("вставить текст"), () => RunCustom(command)),
-            QuickCommandKind.Keys => new QuickTile(label, KeyCombo.Describe(command.Value), () => RunCustom(command)),
-            _ => new QuickTile(label, T("открыть"), () => RunCustom(command)),
-        };
+            if (command.Kind != QuickCommandKind.Macro)
+            {
+                RunCustom(command);
+                return;
+            }
+            var steps = Macro.Parse(command.Value).Steps;
+            if (steps is null)
+            {
+                var read = Macro.Parse(command.Value);
+                _ctx.Coordinator.RaiseNotice(read.Problem == "line" ? T("Макрос: строка {0} не понятна", read.BadLine) : T("Макрос: больше {0} шагов", Macro.MaxSteps), TimeSpan.FromSeconds(4));
+                return;
+            }
+            _ = Macro.RunAsync(steps).ContinueWith(done =>
+                AppLog.Info($"macro «{command.Label}»: {(done.IsCompletedSuccessfully ? "done" : "stopped — a keystroke was not sent")}"), TaskScheduler.Default);
+        }
+        catch (Exception e)
+        {
+            AppLog.Error("command: " + command.Label, e);
+        }
     }
+
+    /// <summary>The command a button of the mouse does («Своя команда»): the table of the buttons knows it by the button's name.</summary>
+    private Task RunButtonCommandAsync(MouseKey key, MouseGesture gesture)
+    {
+        var slot = SettingsStore.Slot(key, gesture);
+        var id = slot.Length > 0 ? _ctx.Settings.Read(s => s.ButtonCommands.TryGetValue(slot, out var found) ? found : null) : null;
+        if (id is null)
+        {
+            AppLog.Warn($"button {key} · {gesture}: a command is chosen and none is named");
+            _ctx.Coordinator.RaiseNotice(T("У кнопки не выбрана команда — страница «Мышь и кнопки»"), TimeSpan.FromSeconds(4));
+            return Task.CompletedTask;
+        }
+        return RunCommandByIdAsync(id);
+    }
+
+    /// <summary>The command of the list with this id; a notice when there is none.</summary>
+    private Task RunCommandByIdAsync(string? commandId)
+    {
+        var command = _ctx.Settings.Read(s => s.Commands ?? []).FirstOrDefault(c => c.Id == commandId);
+        if (command is null)
+        {
+            AppLog.Warn($"button: the command {commandId ?? "(none)"} is not in the list");
+            _ctx.Coordinator.RaiseNotice(T("У кнопки не выбрана команда — страница «Мышь и кнопки»"), TimeSpan.FromSeconds(4));
+            return Task.CompletedTask;
+        }
+        RunCommand(command);
+        return Task.CompletedTask;
+    }
+
+    // The cells of the quick menu as widgets: what a right click on a cell offers, what the «＋» cell adds.
+
+    /// <summary>What a right click on a cell offers: another work for it, its size in squares of the grid, or taking it away.</summary>
+    private void OnTileMenu(int index)
+    {
+        var cell = _ctx.Settings.Read(s => (s.MenuCells ?? []).ElementAtOrDefault(index));
+        if (cell is null)
+            return;
+        _popupFor = index;
+        _popupAdds = false;
+        var rows = new List<PopupRow> { new(T("Что делает…"), "what") };
+        if (cell.Width < TileGrid.MaxWidth)
+            rows.Add(new(T("Шире"), "wider"));
+        if (cell.Width > TileGrid.MinWidth)
+            rows.Add(new(T("Уже"), "narrower"));
+        if (cell.Height < TileGrid.MaxHeight)
+            rows.Add(new(T("Выше"), "taller"));
+        if (cell.Height > TileGrid.MinHeight)
+            rows.Add(new(T("Ниже"), "shorter"));
+        rows.Add(new(T("Убрать"), "remove"));
+        _quickMenu?.ShowPopup(rows, index);
+        AppLog.Info($"quick menu: what can be changed in cell {index + 1} ({cell.Item}, {cell.Width}x{cell.Height})");
+    }
+
+    /// <summary>What can be the work of a cell: the standard commands, the commands of the list, or a new command (on the
+    /// page «Мышь и кнопки»). For the «＋» cell the work is added as a new cell; for a cell it takes the place of its work.</summary>
+    private void ShowCandidates(bool adds, int placeIndex)
+    {
+        _popupAdds = adds;
+        var rows = QuickCells.Candidates(_ctx.Settings.Read(s => s.Commands ?? []))
+            .Select(candidate => new PopupRow(candidate.Name, "item:" + candidate.Item)).ToList();
+        rows.Add(new PopupRow(T("Новая команда…"), "new"));
+        _quickMenu?.ShowPopup(rows, placeIndex);
+    }
+
+    private void OnPopupChosen(PopupRow row)
+    {
+        if (row.Tag == "what")
+        {
+            if (_popupFor >= 0)
+                ShowCandidates(adds: false, _popupFor);
+            return;
+        }
+        switch (row.Tag)
+        {
+            case "wider":
+                ChangeCell(_popupFor, cell => cell.Width = TileGrid.ClampWidth(cell.Width * 2));
+                break;
+            case "narrower":
+                ChangeCell(_popupFor, cell => cell.Width = cell.Width > 2 ? cell.Width / 2 : 1);
+                break;
+            case "taller":
+                ChangeCell(_popupFor, cell => cell.Height = TileGrid.ClampHeight(cell.Height + 1));
+                break;
+            case "shorter":
+                ChangeCell(_popupFor, cell => cell.Height = TileGrid.ClampHeight(cell.Height - 1));
+                break;
+            case "remove":
+                RemoveCell(_popupFor);
+                break;
+            case "new":
+                _quickMenu?.Close();
+                _ctx.OpenPage("mouse");
+                break;
+            default:
+                if (row.Tag.StartsWith("item:", StringComparison.Ordinal))
+                {
+                    var item = row.Tag["item:".Length..];
+                    if (_popupAdds)
+                        AddCell(item);
+                    else
+                        ChangeCell(_popupFor, cell => { cell.Item = item; cell.Label = ""; });
+                }
+                break;
+        }
+    }
+
+    private List<QuickCell> CellsOf(AiMouseDictation.Core.Storage.AppSettings s) => s.MenuCells ??= QuickCells.StandardCells();
+
+    private void ChangeCell(int index, Action<QuickCell> change)
+    {
+        _ctx.Settings.Update(s =>
+        {
+            var cells = CellsOf(s);
+            if (index >= 0 && index < cells.Count)
+                change(cells[index]);
+        }, save: true, nameof(AppSettings.MenuCells));
+        AppLog.Info($"quick menu: cell {index + 1} changed");
+        CellsChanged();
+    }
+
+    private void AddCell(string item)
+    {
+        if (_ctx.Settings.Read(s => (s.MenuCells ?? []).Count) >= TileGrid.MaxCells)
+            return;
+        _ctx.Settings.Update(s => CellsOf(s).Add(new QuickCell { Item = item }), save: true, nameof(AppSettings.MenuCells));
+        AppLog.Info($"quick menu: cell {item} added");
+        CellsChanged();
+    }
+
+    private void RemoveCell(int index)
+    {
+        _ctx.Settings.Update(s =>
+        {
+            var cells = CellsOf(s);
+            if (index >= 0 && index < cells.Count)
+                cells.RemoveAt(index);
+        }, save: true, nameof(AppSettings.MenuCells));
+        AppLog.Info($"quick menu: cell {index + 1} removed");
+        CellsChanged();
+    }
+
+    /// <summary>The menu, open, shows the new cells at once (the list of changes closed with the choice).</summary>
+    private void CellsChanged() => _quickMenu?.SetTiles(QuickTiles());
 
     private void RunCustom(QuickCommand command)
     {
@@ -1093,7 +1362,7 @@ public partial class App : Application
             Check(MenuProbe.WindowsOnScreen() == 0, "no menu window left on the screen", $"{MenuProbe.WindowsOnScreen()}");
 
             await Press(MouseGesture.HoldDown);
-            var reaches = await Click(new Point(QuickMenuView.TileRect(2).Left + QuickMenuView.TileWidth / 2, QuickMenuView.TileRect(2).Top + QuickMenuView.TileHeight / 2));
+            var reaches = await Click(menu.Window?.View.CenterOfTile(2) ?? default);
             Check(reaches, menu.OffScreen ? "a click on a cell is posted to the menu's own window" : "nothing is above the menu: a real click on a cell would reach it");
             await Task.Delay(500);
             Check(taken == "cell 3" && !menu.IsOpen, "a click on a cell runs it and closes the menu", $"got «{taken}»");
@@ -1125,6 +1394,48 @@ public partial class App : Application
             await Click(view.CenterOfRow(0));
             await Task.Delay(500);
             Check(taken.Length > 0 && taken != "cell 3" && !menu.IsOpen, "a click on a phrase takes it and closes the menu", $"got «{taken}»");
+
+            // The cells are widgets on a grid of squares: a right click on a cell offers what can be changed, and the menu
+            // shows the change at once. (Pressed the way the click handler does it — a right click of the real pointer is not
+            // driven here.)
+            int RowOf(string words) => menu.Window?.View.Popup.ToList().FindIndex(row => row.Text == words) ?? -1;
+            await Press(MouseGesture.HoldDown);
+            var grid = menu.Window?.View;
+            if (grid is null)
+            {
+                Check(false, "the menu is open for the cells");
+                grid = new QuickMenuView();
+            }
+            var stdWidth = QuickMenuView.TileWidth;
+            Check(Math.Abs(grid.TileRect(0).Width - stdWidth) < 0.5 && Math.Abs(grid.TileRect(0).Height - TileGrid.Unit) < 0.5 && grid.TileRect(4).Top > grid.TileRect(3).Top,
+                "the standard cells are two squares wide and one high, four in a row", $"{grid.TileRect(0).Width}x{grid.TileRect(0).Height}");
+            Check(Math.Abs(grid.TileRect(0).Left - (QuickMenuView.Width - (TileGrid.SizeOf(TileGrid.Columns))) / 2) < 0.5, "the cells fill the panel from side to side", $"{grid.TileRect(0).Left}");
+            Check(grid.AddRect.Width == TileGrid.Unit && grid.AddRect.Top > grid.TileRect(3).Top, "the «＋» cell stands after the cells, one square", $"{grid.AddRect}");
+            grid.RightPress(grid.CenterOfTile(2));
+            Check(menu.PopupOpen && RowOf(T("Шире")) >= 0 && RowOf(T("Убрать")) >= 0, "a right click on a cell offers its changes", $"popup={menu.PopupOpen}");
+            grid.Press(grid.CenterOfPopupRow(RowOf(T("Шире"))));
+            Check(!menu.PopupOpen && Math.Abs(grid.TileRect(2).Width - TileGrid.SizeOf(4)) < 0.5, "wider: the cell takes four squares at once", $"{grid.TileRect(2).Width}");
+            grid.RightPress(grid.CenterOfTile(2));
+            grid.Press(grid.CenterOfPopupRow(RowOf(T("Выше"))));
+            Check(Math.Abs(grid.TileRect(2).Height - TileGrid.SizeOf(2)) < 0.5, "taller: the cell takes two squares in height", $"{grid.TileRect(2).Height}");
+            Check(Math.Abs(grid.TileRect(3).Left - grid.TileRect(0).Left) < 0.5 && Math.Abs(grid.TileRect(3).Top - (grid.TileRect(0).Top + TileGrid.Unit + TileGrid.Gap)) < 0.5
+                && Math.Abs(grid.TileRect(2).Left - (grid.TileRect(0).Left + 2 * (TileGrid.SizeOf(2) + TileGrid.Gap))) < 0.5,
+                "the cells after the big one take the free squares beside it, in order", $"{grid.TileRect(3)} / {grid.TileRect(2)}");
+            grid.RightPress(grid.CenterOfTile(2));
+            grid.Press(grid.CenterOfPopupRow(RowOf(T("Убрать"))));
+            Check(!menu.PopupOpen && grid.TileCount == 6 && _ctx.Settings.Read(s => (s.MenuCells ?? []).Count) == 6, "remove: the cell is gone from the menu and from the settings", $"cells={grid.TileCount}");
+            grid.Press(grid.CenterOfAdd);
+            Check(menu.PopupOpen && RowOf(T("Новая команда…")) >= 0, "the «＋» cell shows what can be added", $"popup={menu.PopupOpen}");
+            grid.Press(grid.CenterOfPopupRow(0));
+            Check(grid.TileCount == 7 && Math.Abs(grid.TileRect(6).Width - stdWidth) < 0.5 && grid.TileRect(6).Top >= grid.TileRect(5).Top, "a chosen work is added as a new standard cell", $"{grid.TileRect(6)}");
+            grid.RightPress(grid.CenterOfTile(0));
+            grid.Press(grid.CenterOfPopupRow(RowOf(T("Что делает…"))));
+            Check(menu.PopupOpen && RowOf(T("Настройки")) >= 0, "what it does: the work of a cell can be chosen", $"popup={menu.PopupOpen}");
+            grid.Press(grid.CenterOfPopupRow(RowOf(T("Настройки"))));
+            Check(!menu.PopupOpen && grid.TileLabel(0) == T("Настройки") && QuickCells.ItemName(_ctx.Settings.Read(s => s.MenuCells ?? [])[0].Item) == T("Настройки"),
+                "a standard cell does another work now and is named after it", $"{grid.TileLabel(0)}");
+            grid.Press(new Point(5, 5));
+            Check(menu.IsOpen && _ctx.Settings.Read(s => (s.MenuCells ?? []).Count) == 7, "a click on the margin of the menu changes nothing and closes nothing", $"cells={grid.TileCount}");
 
             await Press(MouseGesture.HoldDown);
             menu.ClickElsewhere(0, 0);

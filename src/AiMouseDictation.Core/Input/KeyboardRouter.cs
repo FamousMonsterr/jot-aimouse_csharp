@@ -1,0 +1,123 @@
+using AiMouseDictation.Core.Mouse;
+using AiMouseDictation.Core.Sessions;
+using AiMouseDictation.Core.Storage;
+
+namespace AiMouseDictation.Core.Input;
+
+/// <summary>
+/// What becomes of a key of the keyboard (the low-level hook asks it about every key). The buttons of the keyboard — any
+/// key, or a key with modifiers held; Print Screen among them — do their work and are swallowed, so the key does nothing
+/// else (Print Screen takes no picture). A button of dictation goes through the hotkey grammar (hold to talk, Space locks,
+/// Esc cancels); every other key passes on to the program in front. Pure logic: the modifiers held come from outside, so it
+/// can be checked.
+/// </summary>
+public sealed class KeyboardRouter(
+    HotkeyProcessor processor,
+    Func<IReadOnlyList<KeyboardButton>> buttons,
+    Func<ushort> heldModifiers,
+    Action<KeyboardButton> perform,
+    Func<DictationState> sessionState,
+    Action<DictationState> cancelSession)
+{
+    /// <summary>Set while a page waits for the key of a new button: the next key pressed is given to it — the key and the
+    /// modifiers held with it (Esc alone: nothing chosen) — and swallowed, so the program in front does not get it and Print
+    /// Screen takes no picture. A modifier pressed alone and let go is the key («Правый Ctrl»).</summary>
+    public Func<ushort, ushort, bool>? Captured
+    {
+        get => _captured;
+        set
+        {
+            _captured = value;
+            _captureModifiers.Clear();                // a new wait begins with no modifier remembered
+        }
+    }
+
+    private Func<ushort, ushort, bool>? _captured;
+    private readonly HashSet<ushort> _held = [];            // buttons pressed whose release is still to come
+    private readonly List<ushort> _captureModifiers = [];   // modifiers pressed since the page began to wait
+    private ushort _pressed;                                // the key of the dictation button held now
+
+    /// <summary>A key went down or up. True when the keystroke is swallowed (it never reaches the program in front).</summary>
+    public bool OnKey(bool isUp, ushort vk)
+    {
+        if (Captured is { } capture)
+            return Capture(isUp, vk, capture);
+        if (isUp)
+        {
+            if (_held.Remove(vk))
+                return true;
+            if (vk == _pressed)
+            {
+                _pressed = 0;
+                return processor.KeyUp();
+            }
+            return false;
+        }
+        // The key repeats while it is held: nothing begins a second time.
+        if (_held.Contains(vk) || vk == _pressed)
+            return true;
+        // The key itself is not held with itself: «Правый Ctrl» is the button, not Ctrl + Right Ctrl.
+        var held = Keys.IsModifier(vk) ? (ushort)(heldModifiers() & ~KeyTrigger.BitOf(vk)) : heldModifiers();
+        var button = Match(vk, held);
+        if (button is null || button.Action == MouseAction.Disabled)
+        {
+            if (_pressed != 0 || processor.CurrentPhase != HotkeyProcessor.Phase.Idle)
+                return processor.KeyDown(false, vk == HotkeyKeys.Space, vk == HotkeyKeys.Escape);   // Space locks, Esc cancels, another key aborts the accidental chord
+            if (vk == HotkeyKeys.Escape)
+            {
+                // Esc cancels a session started from the mouse or the UI, as in Jot.
+                var state = sessionState();
+                if (state.Kind is DictationStateKind.Warming or DictationStateKind.Recording)
+                    cancelSession(state);
+            }
+            return false;
+        }
+        if (button.Action.IsDictation())
+        {
+            if (_pressed != 0)
+                return processor.KeyDown(false, false, false);       // another key while a dictation key is held
+            _pressed = vk;
+            return processor.KeyDown(true, false, false);
+        }
+        _held.Add(vk);
+        perform(button);
+        return true;
+    }
+
+    private KeyboardButton? Match(ushort vk, ushort held)
+    {
+        foreach (var button in buttons())
+            if (KeyTrigger.Matches(button.Keys, vk, held))
+                return button;
+        return null;
+    }
+
+    private bool Capture(bool isUp, ushort vk, Func<ushort, ushort, bool> capture)
+    {
+        if (isUp)
+        {
+            // Every key that went down on the page's watch comes up without reaching the program in front.
+            _held.Remove(vk);
+            if (_captureModifiers.Remove(vk) && _captureModifiers.Count == 0)
+            {
+                Captured = null;
+                capture(vk, 0);
+            }
+            return true;
+        }
+        _held.Add(vk);
+        if (Keys.IsModifier(vk))
+        {
+            _captureModifiers.Add(vk);
+            return true;
+        }
+        var modifiers = KeyTrigger.ModifiersOf(_captureModifiers);
+        _captureModifiers.Clear();
+        Captured = null;
+        capture(vk, modifiers);
+        return true;
+    }
+
+    /// <summary>The page that waited for a key is gone: nothing more is caught.</summary>
+    public void ForgetCapture() => Captured = null;
+}

@@ -49,9 +49,15 @@ public sealed class AppContext(
     public AiMouseDictation.App.Updates.UpdateCoordinator Updates { get; } = updates;
     /// <summary>The mouse as a microphone for other programs (the sound of the mouse goes into a virtual audio cable).</summary>
     public AiMouseDictation.Core.Audio.MouseMicrophoneBridge MouseMic { get; } = mouseMic;
+    /// <summary>The keyboard hook: a page asks it for the key of a new button (<see cref="Platform.KeyboardHook.Captured"/>).</summary>
+    public Platform.KeyboardHook? Keyboard { get; set; }
 
     public Action<string>? OpenPageRequested { get; set; }
     public Action? OnboardingRequested { get; set; }
+    /// <summary>Shows the quick menu now (the page of the menu has a button for it).</summary>
+    public Action? OpenMenuRequested { get; set; }
+
+    public void OpenQuickMenu() => OpenMenuRequested?.Invoke();
     /// <summary>The state of the mouse microphone changed (the «Микрофон для программ» page refreshes its status).</summary>
     public Action? MicPageChanged { get; set; }
 

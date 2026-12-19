@@ -3,7 +3,9 @@ using static AiMouseDictation.Core.Localization.Text;
 
 namespace AiMouseDictation.Core.Mouse;
 
-public enum MouseKey { Unknown = 0, Primary = 1, Secondary = 2, Ai = 3, Side1 = 4, Side2 = 5, Cancel = 9 }
+/// <summary>The buttons of the mouse. <see cref="Keyboard"/> stands for the buttons of the keyboard in the journal: what they
+/// do is kept in the list of keyboard buttons, not in the matrix of the mouse.</summary>
+public enum MouseKey { Unknown = 0, Primary = 1, Secondary = 2, Ai = 3, Side1 = 4, Side2 = 5, Keyboard = 6, Cancel = 9 }
 
 public enum MouseGesture { Click, DoubleClick, HoldDown, HoldUp }
 
@@ -70,6 +72,7 @@ public static class MouseProtocol
         MouseKey.Ai => T("Кнопка «AI»"),
         MouseKey.Side1 => T("Боковая кнопка 1"),
         MouseKey.Side2 => T("Боковая кнопка 2"),
+        MouseKey.Keyboard => T("Клавиатура"),
         MouseKey.Cancel => T("Кнопка отмены"),
         _ => T("Неизвестная кнопка"),
     };

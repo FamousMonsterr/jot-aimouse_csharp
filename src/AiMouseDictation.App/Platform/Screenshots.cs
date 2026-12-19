@@ -61,12 +61,23 @@ public static class Screenshots
         Save(Snap(menu), Path.Combine(dir, "quick-menu.png"));            // as it opens: the phrases folded
         menu.TogglePhrases();
         Save(Snap(menu), Path.Combine(dir, "quick-menu-phrases.png"));    // the phrases unfolded
+
+        // The cells as widgets (0.1.27): a big one, a wide one and two small ones, and the list a right click opens.
+        var tiles = SampleData.QuickTiles();
+        tiles[0] = tiles[0] with { Width = 2, Height = 2 };
+        tiles[1] = tiles[1] with { Width = 4, Height = 1 };
+        tiles[2] = tiles[2] with { Width = 1, Height = 1 };
+        tiles[3] = tiles[3] with { Width = 1, Height = 1 };
+        var changed = new QuickMenuView();
+        changed.SetItems(SampleData.QuickMenu(), tiles);
+        changed.ShowPopup([new(T("Что делает…"), "what"), new(T("Шире"), "wider"), new(T("Выше"), "taller"), new(T("Убрать"), "remove")], 1);
+        Save(Snap(changed), Path.Combine(dir, "quick-menu-changed.png"));
     }
 
     /// <summary>A window of the app as WPF itself draws its client area (with its padding, without the system frame). Independent
     /// of the screen: the window may stay covered by other windows the whole time, or never be shown at all. Call once the
     /// window is laid out.</summary>
-    public static void RenderWindow(Window window, string path, bool fullPage = false)
+    public static void RenderWindow(Window window, string path, bool fullPage = false, (UIElement First, UIElement Last)? part = null)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         if (window.ActualWidth == 0 && window.Content is FrameworkElement page)
@@ -74,7 +85,7 @@ public static class Screenshots
             // A window that was never shown gets no layout from the screen: its page is laid out at the size the window
             // declares, over the background the window would paint.
             var size = new Size(window.Width, window.Height);
-            if (fullPage)
+            if (fullPage || part is not null)
             {
                 // Every card, nothing below the fold: the page as tall as it wants to be (as wide as the window).
                 page.Measure(new Size(window.Width, double.PositiveInfinity));
@@ -88,12 +99,31 @@ public static class Screenshots
             {
                 var area = new Rect(0, 0, page.ActualWidth, page.ActualHeight);
                 dc.DrawRectangle(window.TryFindResource("Brush.WindowBackground") as Brush ?? Brushes.White, null, area);
-                dc.DrawRectangle(new VisualBrush(page), null, area);
+                // The page from its own corner, at its own size. A brush without a view box stretches the bounds of what is
+                // drawn: on 2026-12-19 a page drawn whole (it has no scroll bar) ended at the right edge of its cards, 24 short
+                // of the page, and the picture came out stretched from the left by 2,6 %.
+                var pageBrush = new VisualBrush(page) { ViewboxUnits = BrushMappingMode.Absolute, Viewbox = area };
+                dc.DrawRectangle(pageBrush, null, area);
             }
             var inner = new RenderTargetBitmap(Pixels(page.ActualWidth), Pixels(page.ActualHeight), 96 * Scale, 96 * Scale, PixelFormats.Pbgra32);
             inner.Render(visual);
             inner.Freeze();
-            Save(inner, path);
+            if (part is { } span)
+            {
+                // The margin on the left of the cards and the one on the right are the background, equally wide. If they are not
+                // the same, the picture is distorted — on 2026-12-19 a brush without a view box stretched a page drawn whole from
+                // the left by 2,6 %, and three weeks passed before anybody looked at such a picture. The copy says so and ends with 1.
+                double Left(UIElement card) => card.TranslatePoint(new Point(), page).X;
+                var pad = Math.Max(0, page.ActualWidth - Left(span.Last) - span.Last.RenderSize.Width);
+                var y = Pixels(page.ActualHeight / 2);
+                var cardRight = Left(span.Last) + span.Last.RenderSize.Width;
+                if (Colour(inner, Pixels(Left(span.First) - pad / 2), y) != Colour(inner, Pixels(cardRight + pad / 2), y))
+                {
+                    AiMouseDictation.Core.AppLog.Error($"screenshot: the picture of the cards «{Path.GetFileName(path)}» is distorted — the margin on the left of the cards and the one on the right are not the same");
+                    Environment.ExitCode = 1;
+                }
+            }
+            Save(part is { } cards ? Cards(inner, page, cards) : inner, path);
             return;
         }
         window.UpdateLayout();
@@ -101,6 +131,32 @@ public static class Screenshots
         bitmap.Render(window);
         bitmap.Freeze();
         Save(bitmap, path);
+    }
+
+    /// <summary>The colour of one pixel of a drawn picture, as a number.</summary>
+    private static int Colour(BitmapSource bitmap, int x, int y)
+    {
+        var pixel = new byte[4];
+        bitmap.CopyPixels(new Int32Rect(Math.Clamp(x, 0, bitmap.PixelWidth - 1), Math.Clamp(y, 0, bitmap.PixelHeight - 1), 1, 1), pixel, 4, 0);
+        return BitConverter.ToInt32(pixel, 0);
+    }
+
+    /// <summary>The part of a page from its first card to its last — the cards that sit below the fold (`--render-part`):
+    /// with the margin of the page on the left and on the right, and the gap that follows a card above and below.</summary>
+    private static BitmapSource Cards(BitmapSource page, FrameworkElement whole, (UIElement First, UIElement Last) span)
+    {
+        double Left(UIElement card) => card.TranslatePoint(new Point(), whole).X;
+        double Top(UIElement card) => card.TranslatePoint(new Point(), whole).Y;
+        var gap = (span.Last as FrameworkElement)?.Margin.Bottom ?? 0;
+        var pad = Math.Max(0, whole.ActualWidth - Left(span.Last) - span.Last.RenderSize.Width);       // between a card and the edge of the page
+        var left = Math.Max(0, Left(span.First) - pad);
+        var top = Math.Max(0, Top(span.First) - gap);
+        var right = Math.Min(whole.ActualWidth, Left(span.Last) + span.Last.RenderSize.Width + pad);
+        var bottom = Math.Min(whole.ActualHeight, Top(span.Last) + span.Last.RenderSize.Height + gap);
+        const int inside = 4;       // pixels: the lower edge of the card above and the upper edge of the card below stay out
+        var crop = new CroppedBitmap(page, new Int32Rect(Pixels(left), Pixels(top) + inside, Math.Max(1, Pixels(right - left)), Math.Max(1, Pixels(bottom - top) - 2 * inside)));
+        crop.Freeze();
+        return crop;
     }
 
     /// <summary>Lays the element out on its own, apart from any window, and draws it.</summary>

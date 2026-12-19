@@ -118,6 +118,8 @@ public static class Program
                 return await PillHintAsync(args.Length > 1 ? args[1] : Path.Combine(AppContext.BaseDirectory, "AiMouseDictation.exe"));
             case "local-flow":
                 return await LocalFlowAsync(args.Length > 1 ? args[1] : Path.Combine(AppContext.BaseDirectory, "AiMouseDictation.exe"));
+            case "buttons-page":
+                return await ButtonsPageAsync(args.Length > 1 ? args[1] : Path.Combine(AppContext.BaseDirectory, "AiMouseDictation.exe"));
             case "miclink-langs":
                 return await MicLinkLanguagesAsync(args.Length > 1 ? args[1] : "", args.Length > 2 ? args[2].Split(',') : ["EN_US"]);
             default:
@@ -173,6 +175,176 @@ public static class Program
         C(KeyCombo.Parse("Win + D") is [0x5B, 0x44] && KeyCombo.Parse("Alt+F4") is [0x12, 0x73] && KeyCombo.Parse("f5") is [0x74], "keys: Win + D, Alt+F4, f5");
         C(KeyCombo.Parse("ctrl") is null && KeyCombo.Parse("ctrl+banana") is null && KeyCombo.Parse("") is null && KeyCombo.Parse("a+b+c+d+e+f") is null, "keys: a modifier alone, an unknown word, nothing and more than five keys are refused");
         C(KeyCombo.Describe("ctrl+shift+m") == "Ctrl + Shift + M" && KeyCombo.Describe("banana") == "banana", "keys: described");
+
+        // 0.1.27: the key of a button of the keyboard (any key; Print Screen among them)
+        C(KeyTrigger.Parse("printscreen") is (0x2C, 0) && KeyTrigger.Parse("prtscn") is (0x2C, 0) && KeyTrigger.Parse("Print Screen") is null, "button key: printscreen (one word), not «Print Screen»");
+        C(KeyTrigger.Parse("rctrl") is (0xA3, 0) && KeyTrigger.Parse("ctrl") is null && KeyTrigger.Parse("ctrl+alt") is null && KeyTrigger.Parse("win") is null, "button key: the right Ctrl alone is a button; only modifiers are no button");
+        C(KeyTrigger.Parse("ctrl+alt+p") is (0x50, 6) && KeyTrigger.Parse("alt+ctrl+printscreen") is (0x2C, 6) && KeyTrigger.Parse("Ctrl + Shift + F9") is (0x78, 3), "button key: a key with modifiers, in any order and with any spaces");
+        C(KeyTrigger.Parse("ctrl+ctrl+p") is null && KeyTrigger.Parse("p+q") is null && KeyTrigger.Parse("ctrl+rctrl") is null && KeyTrigger.Parse("") is null && KeyTrigger.Parse("banana") is null,
+            "button key: a modifier twice, two keys, a side modifier with another modifier, nothing and an unknown word are refused");
+        var roundTrip = true;
+        var everyKey = Keys.All.Select(k => k.Vk).Concat(Enumerable.Range(0x41, 26).Select(v => (ushort)v)).Concat(Enumerable.Range(0x70, 24).Select(v => (ushort)v));
+        foreach (var key in everyKey.Where(k => !Keys.IsChordModifier(k)))
+        {
+            for (ushort modifiers = 0; modifiers < 16; modifiers++)
+            {
+                if (Keys.IsModifier(key) && modifiers != 0)
+                    continue;                          // a side modifier is a button alone
+                roundTrip &= KeyTrigger.Parse(KeyTrigger.Format(key, modifiers)) is { } back && back.Key == key && back.Modifiers == modifiers;
+            }
+        }
+        C(roundTrip, "button key: every key with every set of modifiers survives being written and read");
+        C(KeyTrigger.Describe("printscreen") == "Print Screen" && KeyTrigger.Describe("ctrl+alt+p") == "Ctrl + Alt + P" && KeyTrigger.Describe("banana") == "banana"
+          && KeyTrigger.Describe("left") == Text.T("Стрелка влево") && KeyTrigger.Describe("space") == Text.T("Пробел") && KeyTrigger.Describe("rctrl") == Text.T("Правый Ctrl")
+          && KeyTrigger.Describe("ctrl+rctrl") == "ctrl+rctrl", "button key: named as it reads, in the language of the interface");
+        C(KeyTrigger.Matches("printscreen", 0x2C, 0) && !KeyTrigger.Matches("printscreen", 0x2C, KeyTrigger.Ctrl) && !KeyTrigger.Matches("ctrl+p", 0x50, 0)
+          && KeyTrigger.Matches("ctrl+p", 0x50, KeyTrigger.Ctrl) && !KeyTrigger.Matches("printscreen", 0x2D, 0) && !KeyTrigger.Matches("", 0x2C, 0), "button key: a key matches with exactly its modifiers held");
+        C(KeyCombo.Parse("ctrl+;") is [0x11, 0xBA] && KeyCombo.Describe("ctrl+printscreen") == "Ctrl + Print Screen" && KeyCombo.Parse("ctrl+=") is [0x11, 0xBB], "keys: signs and Print Screen in a combination too");
+        C(KeyTrigger.Format(0x50, KeyTrigger.Ctrl | KeyTrigger.Alt) == "ctrl+alt+p" && KeyTrigger.Format(0x2C, 0) == "printscreen" && KeyTrigger.Format(0x31, 0) == "1"
+          && KeyTrigger.Format(0xA3, 0) == "rctrl" && KeyTrigger.Format(0x2C, KeyTrigger.Ctrl) == "ctrl+printscreen", "button key: kept in small letters, the modifiers in a fixed order (ctrl, alt, shift, win)");
+
+        // a macro of the list of commands
+        var macro = Macro.Parse("# a comment\r\nctrl+shift+m\r\n\r\nsleep 500\r\ntext: Привет\r\nopen notepad\r\nenter\r\n");
+        C(macro.Problem is null && macro.Steps.Count == 5 && macro.Steps[0] is { Kind: MacroStepKind.Keys, Keys: [0x11, 0x10, 0x4D] } && macro.Steps[1] is { Kind: MacroStepKind.Pause, Milliseconds: 500 }
+          && macro.Steps[2] is { Kind: MacroStepKind.Text, Text: "Привет" } && macro.Steps[3] is { Kind: MacroStepKind.Open, Text: "notepad" } && macro.Steps[4] is { Kind: MacroStepKind.Keys, Keys: [0x0D] },
+            "macro: read step by step (keys, a pause, text, a program, Enter; comments and empty lines left out)");
+        var bad = Macro.Parse("ctrl+shift+m\nbanana\n");
+        C(bad.Steps is null && bad.Problem == "line" && bad.BadLine == 2 && Macro.Parse("sleep 70000").Problem == "line" && Macro.Parse("sleep soon").Problem == "line"
+          && Macro.Parse("text").Problem == "line" && Macro.Parse("open ").Problem == "line" && Macro.Parse("").Steps is { Count: 0 }, "macro: a line that is not understood names its number; nothing is a macro without steps");
+        C(Macro.Parse(string.Join("\n", Enumerable.Repeat("enter", Macro.MaxSteps + 1))).Problem == "many" && Macro.Parse(string.Join("\n", Enumerable.Repeat("enter", Macro.MaxSteps))).Steps is { Count: Macro.MaxSteps },
+            "macro: more than fifty steps are refused, fifty are taken");
+        var calls = new List<string>();
+        var steps = new MacroStep[]
+        {
+            new(MacroStepKind.Keys, Keys: [0x11, 0x43]), new(MacroStepKind.Pause, Milliseconds: 100), new(MacroStepKind.Text, Text: "hi"), new(MacroStepKind.Open, Text: "x"),
+        };
+        var ran = Macro.RunAsync(steps, keys => { calls.Add("keys " + string.Join(",", keys)); return true; }, text => { calls.Add("text " + text); return true; },
+            value => calls.Add("open " + value), ms => { calls.Add("pause " + ms); return Task.CompletedTask; }).GetAwaiter().GetResult();
+        C(ran && string.Join(" | ", calls) == "keys 17,67 | pause 60 | pause 100 | text hi | pause 60 | open x | pause 60", "macro: the steps run one after another, with a pause after the keys, the text and the program");
+        calls.Clear();
+        ran = Macro.RunAsync(steps, keys => { calls.Add("keys"); return false; }, text => { calls.Add("text"); return true; }, value => calls.Add("open"), ms => { calls.Add("pause"); return Task.CompletedTask; }).GetAwaiter().GetResult();
+        C(!ran && string.Join(" | ", calls) == "keys", "macro: a keystroke that could not be sent stops the macro, the steps after it do not run");
+
+        // the grid of squares of the quick menu
+        var standard = TileGrid.Place(Enumerable.Repeat((2, 1), 8).ToArray());
+        C(standard.Count == 8 && standard.Select(p => (p.Column, p.Row, p.Width, p.Height)).SequenceEqual(new (int, int, int, int)[] { (0, 0, 2, 1), (2, 0, 2, 1), (4, 0, 2, 1), (6, 0, 2, 1), (0, 1, 2, 1), (2, 1, 2, 1), (4, 1, 2, 1), (6, 1, 2, 1) }),
+            "grid: eight standard cells, four in a row");
+        var around = TileGrid.Place([(2, 1), (4, 2), (2, 1), (2, 1), (2, 1)]);
+        C(around.Count == 5 && around[1] == new TileGrid.Placement(2, 0, 4, 2) && around[2] == new TileGrid.Placement(6, 0, 2, 1) && around[3] == new TileGrid.Placement(0, 1, 2, 1) && around[4] == new TileGrid.Placement(6, 1, 2, 1),
+            "grid: the cells after a big one take the free squares around it, in order");
+        var clamped = TileGrid.Place([(9, 5), (0, 0), (1, 1)]);
+        C(clamped.Count == 3 && clamped[0] == new TileGrid.Placement(0, 0, 8, 3) && clamped[1] == new TileGrid.Placement(0, 3, 1, 1) && clamped[2] == new TileGrid.Placement(1, 3, 1, 1), "grid: a size out of the bounds comes back into them (8x3 at most, 1x1 at least)");
+        C(TileGrid.SizeOf(1) == 62 && TileGrid.SizeOf(2) == 132 && TileGrid.SizeOf(8) == 552 && TileGrid.Place([]).Count == 0 && TileGrid.Place(Enumerable.Repeat((1, 1), 60).ToArray()).Count == TileGrid.MaxCells,
+            "grid: the sizes in the units of the menu; nothing and more than the menu holds");
+
+        // the router of the keyboard: the buttons act and are swallowed, every other key passes
+        {
+            var clock = DateTimeOffset.UnixEpoch;
+            var intents = new List<HotkeyIntent>();
+            var grammar = new HotkeyProcessor(() => clock, (_, _) => { }, () => false);
+            grammar.Intent += intents.Add;
+            var buttons = new List<KeyboardButton>
+            {
+                new() { Keys = "printscreen", Action = MouseAction.DictateHold },
+                new() { Keys = "f9", Action = MouseAction.PasteLast },
+                new() { Keys = "ctrl+alt+p", Action = MouseAction.Command },
+                new() { Keys = "x", Action = MouseAction.Disabled },
+                new() { Keys = "rctrl", Action = MouseAction.DictateRussian },
+            };
+            ushort held = 0;
+            var performed = new List<string>();
+            var state = new DictationState(DictationStateKind.Idle);
+            var cancels = 0;
+            var router = new KeyboardRouter(grammar, () => buttons, () => held, b => performed.Add(b.Keys), () => state, _ => cancels++);
+            C(router.OnKey(false, 0x2C) && intents.SequenceEqual([HotkeyIntent.Begin]), "keyboard: Print Screen is a button of dictation and is swallowed");
+            C(router.OnKey(false, 0x2C) && intents.Count == 1, "keyboard: the key repeating while it is held begins nothing a second time");
+            clock += TimeSpan.FromSeconds(1);
+            C(router.OnKey(true, 0x2C) && intents.SequenceEqual([HotkeyIntent.Begin, HotkeyIntent.Finalize]), "keyboard: Print Screen let go — the dictation is finished");
+            intents.Clear();
+            C(router.OnKey(false, 0x78) && performed.SequenceEqual(["f9"]), "keyboard: a button of another work does it when the key goes down");
+            C(router.OnKey(false, 0x78) && router.OnKey(true, 0x78) && performed.Count == 1, "keyboard: the repeat and the release of that key change nothing and are swallowed");
+            C(!router.OnKey(false, 0x50) && performed.Count == 1, "keyboard: P without its modifiers is no button and passes on");
+            held = KeyTrigger.Ctrl | KeyTrigger.Alt;
+            C(router.OnKey(false, 0x50) && performed.SequenceEqual(["f9", "ctrl+alt+p"]) && router.OnKey(true, 0x50), "keyboard: Ctrl + Alt + P is the button and is swallowed with its release");
+            held = 0;
+            C(!router.OnKey(false, 0x58), "keyboard: a button set to «nothing» passes on");
+            held = KeyTrigger.Ctrl;                          // the system may already count the key itself as held
+            C(router.OnKey(false, 0xA3) && intents.SequenceEqual([HotkeyIntent.Begin]) && router.OnKey(true, 0xA3), "keyboard: the right Ctrl alone is a button, with or without the system counting it as held");
+            intents.Clear();
+            held = 0;
+            C(!router.OnKey(false, 0x1B) && cancels == 0, "keyboard: Esc with no dictation cancels nothing and passes on");
+            state = new DictationState(DictationStateKind.Recording);
+            C(!router.OnKey(false, 0x1B) && cancels == 1, "keyboard: Esc cancels a dictation begun with the mouse and passes on");
+            state = new DictationState(DictationStateKind.Idle);
+            C(router.OnKey(false, 0x2C), "keyboard: Print Screen held again");
+            C(router.OnKey(false, 0x20) && grammar.CurrentPhase == HotkeyProcessor.Phase.Locked, "keyboard: Space while the key is held locks the hands-free mode");
+            C(!router.OnKey(true, 0x2C), "keyboard: the key let go while locked passes its release on");
+            C(router.OnKey(false, 0x2C) && intents[^1] == HotkeyIntent.Finalize && router.OnKey(true, 0x2C), "keyboard: the key pressed once more ends the locked dictation");
+            // the page waits for a key: the next key is given to it and swallowed — Print Screen takes no picture
+            (ushort, ushort)? got = null;
+            router.Captured = (vk, modifiers) => { got = (vk, modifiers); return true; };
+            C(router.OnKey(false, 0x2C) && got == (0x2C, 0) && router.Captured is null && router.OnKey(true, 0x2C), "keyboard: a page waiting for a key gets Print Screen; the screen is not taken");
+            intents.Clear();
+            got = null;
+            router.Captured = (vk, modifiers) => { got = (vk, modifiers); return true; };
+            C(router.OnKey(false, 0xA2) && got is null && router.OnKey(false, 0x50) && got == (0x50, KeyTrigger.Ctrl) && router.Captured is null, "keyboard: a page waiting gets the key with the modifiers pressed since");
+            C(router.OnKey(true, 0xA2) && intents.Count == 0 && performed.Count == 2, "keyboard: the modifier let go after the key was taken comes up without reaching the program and is nobody's button");
+            got = null;
+            router.Captured = (vk, modifiers) => { got = (vk, modifiers); return true; };
+            C(router.OnKey(false, 0xA3) && got is null && router.OnKey(true, 0xA3) && got == (0xA3, 0) && router.Captured is null, "keyboard: a modifier pressed alone and let go is the key the page gets");
+            got = null;
+            router.Captured = (vk, modifiers) => { got = (vk, modifiers); return true; };
+            router.OnKey(false, 0xA2);                       // Ctrl pressed on the watch, and the page stops waiting before any key
+            got = null;
+            router.Captured = (vk, modifiers) => { got = (vk, modifiers); return true; };
+            C(router.OnKey(false, 0x50) && got == (0x50, 0), "keyboard: a new wait does not remember the modifiers of the one before");
+            C(router.OnKey(true, 0x50) && router.OnKey(true, 0xA2), "keyboard: what went down on the watch of a page comes up without reaching the program");
+            C(intents.Count == 0, "keyboard: nothing was begun while a page waited");
+        }
+
+        // what a button of the menu is named by, and that «Своя команда» is no dictation
+        C(SettingsStore.Slot(MouseKey.Primary, MouseGesture.HoldDown) == "PrimaryHold" && SettingsStore.Slot(MouseKey.Secondary, MouseGesture.DoubleClick) == "SecondaryDoubleClick"
+          && SettingsStore.Slot(MouseKey.Primary, MouseGesture.HoldUp) == "PrimaryHold" && SettingsStore.Slot(MouseKey.Keyboard, MouseGesture.Click) == "", "buttons: every button of the mouse has its name in the table of commands");
+        C(!MouseAction.Command.IsDictation() && QuickCommandKind.Macro.Description() == "Макрос — шаги по строкам", "buttons: «Своя команда» is no dictation; the macro is a kind of command");
+        var twoCommands = new List<QuickCommand> { new() { Id = "a", Kind = QuickCommandKind.Keys, Value = "ctrl+m" }, new() { Id = "b", Kind = QuickCommandKind.Open, Label = "Блокнот" } };
+        C(QuickCells.Candidates(twoCommands).Count == 9 && QuickCells.Candidates(twoCommands)[7].Item == "cmd:a" && QuickCells.Candidates(twoCommands)[8].Name == "Блокнот"
+          && QuickCells.CommandName(twoCommands[0]) == Text.T("Нажать клавиши"), "menu: the standard cells and the commands of the list are what a cell can do");
+        C(QuickCells.CellName(new QuickCell { Item = "cmd:a" }, twoCommands) == Text.T("Нажать клавиши") && QuickCells.CellName(new QuickCell { Item = "cmd:b" }, twoCommands) == "Блокнот"
+          && QuickCells.CellName(new QuickCell { Item = QuickCells.History }, twoCommands) == Text.T("История") && QuickCells.CellName(new QuickCell { Item = QuickCells.History, Label = "Журнал" }, twoCommands) == "Журнал"
+          && QuickCells.CellName(new QuickCell { Item = "cmd:gone" }, twoCommands) == Text.T("Своя команда"), "menu: a cell is named by its own name, else by what it does");
+
+        // the settings of 0.1.26 and before: one hot key and one own cell, no lists
+        var oldFile = Path.Combine(Path.GetTempPath(), "aimouse-checks-settings-old-" + Guid.NewGuid().ToString("N") + ".json");
+        File.WriteAllText(oldFile, """{"keyboardHotkeyEnabled":true,"hotkeyKey":3,"customCommand":{"kind":1,"label":"Мой текст","value":"Привет"},"buttons":{"secondaryClick":5}}""");
+        var upgraded = new SettingsStore(oldFile);
+        C(upgraded.Value.KeyboardButtons is [{ Keys: "scrolllock", Action: MouseAction.DictateHold }] && upgraded.Value.Commands is [{ Id: "custom", Kind: QuickCommandKind.Text, Label: "Мой текст", Value: "Привет" }]
+          && upgraded.Value.MenuCells is { Count: 8 } && upgraded.Value.MenuCells[7].Item == "cmd:custom" && upgraded.Value.MenuCells[0].Item == QuickCells.MouseMic && upgraded.Value.MenuCells[0].Width == 2
+          && upgraded.Value.MenuCells[0].Height == 1 && upgraded.Value.Buttons.SecondaryClick == MouseAction.PressEnter,
+            "settings: the hot key, the own cell and the buttons of the old versions become the lists");
+        upgraded.Save();
+        var upgradedAgain = new SettingsStore(oldFile);
+        C(upgradedAgain.Value.MenuCells is { Count: 8 } && upgradedAgain.Value.Commands is { Count: 1 } && upgradedAgain.Value.Commands[0].Id == "custom" && upgradedAgain.Value.KeyboardButtons is { Count: 1 },
+            "settings: the lists are kept as they are — not made a second time");
+        upgradedAgain.Value.MenuCells!.Clear();
+        upgradedAgain.Save();
+        C(new SettingsStore(oldFile).Value.MenuCells is { Count: 0 } && new SettingsStore(oldFile).Value.Commands is { Count: 1 }, "settings: a menu emptied by the user stays empty");
+        File.Delete(oldFile);
+        File.WriteAllText(oldFile, """{"hotkeyKey":2}""");
+        C(new SettingsStore(oldFile).Value.KeyboardButtons is { Count: 0 } && new SettingsStore(oldFile).Value.MenuCells is { Count: 7 } && new SettingsStore(oldFile).Value.Commands is { Count: 0 },
+            "settings: the old versions with no hot key and no own cell get the seven standard cells and empty lists");
+        File.Delete(oldFile);
+        var listFile = Path.Combine(Path.GetTempPath(), "aimouse-checks-settings-lists-" + Guid.NewGuid().ToString("N") + ".json");
+        var listStore = new SettingsStore(listFile);
+        listStore.Value.KeyboardButtons = [new KeyboardButton { Keys = "ctrl+alt+p", Action = MouseAction.Command, CommandId = "c1" }];
+        listStore.Value.Commands = [new QuickCommand { Id = "c1", Kind = QuickCommandKind.Macro, Value = "enter\nsleep 100" }];
+        listStore.Value.MenuCells = [new QuickCell { Item = "cmd:c1", Width = 4, Height = 2, Label = "Свой" }];
+        listStore.Value.ButtonCommands["PrimaryHold"] = "c1";
+        listStore.Save();
+        var listBack = new SettingsStore(listFile).Value;
+        C(listBack.KeyboardButtons is [{ Keys: "ctrl+alt+p", Action: MouseAction.Command, CommandId: "c1" }] && listBack.Commands is [{ Id: "c1", Kind: QuickCommandKind.Macro, Value: "enter\nsleep 100" }]
+          && listBack.MenuCells is [{ Item: "cmd:c1", Width: 4, Height: 2, Label: "Свой" }] && listBack.ButtonCommands.TryGetValue("PrimaryHold", out var ofHold) && ofHold == "c1",
+            "settings: the buttons of the keyboard, the commands, the cells and the table of commands round trip");
+        File.Delete(listFile);
 
         var ring = new PcmRing(8);
         C(ring.Write([1, 2, 3, 4]) == 0 && ring.Count == 4, "ring: written");
@@ -4099,6 +4271,48 @@ public static class Program
         C(values.GetValueOrDefault("badge") == "LOCAL", $"with the local engine the badge of the pill says LOCAL («{values.GetValueOrDefault("badge")}»)");
         // Until 0.1.24 every probe copy put its icon into the tray for its few seconds: the user saw it appear and vanish.
         C(values.GetValueOrDefault("tray-icon") == "False", $"the probe copy leaves no icon in the tray (created: {values.GetValueOrDefault("tray-icon")})");
+        try { Directory.Delete(data, true); } catch { }
+        return _failed == failedBefore ? 0 : 1;
+    }
+
+    /// <summary>The page «Мышь и кнопки» lives through its real controls in a copy of the program whose window is never shown
+    /// (0.1.27): a keyboard button is added from the page's wait for a key — Print Screen — and given another work, a command
+    /// is added, made a macro and given to that button and to a button of the mouse, and taken away from everything; one key is
+    /// one button; leaving the page ends the wait. Nothing is shown on the screen; the hook of the copy is passive, so no key of
+    /// the user is touched.</summary>
+    private static async Task<int> ButtonsPageAsync(string exe)
+    {
+        if (!File.Exists(exe))
+        {
+            Console.WriteLine($"FAIL no app at {exe}");
+            _failed++;
+            return 1;
+        }
+        var data = Path.Combine(Path.GetTempPath(), "aimouse-buttons-page-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(data);
+        var report = Path.Combine(data, "page.txt");
+        using var copy = StartDemo(exe, $"--shots --buttons-probe \"{report}\"", data);
+        using var watch = new WindowWatch(copy);        // nothing of the copy may stand on the screen while it lives
+        var ended = await RunDemo(copy);
+        WatchNothing(watch, "buttons page");
+        var text = File.Exists(report) ? File.ReadAllText(report).Trim() : "";
+        Console.WriteLine($"     the copy says: {(text.Length > 0 ? OneLine(text.Split('\n')[0]) : "nothing (no result file)")}");
+        var failedBefore = _failed;
+        Check(ended && copy.ExitCode == 0, $"buttons page: the copy ends by itself with the code of its report ({copy.ExitCode})");
+        foreach (var line in text.Split('\n').Select(l => l.TrimEnd('\r')).Skip(1))
+            Check(line.StartsWith("ok"), "buttons page: " + line);
+
+        // The picture of the lower cards of the page (the `settings-buttons.png` of the README) with sample content: drawn without a
+        // window, and the copy ends with the code 0 only if the picture is whole — the margin on the left of the cards and the one
+        // on the right are the same (a brush without a view box once stretched such a picture from the left by 2,6 %).
+        var shots = Path.Combine(data, "shots");
+        using var picture = StartDemo(exe, $"--shots --lang en --render \"{shots}\" --settings mouse --render-part buttons --buttons-sample", data);
+        using var pictureWatch = new WindowWatch(picture);      // nothing of this copy may stand on the screen either
+        var pictureEnded = await RunDemo(picture);
+        WatchNothing(pictureWatch, "buttons page picture");
+        var image = Path.Combine(shots, "mouse-buttons.png");
+        var drawn = File.Exists(image) && new FileInfo(image).Length > 10_000;
+        Check(pictureEnded && picture.ExitCode == 0 && drawn, $"buttons page picture: the lower cards are drawn with sample content, the picture is whole and the copy ends by itself with the code 0 ({(drawn ? "drawn" : "no picture")}, exit {picture.ExitCode})");
         try { Directory.Delete(data, true); } catch { }
         return _failed == failedBefore ? 0 : 1;
     }

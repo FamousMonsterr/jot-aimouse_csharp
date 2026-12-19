@@ -1,5 +1,6 @@
 using AiMouseDictation.App.QuickMenu;
 using AiMouseDictation.Core.History;
+using AiMouseDictation.Core.Storage;
 using static AiMouseDictation.Core.Localization.Text;
 
 namespace AiMouseDictation.App.Platform;
@@ -22,6 +23,16 @@ public static class SampleData
         new(T("Откуда звук"), T("мышь"), () => { }),
         new(T("Настройки"), "", () => { }),
         new(T("Своя команда"), T("назначить"), () => { }),
+    ];
+
+    /// <summary>Commands for the picture of the page «Mouse & buttons» (`--buttons-sample`): one of every kind. They are
+    /// never run: the copy of a screenshot session has no buttons to run them from, and it ends after the picture.</summary>
+    public static List<QuickCommand> Commands() =>
+    [
+        new() { Kind = QuickCommandKind.Text, Label = T("Подпись"), Value = T("С уважением,") + Environment.NewLine + T("Иван Петров") },
+        new() { Kind = QuickCommandKind.Keys, Label = T("Выключить звук"), Value = "mute" },
+        new() { Kind = QuickCommandKind.Open, Label = T("Блокнот"), Value = "notepad" },
+        new() { Kind = QuickCommandKind.Macro, Label = T("Печать"), Value = "ctrl+p" + Environment.NewLine + "sleep 400" + Environment.NewLine + "enter" },
     ];
 
     /// <summary>What the pill shows while the user is still speaking, and once the phrase is complete.</summary>

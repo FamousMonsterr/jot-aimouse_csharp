@@ -101,6 +101,20 @@ public static class Ui
         return grid;
     }
 
+    /// <summary>Text on the left, as long as it is, and a control that takes the rest of the row (a field of any length).</summary>
+    public static Grid Fill(UIElement left, UIElement right)
+    {
+        var grid = new Grid { Margin = new Thickness(0, JotUI.Xs, 0, JotUI.Xs) };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(JotUI.S) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition());
+        Grid.SetColumn(left, 0);
+        Grid.SetColumn(right, 2);
+        grid.Children.Add(left);
+        grid.Children.Add(right);
+        return grid;
+    }
+
     public static CheckBox Toggle(string header, bool isChecked, Action<bool> changed)
     {
         var toggle = new CheckBox { Content = header, IsChecked = isChecked, FontSize = JotUI.Body, VerticalContentAlignment = VerticalAlignment.Center };
