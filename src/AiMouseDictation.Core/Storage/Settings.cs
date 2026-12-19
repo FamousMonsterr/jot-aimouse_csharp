@@ -28,6 +28,7 @@ public enum MouseAction
     [System.ComponentModel.Description("Отменить диктовку")] Cancel,
     [System.ComponentModel.Description("Меню последних фраз (вставка)")] QuickPaste,
     [System.ComponentModel.Description("Своя команда")] Command,
+    [System.ComponentModel.Description("Снимок экрана (Print Screen)")] Screenshot,
 }
 
 public static class MouseActionExtensions
@@ -132,6 +133,10 @@ public static class QuickCells
 {
     public const string MouseMic = "mic", HandsFree = "handsfree", PasteLast = "pastelast", History = "history", Language = "language",
         Source = "source", Settings = "settings";
+    /// <summary>A cell the menu does not have at first but can be given: Print Screen — the screen goes onto the clipboard (0.1.29).</summary>
+    public const string Screenshot = "screenshot";
+    /// <summary>The standard cells that are not in the menu at first.</summary>
+    public static readonly string[] Optional = [Screenshot];
     public const string CommandPrefix = "cmd:";
     public static readonly string[] Standard = [MouseMic, HandsFree, PasteLast, History, Language, Source, Settings];
 
@@ -152,13 +157,14 @@ public static class QuickCells
         Language => T("Язык"),
         Source => T("Откуда звук"),
         Settings => T("Настройки"),
+        Screenshot => T("Снимок экрана"),
         _ => IsCommand(item) ? T("Своя команда") : T("Пустая ячейка"),
     };
 
     /// <summary>What can be chosen for a cell: the standard commands and the commands of the list (their ids, named).</summary>
     public static List<(string Item, string Name)> Candidates(IReadOnlyList<QuickCommand> commands)
     {
-        var list = Standard.Select(item => (item, ItemName(item))).ToList();
+        var list = Standard.Concat(Optional).Select(item => (item, ItemName(item))).ToList();
         list.AddRange(commands.Select(c => (OfCommand(c.Id), CommandName(c))));
         return list;
     }

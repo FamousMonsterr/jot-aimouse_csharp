@@ -329,7 +329,7 @@ public static class Program
           && SettingsStore.Slot(MouseKey.Primary, MouseGesture.HoldUp) == "PrimaryHold" && SettingsStore.Slot(MouseKey.Keyboard, MouseGesture.Click) == "", "buttons: every button of the mouse has its name in the table of commands");
         C(!MouseAction.Command.IsDictation() && QuickCommandKind.Macro.Description() == "Макрос — шаги по строкам", "buttons: «Своя команда» is no dictation; the macro is a kind of command");
         var twoCommands = new List<QuickCommand> { new() { Id = "a", Kind = QuickCommandKind.Keys, Value = "ctrl+m" }, new() { Id = "b", Kind = QuickCommandKind.Open, Label = "Блокнот" } };
-        C(QuickCells.Candidates(twoCommands).Count == 9 && QuickCells.Candidates(twoCommands)[7].Item == "cmd:a" && QuickCells.Candidates(twoCommands)[8].Name == "Блокнот"
+        C(QuickCells.Candidates(twoCommands).Count == 10 && QuickCells.Candidates(twoCommands)[7].Item == QuickCells.Screenshot && QuickCells.Candidates(twoCommands)[8].Item == "cmd:a" && QuickCells.Candidates(twoCommands)[9].Name == "Блокнот"
           && QuickCells.CommandName(twoCommands[0]) == Text.T("Нажать клавиши"), "menu: the standard cells and the commands of the list are what a cell can do");
         C(QuickCells.CellName(new QuickCell { Item = "cmd:a" }, twoCommands) == Text.T("Нажать клавиши") && QuickCells.CellName(new QuickCell { Item = "cmd:b" }, twoCommands) == "Блокнот"
           && QuickCells.CellName(new QuickCell { Item = QuickCells.History }, twoCommands) == Text.T("История") && QuickCells.CellName(new QuickCell { Item = QuickCells.History, Label = "Журнал" }, twoCommands) == "Журнал"
@@ -354,6 +354,26 @@ public static class Program
         File.WriteAllText(oldFile, """{"hotkeyKey":2}""");
         C(new SettingsStore(oldFile).Value.KeyboardButtons is { Count: 0 } && new SettingsStore(oldFile).Value.MenuCells is { Count: 7 } && new SettingsStore(oldFile).Value.Commands is { Count: 0 },
             "settings: the old versions with no hot key and no own cell get the seven standard cells and empty lists");
+
+        // the screenshot (0.1.29): a work of its own, a cell the menu can be given, and the click on the pill that stays a click
+        C(Enum.GetValues<MouseAction>() is { Length: var workCount } && workCount > 1 && Enum.GetValues<MouseAction>()[^1] == MouseAction.Screenshot && !MouseAction.Screenshot.IsDictation()
+          && QuickCells.ItemName(QuickCells.Screenshot) == Text.T("Снимок экрана")
+          && QuickCells.Candidates([]).Skip(QuickCells.Standard.Length).First() == (QuickCells.Screenshot, Text.T("Снимок экрана"))
+          && !QuickCells.StandardCells().Any(c => c.Item == QuickCells.Screenshot),
+            "quick menu: Screenshot is a cell that can be added and is not in the menu at first; the work is the last of the list and no dictation");
+        var shots = 0;
+        var shotsHandler = new AiMouseDictation.Core.Mouse.MouseActionHandler(coordinator: null!, insertion: null!, quickPaste: null, screenshot: () => shots++);
+        shotsHandler.Handle(MouseKey.Primary, MouseAction.Screenshot, MouseGesture.Click);
+        shotsHandler.Handle(MouseKey.Secondary, MouseAction.Screenshot, MouseGesture.HoldDown);
+        shotsHandler.Handle(MouseKey.Secondary, MouseAction.Screenshot, MouseGesture.HoldUp);
+        C(shots == 2, "screenshot: done on a click and on the start of a hold, not on the end of it");
+        C(!AiMouseDictation.Core.Pill.PillClick.Moved(5, 2, 3, 3, 4, 4) && !AiMouseDictation.Core.Pill.PillClick.Moved(17, 0, 3, 3, 4, 4)
+          && AiMouseDictation.Core.Pill.PillClick.Moved(18, 0, 3, 3, 4, 4) && !AiMouseDictation.Core.Pill.PillClick.Moved(5, 0, 1, 1, 4, 4)
+          && AiMouseDictation.Core.Pill.PillClick.Moved(6, 0, 1, 1, 4, 4) && AiMouseDictation.Core.Pill.PillClick.Moved(0, -19, 3, 3, 4, 4),
+            "pill: a press stays a click while the pointer keeps within 6 DIPs — counted in the pixels of the screen, whatever the scale (at 300 % three of four presses of the user on Stop were taken for a drag)");
+        C(AiMouseDictation.Core.Storage.ProbeCopy.IsQuiet(["app.exe", "--shots", "--buttons-probe", "out.txt"]) && AiMouseDictation.Core.Storage.ProbeCopy.IsQuiet(["app.exe", "--demo-quickmenu"])
+          && !AiMouseDictation.Core.Storage.ProbeCopy.IsQuiet(["app.exe"]),
+            "probe copy: a copy of the checks or of the pictures shows no error box; the working copy shows one");
         File.Delete(oldFile);
         var listFile = Path.Combine(Path.GetTempPath(), "aimouse-checks-settings-lists-" + Guid.NewGuid().ToString("N") + ".json");
         var listStore = new SettingsStore(listFile);

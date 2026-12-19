@@ -155,6 +155,38 @@ public static class Ui
         return combo;
     }
 
+    /// <summary>A list as wide as its longest line: nothing is cut off (the works of a button have long names), and lists
+    /// with the same lines are as wide as each other. Measured in the font of the list.</summary>
+    public static ComboBox ComboFit<T>(IReadOnlyList<T> items, T current, Action<T> changed, Func<T, string> describe, double minWidth = 150)
+    {
+        var combo = Combo(items, current, changed, describe, width: double.NaN);
+        double widest = 0;
+        var typeface = new Typeface(SystemFonts.MessageFontFamily, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
+        foreach (var item in items)
+        {
+            var line = new FormattedText(describe(item) ?? "", System.Globalization.CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
+                typeface, JotUI.Body, Brushes.Black, 1.0);          // only the width is asked of it
+            widest = Math.Max(widest, line.Width);
+        }
+        combo.Width = Math.Max(minWidth, Math.Ceiling(widest) + 32);      // the longest line, the padding of the list and its arrow
+        return combo;
+    }
+
+    /// <summary>A field that takes the rest of the row, and a button after it (a field alone in a row takes the whole row).</summary>
+    public static Grid FieldAndButton(UIElement field, UIElement button)
+    {
+        var grid = new Grid { Margin = new Thickness(0, JotUI.Xs, 0, JotUI.Xs) };
+        grid.ColumnDefinitions.Add(new ColumnDefinition());
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        if (button is FrameworkElement element)
+            element.Margin = new Thickness(JotUI.Xs, JotUI.Xs, 0, 0);
+        Grid.SetColumn(field, 0);
+        Grid.SetColumn(button, 1);
+        grid.Children.Add(field);
+        grid.Children.Add(button);
+        return grid;
+    }
+
     public static Button Button(string text, Action onClick, bool primary = false, double width = 0)
     {
         var button = new Button

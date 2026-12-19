@@ -123,7 +123,7 @@ public sealed class MouseActionRouter(Func<MouseKey, MouseGesture, MouseAction> 
 }
 
 /// <summary>Executes mouse actions against the coordinator, keyboard and clipboard (Jot's routing rules).</summary>
-public sealed class MouseActionHandler(DictationCoordinator coordinator, IInsertionCoordinator insertion, Action? quickPaste = null)
+public sealed class MouseActionHandler(DictationCoordinator coordinator, IInsertionCoordinator insertion, Action? quickPaste = null, Action? screenshot = null)
 {
     public void Handle(MouseKey key, MouseAction action, MouseGesture gesture)
     {
@@ -144,7 +144,7 @@ public sealed class MouseActionHandler(DictationCoordinator coordinator, IInsert
                     case MouseAction.DictateEnglish:
                         coordinator.Handle(HotkeyIntent.Begin, new SessionLanguage("en"));
                         break;
-                    case MouseAction.PressEnter or MouseAction.PasteLast or MouseAction.CopySelection:
+                    case MouseAction.PressEnter or MouseAction.PasteLast or MouseAction.CopySelection or MouseAction.Screenshot:
                         Fire(action);           // as in Jot: these fire on hold start only
                         break;
                     case MouseAction.Cancel:
@@ -184,6 +184,9 @@ public sealed class MouseActionHandler(DictationCoordinator coordinator, IInsert
                 break;
             case MouseAction.CopySelection:
                 insertion.PressCopy();
+                break;
+            case MouseAction.Screenshot:
+                screenshot?.Invoke();
                 break;
             case MouseAction.QuickPaste:
                 quickPaste?.Invoke();

@@ -154,7 +154,11 @@ public static class Screenshots
         var right = Math.Min(whole.ActualWidth, Left(span.Last) + span.Last.RenderSize.Width + pad);
         var bottom = Math.Min(whole.ActualHeight, Top(span.Last) + span.Last.RenderSize.Height + gap);
         const int inside = 4;       // pixels: the lower edge of the card above and the upper edge of the card below stay out
-        var crop = new CroppedBitmap(page, new Int32Rect(Pixels(left), Pixels(top) + inside, Math.Max(1, Pixels(right - left)), Math.Max(1, Pixels(bottom - top) - 2 * inside)));
+        // The rectangle stays inside the picture whatever the layout: a card that begins at a fractional position (the
+        // navigation is as wide as its longest line since 0.1.29) made the two rounded widths one pixel too many together.
+        var x = Math.Clamp(Pixels(left), 0, page.PixelWidth - 1);
+        var y = Math.Clamp(Pixels(top) + inside, 0, page.PixelHeight - 1);
+        var crop = new CroppedBitmap(page, new Int32Rect(x, y, Math.Max(1, Math.Min(Pixels(right - left), page.PixelWidth - x)), Math.Max(1, Math.Min(Pixels(bottom - top) - 2 * inside, page.PixelHeight - y))));
         crop.Freeze();
         return crop;
     }

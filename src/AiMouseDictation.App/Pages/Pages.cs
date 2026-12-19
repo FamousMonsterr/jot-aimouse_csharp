@@ -302,7 +302,7 @@ public static class Pages
                 s.MenuCells = [.. QuickCells.StandardCells(), new QuickCell { Item = QuickCells.OfCommand(s.Commands[0].Id) }];
                 s.KeyboardButtons =
                 [
-                    new KeyboardButton { Keys = "printscreen", Action = MouseAction.ToggleHandsFree },                                         // Print Screen: hands-free dictation by a press — the button a key of the on-screen keyboard makes
+                    new KeyboardButton { Keys = "printscreen", Action = MouseAction.Screenshot },                                         // Print Screen: the work «Screenshot» — a key of the on-screen keyboard that takes the screen
                     new KeyboardButton { Keys = "f9", Action = MouseAction.Command, CommandId = s.Commands[2].Id },
                 ];
             }, nameof(AppSettings.Commands));
@@ -420,7 +420,7 @@ public static class Pages
             var list = S(ctx, s => (s.Commands ?? []).ToList());
             var ids = new List<string> { "" };
             ids.AddRange(list.Select(c => c.Id));
-            return Ui.Combo(ids, current ?? "", id => Set(ctx, s => set(s, id.Length == 0 ? null : id), nameof(AppSettings.ButtonCommands)),
+            return Ui.ComboFit(ids, current ?? "", id => Set(ctx, s => set(s, id.Length == 0 ? null : id), nameof(AppSettings.ButtonCommands)),
                 id => id.Length == 0 ? T("Не выбрана") : list.Where(c => c.Id == id).Select(CommandName).FirstOrDefault() ?? T("Своя команда"));
         }
         var buttonRows = new StackPanel();
@@ -428,11 +428,13 @@ public static class Pages
         {
             var action = slot.Get(S(ctx, s => s.Buttons));
             var slotName = SettingsStore.Slot(slot.Key, slot.Gesture);
-            buttonRows.Children.Add(Ui.Row(Ui.Text(slot.Title), Ui.Combo(Enum.GetValues<MouseAction>(), action, a =>
+            var work = Ui.ComboFit(Enum.GetValues<MouseAction>(), action, a =>
             {
                 Set(ctx, s => slot.Set(s.Buttons, a), "Buttons");
                 RebuildButtons();
-            }, a => T(a.Description()))));
+            }, a => T(a.Description()));
+            work.ToolTip = T("«Своя команда» берётся из списка команд ниже. Кнопку клавиатуры убирает крестик рядом с её клавишей; кнопке мыши назначается «Ничего».");
+            buttonRows.Children.Add(Ui.Row(Ui.Text(slot.Title, wrap: true), work));     // in a narrow window the label wraps, it is never cut
             if (action != MouseAction.Command)
                 return;
             var current = S(ctx, s => s.ButtonCommands.TryGetValue(slotName, out var id) ? id : null);
@@ -446,12 +448,15 @@ public static class Pages
         }
         var keyWaiting = Ui.Text("", JotUI.Label, wrap: true);
         var keyButtons = new Dictionary<string, Button>();       // the key buttons of the list by the id of their button: to show the one that was made
+        UIElement? keySectionRow = null;             // the row «Keyboard» with the button that adds a key
         var addKeyButton = Ui.Button(T("Добавить кнопку с клавиатуры"), () => { });
+        addKeyButton.ToolTip = T("Кнопка клавиатуры — любая клавиша или клавиша с Ctrl (можно с Shift). Экранная клавиатура Windows тоже годится. Пока клавиша назначена, программа в окне её не получает: Print Screen делает не снимок экрана, а то, что выбрано. «Диктовка (удерживать)»: удерживайте клавишу, говорите, отпустите — текст вставится.");
         addKeyButton.Click += (_, _) => CaptureKey(null);       // apart from the creation: the waiting itself changes the button
         void AddKeyRow(KeyboardButton button)
         {
             // The key is written on the button; a click on it waits for a new key.
-            var keyButton = Ui.Button(button.Keys.Length > 0 ? KeyTrigger.Describe(button.Keys) : T("Клавиша не задана"), () => CaptureKey(button), width: 200);
+            var keyButton = Ui.Button(button.Keys.Length > 0 ? KeyTrigger.Describe(button.Keys) : T("Клавиша не задана"), () => CaptureKey(button));
+            keyButton.ToolTip = T("Нажмите, чтобы назначить кнопке другую клавишу.");
             keyButtons[button.Id] = keyButton;
             var remove = Ui.Button("×", () =>
             {
@@ -460,12 +465,14 @@ public static class Pages
                 RebuildButtons();
             });
             remove.ToolTip = T("Убрать кнопку");
-            buttonRows.Children.Add(Ui.Row(Ui.Text(T("Клавиша")), Ui.Horizontal(keyButton, remove)));
-            buttonRows.Children.Add(Ui.Row(Ui.Text(T("Что делает")), Ui.Combo(Enum.GetValues<MouseAction>(), button.Action, a =>
+            // One row for a key, as for a button of the mouse: the key itself (a press on it gives it another key) with its cross, and what it does.
+            var work = Ui.ComboFit(Enum.GetValues<MouseAction>(), button.Action, a =>
             {
                 Set(ctx, s => (s.KeyboardButtons ?? []).First(b => b.Id == button.Id).Action = a, nameof(AppSettings.KeyboardButtons));
                 RebuildButtons();
-            }, a => T(a.Description()))));
+            }, a => T(a.Description()));
+            work.ToolTip = T("«Своя команда» берётся из списка команд ниже. Кнопку клавиатуры убирает крестик рядом с её клавишей; кнопке мыши назначается «Ничего».");
+            buttonRows.Children.Add(Ui.Row(Ui.Horizontal(keyButton, remove), work));
             if (button.Action != MouseAction.Command)
                 return;
             buttonRows.Children.Add(Ui.Row(Ui.Text("      " + T("Команда")), CommandPicker(button.CommandId, (s, id) => (s.KeyboardButtons ?? []).First(b => b.Id == button.Id).CommandId = id)));
@@ -565,20 +572,19 @@ public static class Pages
             keyButtons.Clear();
             foreach (var slot in slotList)
                 AddMouseRow(slot);
+            buttonRows.Children.Add(Ui.Line());
+            keySectionRow ??= Ui.Row(Ui.Text(T("Клавиатура")), Ui.Horizontal(addKeyButton));     // made once: the button may not get a second parent
+            buttonRows.Children.Add(keySectionRow);
             foreach (var button in S(ctx, s => (s.KeyboardButtons ?? []).ToList()))
                 AddKeyRow(button);
-            if (S(ctx, s => (s.KeyboardButtons ?? []).Count) == 0)
-                buttonRows.Children.Add(Ui.Subtitle(T("Клавиатурных кнопок нет.")));
         }
         RebuildButtons();
+        // As in Jot: rows of a label and a compact list, the long explanations in the hints, one sentence under the card.
         var buttonsCard = Ui.Card(T("Кнопки"),
-            Ui.Subtitle(T("Короткий щелчок голосовой кнопки переключает режим «без рук»; удержание всегда работает как «нажал — говорю, отпустил — вставилось». Двойной щелчок распознаётся по двум щелчкам подряд.")),
             buttonRows,
             keyWaiting,
-            addKeyButton,
-            Ui.Subtitle(T("Кнопка клавиатуры — любая клавиша или клавиша с Ctrl (можно с Shift). Экранная клавиатура Windows тоже годится. Пока клавиша назначена, программа в окне её не получает: Print Screen делает не снимок экрана, а то, что выбрано. «Диктовка (удерживать)»: удерживайте клавишу, говорите, отпустите — текст вставится.")),
             Ui.Row(Ui.Text(T("Двойное нажатие — режим без рук")), Ui.Toggle("", S(ctx, s => s.DoubleTapLock), v => Set(ctx, s => s.DoubleTapLock = v, nameof(AppSettings.DoubleTapLock)))),
-            Ui.Subtitle(T("«Своя команда» берётся из списка команд ниже. Кнопку клавиатуры убирает крестик рядом с её клавишей; кнопке мыши назначается «Ничего».")));
+            Ui.Subtitle(T("Короткий щелчок голосовой кнопки переключает режим «без рук»; удержание всегда работает как «нажал — говорю, отпустил — вставилось». Двойной щелчок распознаётся по двум щелчкам подряд.")));
 
         // ---- the commands of the user's own list
         var commandRows = new StackPanel();
@@ -594,16 +600,53 @@ public static class Pages
             }
             var remove = Ui.Button("×", () => RemoveCommand(command));
             remove.ToolTip = T("Убрать команду");
-            commandRows.Children.Add(Ui.Row(name, Ui.Horizontal(
-                Ui.Combo(new[] { QuickCommandKind.Text, QuickCommandKind.Keys, QuickCommandKind.Open, QuickCommandKind.Macro }, command.Kind, k =>
-                {
-                    Set(ctx, s => (s.Commands ?? []).First(c => c.Id == command.Id).Kind = k, nameof(AppSettings.Commands));
-                    RebuildCommands();
-                }, k => T(k.Description())),
-                remove)));
-            commandRows.Children.Add(Ui.Fill(Ui.Text(command.Kind == QuickCommandKind.Macro ? T("Шаги макроса") : T("Текст, клавиши или адрес")), value));
+            var kind = Ui.ComboFit(new[] { QuickCommandKind.Text, QuickCommandKind.Keys, QuickCommandKind.Open, QuickCommandKind.Macro }, command.Kind, k =>
+            {
+                Set(ctx, s => (s.Commands ?? []).First(c => c.Id == command.Id).Kind = k, nameof(AppSettings.Commands));
+                RebuildCommands();
+            }, k => T(k.Description()));
+            commandRows.Children.Add(Ui.Row(name, Ui.Horizontal(kind, remove)));
+            value.ToolTip = T("Текст, клавиши или адрес");
+            if (command.Kind == QuickCommandKind.Keys)
+            {
+                // The keys are pressed, not typed: the user types on the on-screen keyboard, and its Print Screen takes a
+                // picture instead of writing «printscreen» (2026-12-19). The button takes the keys pressed — as for a button of the keyboard.
+                value.Width = double.NaN;
+                var record = Ui.Button(T("Нажать клавиши…"), () => RecordKeys(command));
+                record.ToolTip = T("Нажмите кнопку, затем — клавиши: они запишутся в команду (Print Screen с экранной клавиатуры тоже). Esc — отмена.");
+                commandRows.Children.Add(Ui.FieldAndButton(value, record));
+            }
+            else
+                commandRows.Children.Add(Ui.Fill(Ui.Text(command.Kind == QuickCommandKind.Macro ? T("Шаги макроса") : T("Текст, клавиши или адрес")), value));
             if (command.Kind == QuickCommandKind.Macro)
                 commandRows.Children.Add(Ui.Subtitle(T("Строка — шаг: клавиши (ctrl+shift+m, enter), sleep 500 (пауза в миллисекундах), text Привет (напечатать), open notepad (открыть программу или адрес).")));
+        }
+        // The keys of a command are pressed, not typed: the page waits for them as it does for the key of a button, and
+        // swallows them — Print Screen of the on-screen keyboard writes «printscreen» and takes no picture (0.1.29).
+        var commandWaiting = Ui.Text("", JotUI.Label, wrap: true);
+        void RecordKeys(QuickCommand command)
+        {
+            if (ctx.Keyboard is not { } hook)
+                return;
+            hook.Captured = (vk, modifiers, injected) =>
+            {
+                Application.Current.Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    hook.Captured = null;
+                    if (vk == 0x1B)
+                    {
+                        commandWaiting.Text = "";
+                        return;
+                    }
+                    var keys = KeyTrigger.Format(vk, modifiers);
+                    Set(ctx, s => (s.Commands ?? []).First(c => c.Id == command.Id).Value = keys, nameof(AppSettings.Commands));
+                    AiMouseDictation.Core.AppLog.Info($"command keys {KeyTrigger.Describe(keys)} taken" + (injected ? " (sent by a program — the on-screen keyboard)" : ""));
+                    RebuildCommands();
+                    commandWaiting.Text = T("Готово: {0}. Ячейка команды — в быстром меню; чтобы заменить клавиши, нажмите «Нажать клавиши…» ещё раз.", KeyTrigger.Describe(keys));
+                }));
+                return true;
+            };
+            commandWaiting.Text = T("Нажмите клавиши — Print Screen тоже годится, на обычной или на экранной клавиатуре. Esc — отмена.");
         }
         void RebuildCommands()
         {
@@ -650,13 +693,19 @@ public static class Pages
         var commandsCard = Ui.Card(T("Свои команды"),
             Ui.Subtitle(T("Команда — то, что может сделать любая кнопка или ячейка меню: вставить текст, нажать клавиши (комбинация вроде ctrl+shift+m), открыть ссылку или программу или выполнить макрос из шагов.")),
             commandRows,
-            Ui.Button(T("Добавить команду"), AddCommand));
+            commandWaiting,
+            Ui.Horizontal(Ui.Button(T("Добавить команду"), AddCommand)));
 
         // ---- the quick menu: its cells are widgets
+        // What the cells are and how they change is said by the hints of the two buttons, not by a paragraph over them.
+        var openMenu = Ui.Button(T("Открыть меню сейчас"), ctx.OpenQuickMenu);
+        openMenu.ToolTip = T("Меню открывается удержанием кнопки «Поиск». Его ячейки — как виджеты на сетке: правый клик по ячейке — что она делает, шире или уже, выше или ниже, убрать; «＋» в конце — добавить ячейку (стандартную или команду из списка).");
+        var standardCells = Ui.Button(T("Вернуть стандартные ячейки"), () =>
+            Set(ctx, s => s.MenuCells = QuickCells.StandardCells(), nameof(AppSettings.MenuCells)));
+        standardCells.ToolTip = T("Меню открывается удержанием кнопки «Поиск». Его ячейки — как виджеты на сетке: правый клик по ячейке — что она делает, шире или уже, выше или ниже, убрать; «＋» в конце — добавить ячейку (стандартную или команду из списка).");
         var menuCard = Ui.Card(T("Быстрое меню"),
-            Ui.Subtitle(T("Меню открывается удержанием кнопки «Поиск». Его ячейки — как виджеты на сетке: правый клик по ячейке — что она делает, шире или уже, выше или ниже, убрать; «＋» в конце — добавить ячейку (стандартную или команду из списка).")),
-            Ui.Horizontal(Ui.Button(T("Открыть меню сейчас"), ctx.OpenQuickMenu), Ui.Button(T("Вернуть стандартные ячейки"), () =>
-                Set(ctx, s => s.MenuCells = QuickCells.StandardCells(), nameof(AppSettings.MenuCells)))));
+            Ui.Subtitle(T("Меню открывается удержанием кнопки «Поиск». Ячейки — как виджеты на сетке: правый клик по ячейке меняет её, «＋» в конце добавляет.")),
+            Ui.Horizontal(openMenu, standardCells));
 
         Parts["buttons"] = (buttonsCard, menuCard);       // `--render-part buttons`: the picture of these cards
         var checkCard = Ui.Card(T("Проверка кнопок"), test, pills, last, keyPills, lastKey);
@@ -671,7 +720,6 @@ public static class Pages
         if (ButtonsSample && ctx.Tray.TestMode && S(ctx, s => s.KeyboardButtons?.FirstOrDefault(b => b.Keys == "printscreen")) is { } printScreen)
         {
             OnKeySeen(new AiMouseDictation.Core.Input.KeySeen(0x2C, true, printScreen, true, false));
-            keyWaiting.Text = SaidAbout(printScreen.Keys, printScreen.Action, fromScreen: true);
         }
         page.Unloaded += (_, _) => ctx.Keyboard?.Captured = null;      // the page is gone: no key is caught for it any more
         page.Unloaded += (_, _) => { if (ctx.Keyboard is { } keysGone) keysGone.Seen -= KeysSeen; };      // and no key is told to it
@@ -1198,7 +1246,7 @@ public static class Pages
             + " | pickers " + string.Join(" ; ", Commands().Select(c => c.SelectedIndex + " of " + c.Items.Count));
         // The lists of what a button does (ten works) and of what a command is (four kinds); the lists of commands begin with the empty choice.
         var command = Array.IndexOf(Enum.GetValues<MouseAction>(), MouseAction.Command);
-        List<ComboBox> Works() => All<ComboBox>().Where(c => c.Items.Count == command + 1).ToList();
+        List<ComboBox> Works() => All<ComboBox>().Where(c => c.Items.Count == Enum.GetValues<MouseAction>().Length).ToList();      // every list of the works, whatever is last
         List<ComboBox> Kinds() => All<ComboBox>().Where(c => c.Items.Count == 4).ToList();
         string Line(object item) => item.GetType().GetProperty("Description")?.GetValue(item)?.ToString() ?? item.ToString() ?? "";
         List<ComboBox> Commands() => All<ComboBox>().Where(c => c.Items.Count > 0 && Line(c.Items[0]!) == T("Не выбрана")).ToList();
@@ -1287,6 +1335,17 @@ public static class Pages
             Check(saidOfKey == T("Готово: {0} — {1}.", "Page Up", T(MouseAction.ToggleHandsFree.Description())) + T(" Клавиша пришла с экранной клавиатуры: её нажимают, а не удерживают — нажатие начинает диктовку «без рук», ещё одно нажатие заканчивает и вставляет текст. Другую работу выберите в строке кнопки."),
                 "the page says it is done — the key, the work of the button and how a key of the on-screen keyboard is used", saidOfKey);
             Check(ButtonTitled("Page Up") is { IsEnabled: true } && ButtonTitled(T("Добавить кнопку с клавиатуры")) is { IsEnabled: true }, "the new button «Page Up» is in the list, and the page takes the next key again");
+            // The keys of a command are taken by a press, as the key of a button is: Print Screen sent by a program writes «printscreen».
+            Press(ButtonTitled(T("Добавить команду")));
+            Check(All<Button>().Any(b => b.Content as string == T("Нажать клавиши…") && b.IsEnabled) && ctx.Settings.Read(s => (s.Commands ?? []).Any(c => c.Kind == QuickCommandKind.Keys)),
+                "a new command presses keys, and its row has the button that takes them", Held());
+            Press(All<Button>().Last(b => b.Content as string == T("Нажать клавиши…")));
+            Check(All<TextBlock>().Any(t => t.Text == T("Нажмите клавиши — Print Screen тоже годится, на обычной или на экранной клавиатуре. Esc — отмена.")), "the page says it waits for the keys of the command");
+            await Take(0x2C, 0, injected: true);             // Print Screen, sent by a program — the on-screen keyboard
+            var noted = ctx.Settings.Read(s => (s.Commands ?? []).ToList())[^1];
+            Check(noted.Kind == QuickCommandKind.Keys && noted.Value == "printscreen" && ctx.Settings.Read(s => (s.KeyboardButtons ?? []).Count) == 5
+                && All<TextBlock>().Any(t => t.Text == T("Готово: {0}. Ячейка команды — в быстром меню; чтобы заменить клавиши, нажмите «Нажать клавиши…» ещё раз.", "Print Screen")),
+                "Print Screen sent by a program is written into the command as its keys — no picture is taken, no button of the keyboard is made — and the page says it is done", Held() + " | " + noted.Value);
         }
         catch (Exception e)
         {

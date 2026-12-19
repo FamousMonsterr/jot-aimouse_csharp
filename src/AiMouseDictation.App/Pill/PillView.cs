@@ -918,7 +918,10 @@ public sealed class PillView : FrameworkElement
         if (state.Locked)
         {
             if (layer.Live)
-                _stopRect = new Rect(right - 32, centerY - 16, 32, 32);
+                // The press is taken on a field wider than the circle: at 300 % a press of the user landed 11 DIPs to the left of
+                // it, on the body of the pill, and did nothing (2026-12-19 15:11:52). The right end of the pill, its whole height,
+                // is Stop — a press there without movement has meant nothing else until now.
+                _stopRect = new Rect(right - PillHeight, pill.Top, PillHeight, pill.Height);
             dc.DrawEllipse(Theme.Primary, null, new Point(right - 16, centerY), 16, 16);
             dc.DrawRoundedRectangle(Theme.Get("Brush.OnPrimary"), null, new Rect(right - 21, centerY - 5, 10, 10), 2.5, 2.5);
             right -= 32 + JotUI.S;
@@ -1076,7 +1079,11 @@ public sealed class PillView : FrameworkElement
         var dy = sy - _pressScreen.Y;
         if (!_dragging)
         {
-            if (Math.Abs(dx) < SystemParameters.MinimumHorizontalDragDistance && Math.Abs(dy) < SystemParameters.MinimumVerticalDragDistance)
+            // The points of the screen are pixels, the system's drag distance is in DIPs: they are brought to one measure
+            // (PillClick). Until 0.1.29 they were compared as they were — at 300 % three of four presses of the user on Stop
+            // were taken for a drag of 1–3 DIPs (2026-12-19 14:42).
+            var dpi = VisualTreeHelper.GetDpi(this);
+            if (!AiMouseDictation.Core.Pill.PillClick.Moved(dx, dy, dpi.DpiScaleX, dpi.DpiScaleY, SystemParameters.MinimumHorizontalDragDistance, SystemParameters.MinimumVerticalDragDistance))
                 return;
             _dragging = true;
             Cursor = Cursors.SizeAll;

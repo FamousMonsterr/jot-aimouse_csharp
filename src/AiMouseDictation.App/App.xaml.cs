@@ -192,7 +192,7 @@ public partial class App : Application
         // The mouse as a microphone for other programs: its sound goes into a virtual audio cable; a dictation mutes it.
         var mouseMic = new MouseMicrophoneBridge(hub, settings, () => coordinator.State.IsActive);
         // Long press on the Search button: the quick menu with the quick commands and the latest phrases.
-        var handler = new MouseActionHandler(coordinator, insertion, () => Dispatcher.BeginInvoke(new Action(OpenQuickMenu)));
+        var handler = new MouseActionHandler(coordinator, insertion, () => Dispatcher.BeginInvoke(new Action(OpenQuickMenu)), TakeScreenshot);
         QuickMenuController? menu = null;
         void Route(MouseKey key, MouseAction action, MouseGesture gesture)
         {
@@ -759,6 +759,7 @@ public partial class App : Application
                     catch (Exception e)
                     {
                         AppLog.Error($"screenshot: could not draw {hiddenFile}", e);
+                        Environment.ExitCode = 1;           // tools/screenshots.ps1 refuses a picture of a copy that ended so
                     }
                     hiddenWindow.Close();
                     Shutdown();
@@ -986,6 +987,25 @@ public partial class App : Application
         return list;
     }
 
+    /// <summary>Print Screen, sent by the program: the screen goes onto the clipboard, as if the key was pressed. A moment
+    /// first — the menu or the pill that asked for it must be gone from the screen (0.1.29).</summary>
+    private void TakeScreenshot()
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(400));
+                var sent = AiMouseDictation.Core.Platform.KeyboardInput.SendCombo([0x2C]);
+                AppLog.Info($"screenshot: Print Screen {(sent ? "sent" : "NOT sent")}");
+            }
+            catch (Exception e)
+            {
+                AppLog.Error("screenshot", e);
+            }
+        });
+    }
+
     private void OpenQuickMenu()
     {
         try
@@ -1042,6 +1062,8 @@ public partial class App : Application
                     Width: cell.Width, Height: cell.Height);
             case QuickCells.Settings:
                 return new(name, "", () => ctx.OpenPage("general"), Width: cell.Width, Height: cell.Height);
+            case QuickCells.Screenshot:
+                return new(name, "Print Screen", TakeScreenshot, Width: cell.Width, Height: cell.Height);
             default:
                 return new(name, T("назначить"), () => ctx.OpenPage("mouse"), Width: cell.Width, Height: cell.Height);
         }
@@ -1557,7 +1579,9 @@ public partial class App : Application
     {
         AppLog.Error("unhandled", e.Exception);
         // Never a cascade of boxes: at most one per minute, the rest only goes to the log.
-        if (DateTime.UtcNow - _lastErrorBox > TimeSpan.FromMinutes(1))
+        // And a copy of the checks or of the pictures shows no box at all (ProbeCopy): the user sees every window, and the box
+        // stops the copy until somebody presses it — on 2026-12-19 at 15:10 one stood on the user's screen for 38 seconds.
+        if (!AiMouseDictation.Core.Storage.ProbeCopy.IsQuiet(Environment.GetCommandLineArgs()) && DateTime.UtcNow - _lastErrorBox > TimeSpan.FromMinutes(1))
         {
             _lastErrorBox = DateTime.UtcNow;
             MessageBox.Show(T("Произошла ошибка: ") + e.Exception.Message + Environment.NewLine + T("Подробности в журнале: ") + _ctx?.Paths.LogFile,
