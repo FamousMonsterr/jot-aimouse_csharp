@@ -28,12 +28,13 @@ $shots = @(
   # The cards of the page «Mouse & buttons» that sit below the fold — the buttons of the keyboard, the commands of the
   # user's own list, the quick menu — with sample content (a fresh data folder has nothing of the user's own to show).
   @{ Args = @("--settings", "mouse", "--render-part", "buttons", "--buttons-sample"); Files = @("mouse-buttons.png") },
+  @{ Args = @("--settings", "mouse", "--render-part", "check", "--buttons-sample"); Files = @("mouse-check.png") },
   @{ Args = @("--settings", "mic4apps"); Files = @("mic4apps.png") },
   @{ Args = @("--onboarding"); Files = @("setup-intro.png") },
   @{ Args = @("--onboarding", "2"); Files = @("setup-mouse.png") }
 )
 # The names under docs/screenshots: settings pages as "settings-<page>.png", the rest as they are.
-$names = @{ "history.png" = "settings-history.png"; "general.png" = "settings-general.png"; "dictation.png" = "settings-dictation.png"; "mouse.png" = "settings-mouse.png"; "mouse-buttons.png" = "settings-buttons.png"; "mic4apps.png" = "settings-mic4apps.png" }
+$names = @{ "history.png" = "settings-history.png"; "general.png" = "settings-general.png"; "dictation.png" = "settings-dictation.png"; "mouse.png" = "settings-mouse.png"; "mouse-buttons.png" = "settings-buttons.png"; "mouse-check.png" = "settings-check.png"; "mic4apps.png" = "settings-mic4apps.png" }
 try {
   foreach ($shot in $shots) {
     $arguments = @("--shots", "--lang", $Lang, "--render", "`"$render`"") + $shot.Args

@@ -302,7 +302,7 @@ public static class Pages
                 s.MenuCells = [.. QuickCells.StandardCells(), new QuickCell { Item = QuickCells.OfCommand(s.Commands[0].Id) }];
                 s.KeyboardButtons =
                 [
-                    new KeyboardButton { Keys = "printscreen" },                                         // Print Screen dictates while it is held
+                    new KeyboardButton { Keys = "printscreen", Action = MouseAction.ToggleHandsFree },                                         // Print Screen: hands-free dictation by a press — the button a key of the on-screen keyboard makes
                     new KeyboardButton { Keys = "f9", Action = MouseAction.Command, CommandId = s.Commands[2].Id },
                 ];
             }, nameof(AppSettings.Commands));
@@ -352,9 +352,30 @@ public static class Pages
             pillDouble.Background = ev.Gesture == MouseGesture.DoubleClick ? SystemColors.HighlightBrush : SystemColors.ControlBrush;
             pillHold.Background = ev.Gesture is MouseGesture.HoldDown or MouseGesture.HoldUp ? SystemColors.HighlightBrush : SystemColors.ControlBrush;
         });
+        // The keys of the keyboard in the same form (0.1.28): the last key, what becomes of it, and three marks — a button,
+        // not a button, sent by a program (the on-screen keyboard of Windows).
+        var lastKey = Ui.Text(T("Нажмите любую клавишу — на обычной или на экранной клавиатуре."), JotUI.Body, wrap: true);
+        var keyPills = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, JotUI.Xs, 0, JotUI.Xs) };
+        var pillKey = Pill(T("Кнопка")); var pillNoKey = Pill(T("Не кнопка")); var pillScreen = Pill(T("Экранная клавиатура"));
+        foreach (var p in new[] { pillKey, pillNoKey, pillScreen })
+            keyPills.Children.Add(p);
+        void OnKeySeen(AiMouseDictation.Core.Input.KeySeen key)
+        {
+            var name = KeyTrigger.Describe(key.Button?.Keys ?? KeyTrigger.Format(key.Vk, 0));
+            lastKey.Text = name + " · " + (key.Button is null ? T("не кнопка — идёт в программу") : T("кнопка: {0}", T(key.Button.Action.Description())))
+                + (key.Test ? T(" · проверка: не выполняется") : "");
+            pillKey.Background = key.Button is not null ? SystemColors.HighlightBrush : SystemColors.ControlBrush;
+            pillNoKey.Background = key.Button is null ? SystemColors.HighlightBrush : SystemColors.ControlBrush;
+            pillScreen.Background = key.Injected ? SystemColors.HighlightBrush : SystemColors.ControlBrush;
+        }
+        void KeysSeen(AiMouseDictation.Core.Input.KeySeen key) => Application.Current.Dispatcher.BeginInvoke(new Action(() => OnKeySeen(key)));
+        if (ctx.Keyboard is { } keysOfThePage)
+            keysOfThePage.Seen += KeysSeen;
         var test = Ui.Toggle(T("Проверять кнопки здесь (диктовка на время проверки приостанавливается)"), S(ctx, s => s.ButtonTestMode), v =>
         {
             ctx.Router.TestMode = v;
+            if (ctx.Keyboard is { } keysNow)
+                keysNow.TestMode = v;             // the same box: the keys of the buttons are told of here and not done
             Set(ctx, s => s.ButtonTestMode = v, nameof(AppSettings.ButtonTestMode));
         });
         var monitor = Ui.List(170);
@@ -424,12 +445,14 @@ public static class Pages
             })));
         }
         var keyWaiting = Ui.Text("", JotUI.Label, wrap: true);
+        var keyButtons = new Dictionary<string, Button>();       // the key buttons of the list by the id of their button: to show the one that was made
         var addKeyButton = Ui.Button(T("Добавить кнопку с клавиатуры"), () => { });
         addKeyButton.Click += (_, _) => CaptureKey(null);       // apart from the creation: the waiting itself changes the button
         void AddKeyRow(KeyboardButton button)
         {
             // The key is written on the button; a click on it waits for a new key.
             var keyButton = Ui.Button(button.Keys.Length > 0 ? KeyTrigger.Describe(button.Keys) : T("Клавиша не задана"), () => CaptureKey(button), width: 200);
+            keyButtons[button.Id] = keyButton;
             var remove = Ui.Button("×", () =>
             {
                 Set(ctx, s => (s.KeyboardButtons ?? []).RemoveAll(b => b.Id == button.Id), nameof(AppSettings.KeyboardButtons));
@@ -447,6 +470,12 @@ public static class Pages
                 return;
             buttonRows.Children.Add(Ui.Row(Ui.Text("      " + T("Команда")), CommandPicker(button.CommandId, (s, id) => (s.KeyboardButtons ?? []).First(b => b.Id == button.Id).CommandId = id)));
         }
+        // What is said under the buttons when a key is taken: the key, the work of the button and how to use it — for a key
+        // of the on-screen keyboard (it is tapped, not held) in so many words.
+        string SaidAbout(string keys, MouseAction work, bool fromScreen) =>
+            T("Готово: {0} — {1}.", KeyTrigger.Describe(keys), T(work.Description()))
+                + (work == MouseAction.DictateHold ? T(" Удерживайте клавишу, говорите, отпустите — текст вставится.") : "")
+                + (fromScreen ? T(" Клавиша пришла с экранной клавиатуры: её нажимают, а не удерживают — нажатие начинает диктовку «без рук», ещё одно нажатие заканчивает и вставляет текст. Другую работу выберите в строке кнопки.") : "");
         void CaptureKey(KeyboardButton? button)
         {
             if (ctx.Keyboard is not { } hook)
@@ -454,17 +483,24 @@ public static class Pages
             void Wait(string words)
             {
                 addKeyButton.IsEnabled = false;
+                // The wait is seen at once: the line takes the colour of the app, grows bold and says what to press.
                 keyWaiting.Text = words;
+                keyWaiting.FontWeight = FontWeights.SemiBold;
+                keyWaiting.SetResourceReference(TextBlock.ForegroundProperty, "Brush.Primary");
                 // The hook gives the next key to this page and swallows it: the window in front does not get it.
-                hook.Captured = (vk, modifiers) =>
+                hook.Captured = (vk, modifiers, injected) =>
                 {
                     Application.Current.Dispatcher.BeginInvoke(new Action(() =>
                     {
                         hook.Captured = null;
                         addKeyButton.IsEnabled = true;
-                        keyWaiting.Text = "";
+                        keyWaiting.FontWeight = FontWeights.Normal;
+                        keyWaiting.SetResourceReference(TextBlock.ForegroundProperty, "Brush.OnSurface");
                         if (vk == 0x1B)
+                        {
+                            keyWaiting.Text = "";
                             return;
+                        }
                         // Alt or Win in the combination is not taken. The hook swallows the key of the button alone; Alt and
                         // Win go on to the system, and for it they are let go without another key: a classic program puts the
                         // focus into its menu (and the letters typed after pull its commands), and Windows opens «Start».
@@ -472,14 +508,17 @@ public static class Pages
                         if ((modifiers & (KeyTrigger.Alt | KeyTrigger.Win)) != 0)
                             Wait(T("С Alt или Win клавиша не подходит: Windows открывает своё меню, когда их отпускают без другой клавиши. Нажмите клавишу отдельно или с Ctrl (можно с Shift). Esc — отмена."));
                         else
-                            Taken(vk, modifiers);
+                            Taken(vk, modifiers, injected);
                     }));
                     return true;
                 };
             }
-            void Taken(ushort vk, ushort modifiers)
+            void Taken(ushort vk, ushort modifiers, bool injected)
             {
                 var keys = KeyTrigger.Format(vk, modifiers);
+                string madeId = "", made = "changed";
+                var work = MouseAction.Disabled;
+                var madeForScreen = injected && button is null;
                 Set(ctx, s =>
                 {
                     var buttons = s.KeyboardButtons ??= [];
@@ -489,20 +528,41 @@ public static class Pages
                     var mine = button is null ? null : buttons.FirstOrDefault(b => b.Id == button.Id);
                     if (mine is null)
                     {
-                        mine = new KeyboardButton { Action = MouseAction.DictateHold };
+                        // A key that a program sent — the on-screen keyboard of Windows — is tapped, not held: such a button is
+                        // hands-free dictation from the start (a press begins it, the next press ends it and inserts). A key of
+                        // a real keyboard is held.
+                        mine = new KeyboardButton { Action = injected ? MouseAction.ToggleHandsFree : MouseAction.DictateHold };
                         buttons.Add(mine);
+                        made = "added";
                     }
                     mine.Keys = keys;
+                    madeId = mine.Id;
+                    work = mine.Action;
                 }, nameof(AppSettings.KeyboardButtons));
-                AiMouseDictation.Core.AppLog.Info($"keyboard button {KeyTrigger.Describe(keys)}: " + (button is null ? "added" : "changed"));
+                AiMouseDictation.Core.AppLog.Info($"keyboard button {KeyTrigger.Describe(keys)}: {made}" + (injected ? " (sent by a program — the on-screen keyboard)" : ""));
                 RebuildButtons();
+                // What became of it is said, and stays said: the work of the button and how to use it.
+                keyWaiting.Text = SaidAbout(keys, work, madeForScreen);
+                if (keyButtons.TryGetValue(madeId, out var shown))
+                {
+                    // The page comes to the button, and the button flashes: the eye finds the row.
+                    shown.BringIntoView();
+                    var border = shown.BorderThickness;
+                    var brush = shown.BorderBrush;
+                    shown.BorderThickness = new Thickness(2);
+                    shown.BorderBrush = SystemColors.HighlightBrush;
+                    var back = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2.5) };
+                    back.Tick += (_, _) => { back.Stop(); shown.BorderThickness = border; shown.BorderBrush = brush; };
+                    back.Start();
+                }
             }
-            Wait(T("Нажмите клавишу — Print Screen тоже годится; с Ctrl (можно с Shift), если нужно. Esc — отмена."));
+            Wait(T("Жду клавишу: нажмите Print Screen или любую другую — на обычной или на экранной клавиатуре. С Ctrl (можно с Shift), если нужно. Esc — отмена."));
         }
 
         void RebuildButtons()
         {
             buttonRows.Children.Clear();
+            keyButtons.Clear();
             foreach (var slot in slotList)
                 AddMouseRow(slot);
             foreach (var button in S(ctx, s => (s.KeyboardButtons ?? []).ToList()))
@@ -516,7 +576,7 @@ public static class Pages
             buttonRows,
             keyWaiting,
             addKeyButton,
-            Ui.Subtitle(T("Кнопка клавиатуры — любая клавиша или клавиша с Ctrl (можно с Shift). Пока клавиша назначена, программа в окне её не получает: Print Screen делает не снимок экрана, а то, что выбрано. «Диктовка (удерживать)»: удерживайте клавишу, говорите, отпустите — текст вставится.")),
+            Ui.Subtitle(T("Кнопка клавиатуры — любая клавиша или клавиша с Ctrl (можно с Shift). Экранная клавиатура Windows тоже годится. Пока клавиша назначена, программа в окне её не получает: Print Screen делает не снимок экрана, а то, что выбрано. «Диктовка (удерживать)»: удерживайте клавишу, говорите, отпустите — текст вставится.")),
             Ui.Row(Ui.Text(T("Двойное нажатие — режим без рук")), Ui.Toggle("", S(ctx, s => s.DoubleTapLock), v => Set(ctx, s => s.DoubleTapLock = v, nameof(AppSettings.DoubleTapLock)))),
             Ui.Subtitle(T("«Своя команда» берётся из списка команд ниже. Кнопку клавиатуры убирает крестик рядом с её клавишей; кнопке мыши назначается «Ничего».")));
 
@@ -599,12 +659,22 @@ public static class Pages
                 Set(ctx, s => s.MenuCells = QuickCells.StandardCells(), nameof(AppSettings.MenuCells)))));
 
         Parts["buttons"] = (buttonsCard, menuCard);       // `--render-part buttons`: the picture of these cards
+        var checkCard = Ui.Card(T("Проверка кнопок"), test, pills, last, keyPills, lastKey);
+        Parts["check"] = (checkCard, checkCard);          // `--render-part check`: the card of the check of the buttons
 
         RefreshMouse();
         var page = Ui.Page(T("Мышь и кнопки"), Ui.Stack(mouseCard, toggles, buttonsCard, commandsCard, menuCard,
-                Ui.Card(T("Проверка кнопок"), test, pills, last), Ui.Card(T("Монитор пакетов"), monitor)),
+                checkCard, Ui.Card(T("Монитор пакетов"), monitor)),
             Ui.Subtitle(T("AiMouse M108L: USB-приёмник или Bluetooth.")));
+        // The sample of a screenshot session shows the page as it is after Print Screen came from the on-screen keyboard:
+        // what became of the key is said under the buttons, and the card «Проверка кнопок» shows the key and what it is.
+        if (ButtonsSample && ctx.Tray.TestMode && S(ctx, s => s.KeyboardButtons?.FirstOrDefault(b => b.Keys == "printscreen")) is { } printScreen)
+        {
+            OnKeySeen(new AiMouseDictation.Core.Input.KeySeen(0x2C, true, printScreen, true, false));
+            keyWaiting.Text = SaidAbout(printScreen.Keys, printScreen.Action, fromScreen: true);
+        }
         page.Unloaded += (_, _) => ctx.Keyboard?.Captured = null;      // the page is gone: no key is caught for it any more
+        page.Unloaded += (_, _) => { if (ctx.Keyboard is { } keysGone) keysGone.Seen -= KeysSeen; };      // and no key is told to it
         return page;
     }
 
@@ -1132,11 +1202,11 @@ public static class Pages
         List<ComboBox> Kinds() => All<ComboBox>().Where(c => c.Items.Count == 4).ToList();
         string Line(object item) => item.GetType().GetProperty("Description")?.GetValue(item)?.ToString() ?? item.ToString() ?? "";
         List<ComboBox> Commands() => All<ComboBox>().Where(c => c.Items.Count > 0 && Line(c.Items[0]!) == T("Не выбрана")).ToList();
-        async System.Threading.Tasks.Task Take(ushort key, ushort modifiers)
+        async System.Threading.Tasks.Task Take(ushort key, ushort modifiers, bool injected = false)
         {
             if (ctx.Keyboard?.Captured is not { } capture)
                 throw new InvalidOperationException("the page does not wait for a key");
-            capture(key, modifiers);
+            capture(key, modifiers, injected);
             await System.Threading.Tasks.Task.Delay(250);          // the page takes the key in an operation of the interface
         }
         try
@@ -1207,6 +1277,16 @@ public static class Pages
             await Take(0xA3, 0);
             Check(ctx.Settings.Read(s => (s.KeyboardButtons ?? []).Select(b => b.Keys).ToList()) is ["", "ctrl+shift+p", "printscreen", "rctrl"]
                 && All<Button>().Any(b => b.Content as string == T("Правый Ctrl")), "the right Ctrl pressed alone is the key of a button too");
+            Press(ButtonTitled(T("Добавить кнопку с клавиатуры")));
+            Check(All<TextBlock>().Any(t => t.Text == T("Жду клавишу: нажмите Print Screen или любую другую — на обычной или на экранной клавиатуре. С Ctrl (можно с Shift), если нужно. Esc — отмена.")),
+                "the wait for a key is said on the page, in so many words");
+            await Take(0x21, 0, injected: true);                 // Page Up, sent by a program — the way the on-screen keyboard sends it
+            Check(ctx.Settings.Read(s => (s.KeyboardButtons ?? []).Select(b => b.Keys + ":" + b.Action).ToList()) is [":DictateHold", "ctrl+shift+p:DictateHold", "printscreen:DictateHold", "rctrl:DictateHold", "pageup:ToggleHandsFree"],
+                "a key sent by a program (the on-screen keyboard of Windows) is taken too, and such a button is hands-free dictation from the start", Held());
+            var saidOfKey = All<TextBlock>().Select(t => t.Text).FirstOrDefault(text => text.StartsWith(T("Готово: {0} — {1}.").Split('{')[0])) ?? "";
+            Check(saidOfKey == T("Готово: {0} — {1}.", "Page Up", T(MouseAction.ToggleHandsFree.Description())) + T(" Клавиша пришла с экранной клавиатуры: её нажимают, а не удерживают — нажатие начинает диктовку «без рук», ещё одно нажатие заканчивает и вставляет текст. Другую работу выберите в строке кнопки."),
+                "the page says it is done — the key, the work of the button and how a key of the on-screen keyboard is used", saidOfKey);
+            Check(ButtonTitled("Page Up") is { IsEnabled: true } && ButtonTitled(T("Добавить кнопку с клавиатуры")) is { IsEnabled: true }, "the new button «Page Up» is in the list, and the page takes the next key again");
         }
         catch (Exception e)
         {

@@ -268,6 +268,9 @@ public partial class App : Application
             () => coordinator.State,
             _ => coordinator.Handle(HotkeyIntent.Cancel)));
         keyboardHook.Passive = demoRun;          // a demo / screenshot / probe copy never swallows a key of the user
+        keyboardHook.TestMode = settings.Read(s => s.ButtonTestMode);        // the box «Проверять кнопки здесь» is for the keys too
+        if (demoRun)
+            keyboardHook.NeverAct = true;       // a demo / screenshot / probe copy never does a key either, whatever its settings say
         keyboardHook.Install();
         _keyboardHook = keyboardHook;
 
@@ -363,6 +366,7 @@ public partial class App : Application
             router.DoubleClickMs = settings.Read(s => s.DoubleClickMs);
             if (!demoRun)
                 router.TestMode = settings.Read(s => s.ButtonTestMode);
+            _keyboardHook.TestMode = settings.Read(s => s.ButtonTestMode);
             pill.SettingsChanged(name);
             // The engine chosen in the window: the local one brings its model into memory and recognizes what waited for it.
             if (name == nameof(AppSettings.Provider))
@@ -456,7 +460,7 @@ public partial class App : Application
         // Those probes show nothing of their own — only what they were asked for. Until 0.1.25 the last four started the working
         // pill of the copy all the same, and its resting indicator stood on the screen for as long as the copy lived (found on
         // 2026-12-18 by a look at the windows of a copy, by its id: `Checks` watch them from now on).
-        string[] showsNothingOfItsOwn = ["--pill-pop-probe", "--pill-window-probe", "--local-flow-probe", "--pill-hint-probe", "--blind-paste-probe", "--pill-blind-probe", "--focus-restore-probe", "--buttons-probe"];
+        string[] showsNothingOfItsOwn = ["--pill-pop-probe", "--pill-window-probe", "--local-flow-probe", "--pill-hint-probe", "--blind-paste-probe", "--pill-blind-probe", "--focus-restore-probe", "--buttons-probe", "--keyboard-probe"];
         // Nor does a session of pictures (`--render`) start the pill: on 2026-12-19 a copy that drew a settings page showed its own
         // pill for a moment at the top of the screen (the path existed since the pages were first drawn without their window).
         if (!showsNothingOfItsOwn.Any(probe => args.Contains(probe)) && !args.Contains("--render"))
@@ -651,6 +655,30 @@ public partial class App : Application
                     try { report = await AiMouseDictation.App.Pages.Pages.LocalFlowProbe(ctx, modelServer); }
                     catch (Exception e) { report = "FAILED " + e.GetType().Name + ": " + e.Message; }
                     File.WriteAllText(flowOut, report);
+                    Shutdown();
+                }))));
+                return;
+            }
+            if (ArgValue(args, "--keyboard-probe") is { } keysOut)
+            {
+                // A test asks for it: the hook of the keyboard of the copy answers for a moment and gets keystrokes of
+                // F22–F24 — most the way the on-screen keyboard of Windows sends its keys, one with the tag of the program; the
+                // router says what came to it. Nothing is done; the report goes to the file (KeyboardProbe).
+                Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() => Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(async () =>
+                {
+                    string report;
+                    var failed = 1;
+                    try
+                    {
+                        report = await AiMouseDictation.App.Platform.KeyboardProbe.Run(ctx, _keyboardHook!);
+                        failed = report.Contains(", 0 failed") ? 0 : 1;
+                    }
+                    catch (Exception e)
+                    {
+                        report = "FAILED " + e.GetType().Name + ": " + e.Message;
+                    }
+                    File.WriteAllText(keysOut, report);
+                    Environment.ExitCode = failed;
                     Shutdown();
                 }))));
                 return;

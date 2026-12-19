@@ -191,6 +191,18 @@ public static class KeyboardInput
         return Send(inputs);
     }
 
+    /// <summary>A keystroke with NO tag of ours — the way another program injects a key (the on-screen keyboard of Windows
+    /// does). For the check of the hook of the keyboard only: the hook must tell such a keystroke from the program's own.</summary>
+    public static bool SendUntagged(ushort vk, bool up) =>
+        OperatingSystem.IsWindows() && Native.SendInput(1,
+        [
+            new INPUT
+            {
+                type = Native.INPUT_KEYBOARD,
+                u = new Native.INPUTUNION { ki = new Native.KEYBDINPUT { wVk = vk, wScan = (ushort)Native.MapVirtualKeyW(vk, 0), dwFlags = up ? Native.KEYEVENTF_KEYUP : 0, time = 0, dwExtraInfo = 0 } },
+            },
+        ], Marshal.SizeOf<Native.INPUT>()) == 1;
+
     /// <summary>Types text as Unicode keystrokes. Newlines become Enter. The clipboard is not touched.</summary>
     public static bool TypeText(string text)
     {

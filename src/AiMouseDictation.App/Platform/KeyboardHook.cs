@@ -40,6 +40,7 @@ public sealed class KeyboardHook : IDisposable
     private readonly KeyboardRouter _router;
     private readonly HookProc _proc;              // keep the delegate alive for the unmanaged caller
     private nint _hook;
+    private bool _neverAct;                        // a demo or probe copy: the mode «tell of, do not act» never falls
 
     /// <summary>Shift, Ctrl, Alt and Win — the general codes and the left / right ones.</summary>
     private static readonly ushort[] ModifierKeys = [0x10, 0x11, 0x12, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C];
@@ -62,11 +63,40 @@ public sealed class KeyboardHook : IDisposable
     /// <summary>Receives key-down codes while the menu is open; returns true to swallow the key.</summary>
     public Func<ushort, bool>? MenuKey { get; set; }
 
-    /// <summary>Set while a page waits for the key of a new button: the next key pressed is given to it and swallowed.</summary>
-    public Func<ushort, ushort, bool>? Captured
+    /// <summary>Set while a page waits for the key of a new button: the next key pressed is given to it and swallowed. The page
+    /// is told whether a program sent the key (the on-screen keyboard of Windows): such a key is tapped, not held.</summary>
+    public Func<ushort, ushort, bool, bool>? Captured
     {
         get => _router.Captured;
         set => _router.Captured = value;
+    }
+
+    /// <summary>A demo, screenshot or probe copy never does a key. Every change of the settings makes the program set the
+    /// mode anew from the settings — and the throwaway settings of a copy have the box off. The first probe of 0.1.28 lost
+    /// the mode that way: a real dictation of the copy began (2026-12-19).</summary>
+    public bool NeverAct
+    {
+        set
+        {
+            _neverAct = value;
+            if (value)
+                _router.TestMode = true;
+        }
+    }
+
+    /// <summary>True while the page tests its buttons: a key of a button is told of and swallowed, and nothing is done. A
+    /// copy that never acts stays in it whatever is set.</summary>
+    public bool TestMode
+    {
+        get => _router.TestMode;
+        set => _router.TestMode = _neverAct || value;
+    }
+
+    /// <summary>Every key that went down and what became of it — for the card «Проверка кнопок» of the page.</summary>
+    public event Action<KeySeen>? Seen
+    {
+        add => _router.Seen += value;
+        remove => _router.Seen -= value;
     }
 
     public bool Install()
@@ -85,7 +115,10 @@ public sealed class KeyboardHook : IDisposable
         if (Passive)
             return CallNext(code, wParam, lParam);
         var key = Marshal.PtrToStructure<KbdLlHookStruct>(lParam);
-        if ((key.flags & LlkhfInjected) != 0 || key.dwExtraInfo == (nint)SyntheticTag)
+        // Only our OWN keystrokes pass on: they carry our tag (KeyboardInput). A keystroke of ANOTHER program is a key of the
+        // user: they press Print Screen on the on-screen keyboard of Windows (osk.exe), which injects its keys. Until 0.1.28
+        // every injected key was let through: the page never saw that Print Screen, and it took its picture (2026-12-19).
+        if (key.dwExtraInfo == (nint)SyntheticTag)
             return CallNext(code, wParam, lParam);
         var message = (int)wParam;                  // WM_KEYDOWN 0x100, WM_KEYUP 0x101, WM_SYSKEYDOWN 0x104, WM_SYSKEYUP 0x105
         var isUp = message is 0x101 or 0x105;
@@ -96,7 +129,7 @@ public sealed class KeyboardHook : IDisposable
                 return CallNext(code, wParam, lParam);
             return MenuKey?.Invoke(vk) == true ? 1 : CallNext(code, wParam, lParam);
         }
-        return _router.OnKey(isUp, vk) ? 1 : CallNext(code, wParam, lParam);
+        return _router.OnKey(isUp, vk, (key.flags & LlkhfInjected) != 0) ? 1 : CallNext(code, wParam, lParam);
     }
 
     /// <summary>The modifiers held right now, asked of the system: a key that another program swallowed before us is not

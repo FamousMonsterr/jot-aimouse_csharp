@@ -120,6 +120,8 @@ public static class Program
                 return await LocalFlowAsync(args.Length > 1 ? args[1] : Path.Combine(AppContext.BaseDirectory, "AiMouseDictation.exe"));
             case "buttons-page":
                 return await ButtonsPageAsync(args.Length > 1 ? args[1] : Path.Combine(AppContext.BaseDirectory, "AiMouseDictation.exe"));
+            case "keyboard":
+                return await KeyboardProbeAsync(args.Length > 1 ? args[1] : Path.Combine(AppContext.BaseDirectory, "AiMouseDictation.exe"));
             case "miclink-langs":
                 return await MicLinkLanguagesAsync(args.Length > 1 ? args[1] : "", args.Length > 2 ? args[2].Split(',') : ["EN_US"]);
             default:
@@ -269,7 +271,7 @@ public static class Program
             held = 0;
             C(!router.OnKey(false, 0x58), "keyboard: a button set to «nothing» passes on");
             held = KeyTrigger.Ctrl;                          // the system may already count the key itself as held
-            C(router.OnKey(false, 0xA3) && intents.SequenceEqual([HotkeyIntent.Begin]) && router.OnKey(true, 0xA3), "keyboard: the right Ctrl alone is a button, with or without the system counting it as held");
+            C(router.OnKey(false, 0xA3) && performed.SequenceEqual(["f9", "ctrl+alt+p", "rctrl"]) && router.OnKey(true, 0xA3), "keyboard: the right Ctrl alone is a button — with the work of another language it is done once, on the press, with or without the system counting it as held");
             intents.Clear();
             held = 0;
             C(!router.OnKey(false, 0x1B) && cancels == 0, "keyboard: Esc with no dictation cancels nothing and passes on");
@@ -282,24 +284,44 @@ public static class Program
             C(router.OnKey(false, 0x2C) && intents[^1] == HotkeyIntent.Finalize && router.OnKey(true, 0x2C), "keyboard: the key pressed once more ends the locked dictation");
             // the page waits for a key: the next key is given to it and swallowed — Print Screen takes no picture
             (ushort, ushort)? got = null;
-            router.Captured = (vk, modifiers) => { got = (vk, modifiers); return true; };
+            router.Captured = (vk, modifiers, _) => { got = (vk, modifiers); return true; };
             C(router.OnKey(false, 0x2C) && got == (0x2C, 0) && router.Captured is null && router.OnKey(true, 0x2C), "keyboard: a page waiting for a key gets Print Screen; the screen is not taken");
             intents.Clear();
             got = null;
-            router.Captured = (vk, modifiers) => { got = (vk, modifiers); return true; };
+            router.Captured = (vk, modifiers, _) => { got = (vk, modifiers); return true; };
             C(router.OnKey(false, 0xA2) && got is null && router.OnKey(false, 0x50) && got == (0x50, KeyTrigger.Ctrl) && router.Captured is null, "keyboard: a page waiting gets the key with the modifiers pressed since");
-            C(router.OnKey(true, 0xA2) && intents.Count == 0 && performed.Count == 2, "keyboard: the modifier let go after the key was taken comes up without reaching the program and is nobody's button");
+            C(router.OnKey(true, 0xA2) && intents.Count == 0 && performed.Count == 3, "keyboard: the modifier let go after the key was taken comes up without reaching the program and is nobody's button");
             got = null;
-            router.Captured = (vk, modifiers) => { got = (vk, modifiers); return true; };
+            router.Captured = (vk, modifiers, _) => { got = (vk, modifiers); return true; };
             C(router.OnKey(false, 0xA3) && got is null && router.OnKey(true, 0xA3) && got == (0xA3, 0) && router.Captured is null, "keyboard: a modifier pressed alone and let go is the key the page gets");
             got = null;
-            router.Captured = (vk, modifiers) => { got = (vk, modifiers); return true; };
+            router.Captured = (vk, modifiers, _) => { got = (vk, modifiers); return true; };
             router.OnKey(false, 0xA2);                       // Ctrl pressed on the watch, and the page stops waiting before any key
             got = null;
-            router.Captured = (vk, modifiers) => { got = (vk, modifiers); return true; };
+            router.Captured = (vk, modifiers, _) => { got = (vk, modifiers); return true; };
             C(router.OnKey(false, 0x50) && got == (0x50, 0), "keyboard: a new wait does not remember the modifiers of the one before");
             C(router.OnKey(true, 0x50) && router.OnKey(true, 0xA2), "keyboard: what went down on the watch of a page comes up without reaching the program");
             C(intents.Count == 0, "keyboard: nothing was begun while a page waited");
+
+        // a key a program sent (the on-screen keyboard of Windows), the mode «tell of, do not act» of the page, and what the page is told
+        router.Captured = null;
+        var told = new List<KeySeen>();
+        router.Seen += told.Add;
+        performed.Clear();
+        told.Clear();
+        C(router.OnKey(false, 0x78, injected: true) && performed.SequenceEqual(["f9"]) && router.OnKey(true, 0x78, true), "keyboard: a key a program sent (the on-screen keyboard) is a key like any other — the button is done");
+        router.TestMode = true;
+        C(router.OnKey(false, 0x2C, injected: true) && performed.Count == 1 && grammar.CurrentPhase == HotkeyProcessor.Phase.Idle && router.OnKey(true, 0x2C, true), "keyboard: while the page tests the buttons, a key of dictation is swallowed and begins nothing");
+        router.TestMode = false;
+        C(told.Count == 2 && told[0] is { Injected: true, Button: { Keys: "f9" }, Swallowed: true, Test: false } && told[1] is { Injected: true, Button: { Keys: "printscreen" }, Swallowed: true, Test: true },
+            "keyboard: the page is told of every key that went down — the key, who sent it, the button and whether it is swallowed");
+        told.Clear();
+        C(!router.OnKey(false, 0x51) && told is [{ Injected: false, Button: null, Swallowed: false, Test: false }] && !router.OnKey(false, 0x51) && told.Count == 1, "keyboard: a key that is no button is told of too — once, though it repeats — and passes on");
+        told.Clear();
+        router.TestMode = true;
+        C(!router.OnKey(false, 0x77, injected: true) && !performed.Contains("f8") && !router.OnKey(true, 0x77, true) && told is [{ Injected: true, Button: null, Swallowed: false, Test: false }], "keyboard: a key that is no button passes on while the page tests the buttons too — the page keeps its fields");
+        router.TestMode = false;
+        router.Seen -= told.Add;
         }
 
         // what a button of the menu is named by, and that «Своя команда» is no dictation
@@ -653,7 +675,10 @@ public static class Program
             Check(wait.Waiting(t0 + TimeSpan.FromSeconds(60) + SoundWait.Grace) && wait.Latency == TimeSpan.Zero && wait.Elapsed(t0 + TimeSpan.FromSeconds(61)) == 0,
                 "sound wait: a new press waits for a new first sound and counts from the beginning");
         }
-        await MicLinkStartAsync();
+        try { await MicLinkStartAsync(); }
+        // A stand-in of the cloud that closed badly used to end the whole unit process (2026-12-19: twice in a day,
+        // «connection closed»): a check that fails is a line, not the end of the list.
+        catch (Exception e) { Check(false, $"miclink start: the check stopped — {e.GetType().Name}: {e.Message}"); }
 
         // the local engine (0.1.24): what needs no model
         LocalAudioUnit();
@@ -1335,6 +1360,17 @@ public static class Program
             }
         }
         try { await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "", CancellationToken.None); } catch { }
+        // And the end of the client is waited for before the socket is done away with. A socket closed at once took its
+        // last frames with it now and then: the connection was broken off before the program had read the last words,
+        // and the check died with «connection closed» (twice on 2026-12-19). The client closes its side once it has the text.
+        try
+        {
+            using var patience = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            while (socket.State is WebSocketState.Open or WebSocketState.CloseSent)
+                if ((await socket.ReceiveAsync(new ArraySegment<byte>(buffer), patience.Token)).MessageType == WebSocketMessageType.Close)
+                    break;
+        }
+        catch { }
         return (frames.ToArray(), startOnFirst);
     }
 
@@ -4314,6 +4350,37 @@ public static class Program
         var drawn = File.Exists(image) && new FileInfo(image).Length > 10_000;
         Check(pictureEnded && picture.ExitCode == 0 && drawn, $"buttons page picture: the lower cards are drawn with sample content, the picture is whole and the copy ends by itself with the code 0 ({(drawn ? "drawn" : "no picture")}, exit {picture.ExitCode})");
         try { Directory.Delete(data, true); } catch { }
+        return _failed == failedBefore ? 0 : 1;
+    }
+
+    /// <summary>The keys of OTHER programs come to the router of a copy through its real hook (0.1.28): a key injected the way the
+    /// on-screen keyboard of Windows sends it is a button and is swallowed; a keystroke of the program's own never comes; while
+    /// the page tests the buttons nothing is done. The copy shows nothing on the screen. F24 — a key no keyboard has — is the
+    /// only key sent, and only while the hook of the copy is told of, not to act.</summary>
+    private static async Task<int> KeyboardProbeAsync(string exe)
+    {
+        if (!File.Exists(exe))
+        {
+            Console.WriteLine($"FAIL no app at {exe}");
+            _failed++;
+            return 1;
+        }
+        var data = Path.Combine(Path.GetTempPath(), "aimouse-keyboard-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(data);
+        var report = Path.Combine(data, "keyboard.txt");
+        using var copy = StartDemo(exe, $"--shots --keyboard-probe \"{report}\"", data);
+        using var watch = new WindowWatch(copy);        // nothing of the copy may stand on the screen while it lives
+        var ended = await RunDemo(copy);
+        WatchNothing(watch, "keyboard probe");
+        var text = File.Exists(report) ? File.ReadAllText(report).Trim() : "";
+        Console.WriteLine($"     the copy says: {(text.Length > 0 ? OneLine(text.Split('\n')[0]) : "nothing (no result file)")}");
+        var failedBefore = _failed;
+        Check(ended && copy.ExitCode == 0, $"keyboard probe: the copy ends by itself with the code of its report ({copy.ExitCode})");
+        foreach (var line in text.Split('\n').Select(l => l.TrimEnd('\r')).Skip(1))
+            Check(line.StartsWith("ok"), "keyboard probe: " + line);
+        // A failed run keeps the folder of the copy: its journal is then the only account of what the copy did.
+        if (_failed == failedBefore) { try { Directory.Delete(data, true); } catch { } }
+        else Console.WriteLine($"     the folder of the copy is kept for its journal: {data}");
         return _failed == failedBefore ? 0 : 1;
     }
 
