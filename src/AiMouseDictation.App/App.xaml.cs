@@ -82,7 +82,17 @@ public partial class App : Application
         var paths = new AppPaths(shots ? Path.Combine(Path.GetTempPath(), "AiMouseDictation-shots") : null);
         if (shots && Directory.Exists(paths.Root))
             Directory.Delete(paths.Root, true);
-        AppLog.Init(paths.LogFile);
+        // A new installation is known by its data folder before the first line is written there. The setup runs the new program
+        // with `--quit` before the first start: on a computer without the program that must leave nothing behind.
+        var unused = paths.IsUnused;
+        var quit = args.Contains("--quit");
+        if (unused && !quit)
+        {
+            try { SettingsStore.StartNew(paths.SettingsFile); }
+            catch (Exception error) { AppLog.Warn("the settings of a new installation could not be written: " + error.Message); }
+        }
+        if (!unused || !quit)
+            AppLog.Init(paths.LogFile);
         AppLog.Info($"start {Environment.ProcessPath} ({string.Join(' ', args)})");
         // The interface language: `--lang en|ru` wins; otherwise the setting, once it is loaded; otherwise the Windows language.
         var forcedLanguage = ArgValue(args, "--lang");
@@ -120,10 +130,11 @@ public partial class App : Application
             return;
         }
         paths.SoundsDir = ResolveSoundsDir();
-        UnpackSounds(paths.SoundsDir);
+        if (!unused || !quit)
+            UnpackSounds(paths.SoundsDir);
 
         // `--quit` (the setup, scripts): ask the running copy to exit and wait for it. Exit code 0 when it listened.
-        if (args.Contains("--quit"))
+        if (quit)
         {
             var signalled = SingleInstance.QuitRunning();
             var name = Path.GetFileNameWithoutExtension(Environment.ProcessPath);

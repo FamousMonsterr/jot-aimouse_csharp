@@ -40,10 +40,15 @@ jobs:
         shell: pwsh
         run: ./tools/build.ps1 -Configuration Release
 
-      # The exe itself, as a new installation and as an update: it comes to TinyASR without a press.
+      # The exe itself: a new installation and an update of a user of Parakeet come to TinyASR without a press, a user of the
+      # cloud stays there — also one who only ever started 0.1.29, the last version before TinyASR, and then updated it.
       - name: First start of the exe
+        env:
+          GH_TOKEN: ${{ github.token }}
         shell: pwsh
-        run: ./tools/check-first-start.ps1 -Exe AiMouseDictation.exe
+        run: |
+          gh release download win-v0.1.29 --pattern AiMouseDictation.exe --dir previous
+          ./tools/check-first-start.ps1 -Exe AiMouseDictation.exe -Previous previous/AiMouseDictation.exe
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

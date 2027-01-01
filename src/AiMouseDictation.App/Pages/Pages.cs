@@ -1531,7 +1531,7 @@ public static class Pages
                 Ui.Subtitle(T("Тексты остаются в истории, пока вы их не удалите. Звук удаляется по истечении срока, как только текст получен.")),
                 Ui.Button(T("Удалить всю историю"), () => ctx.History.DeleteAll())),
             Ui.Card(T("Что покидает этот компьютер"),
-                Ui.Text(T("С движками «На этом компьютере» звук не покидает компьютер: модель TinyASR (Telegram) или Parakeet v3 (NVIDIA) распознаёт его здесь. Файлы модели скачиваются один раз с Hugging Face: TinyASR ({0:0} МБ) — без вопросов, Parakeet ({1:0} МБ) — по кнопке.", ctx.Engines.TinyAsr.Model.TotalBytes / 1048576.0, LocalModel.Parts.Sum(part => part.Size) / 1048576.0), JotUI.Body, wrap: true),
+                Ui.Text(T("С движками «На этом компьютере» звук не покидает компьютер: модель TinyASR (Telegram) или Parakeet v3 (NVIDIA) распознаёт его здесь. Файлы модели скачиваются один раз с Hugging Face: TinyASR ({0:0} МБ) — сами, когда выбран этот движок, Parakeet ({1:0} МБ) — по кнопке.", ctx.Engines.TinyAsr.Model.TotalBytes / 1048576.0, LocalModel.Parts.Sum(part => part.Size) / 1048576.0), JotUI.Body, wrap: true),
                 Ui.Text(T("Звук с микрофона мыши → облако MicLink (live.miclink.net, Китай), нешифрованный канал. Это неофициальное использование сервиса: он может перестать работать в любой момент."), JotUI.Body, wrap: true),
                 Ui.Text(T("С ключами Deepgram / Gemini звук уходит только соответствующему сервису. Термины словаря отправляются туда же как подсказки."), JotUI.Body, wrap: true),
                 Ui.Text(T("История, настройки и ключи (диспетчер учётных данных Windows) остаются на этом компьютере. Без аналитики, без скриншотов, без записи клавиш."), JotUI.Body, wrap: true)));

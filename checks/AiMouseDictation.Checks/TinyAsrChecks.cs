@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
@@ -10,7 +11,7 @@ using AiMouseDictation.Core.Storage;
 
 namespace AiMouseDictation.Checks;
 
-/// <summary>TinyASR, the default engine since 0.1.30: who is moved to it, how its packed files are installed, that the engine
+/// <summary>TinyASR, the default engine of new installations since 0.1.30: who is moved to it, how its packed files are installed, that the engine
 /// of before dictates until the model works, and the language of a dictation. The real model is the command «tinyasr».</summary>
 public static partial class Program
 {
@@ -43,6 +44,16 @@ public static partial class Program
         return new SettingsStore(file);
     }
 
+    /// <summary>A start of the program in a data folder: what App does before the first line of the journal, the journal, the settings.</summary>
+    private static AppSettings StartIn(string folder)
+    {
+        var paths = new AppPaths(folder);
+        if (paths.IsUnused)
+            SettingsStore.StartNew(paths.SettingsFile);
+        File.AppendAllText(paths.LogFile, "==== start ====\n");
+        return new SettingsStore(paths.SettingsFile).Value;
+    }
+
     private static void TinyAsrMigrationUnit()
     {
         void C(bool ok, string what) => Check(ok, "tinyasr settings: " + what);
@@ -52,17 +63,39 @@ public static partial class Program
             return (value.Provider, value.SwitchToTinyAsr);
         }
         C((int)TranscriptionProvider.TinyAsr == 4 && (int)TranscriptionProvider.Local == 3, "the numbers the files keep: Parakeet stays 3, TinyASR is 4");
-        C(Read("""{"provider":0,"micLinkLanguage":"RU_RU"}""") == (TranscriptionProvider.MicLink, true), "the cloud of before goes on working, and TinyASR is on its way");
+        C(Read("""{"provider":0,"micLinkLanguage":"RU_RU"}""") == (TranscriptionProvider.MicLink, false), "a user of the cloud stays on the cloud");
+        C(Read("""{"micLinkLanguage":"RU_RU"}""") == (TranscriptionProvider.MicLink, false) && Read("{}") == (TranscriptionProvider.MicLink, false), "so does one whose settings name no engine");
         C(Read("""{"provider":3,"micLinkLanguage":"RU_RU"}""") == (TranscriptionProvider.Local, true), "Parakeet of before goes on working, and TinyASR is on its way");
-        C(Read("""{"micLinkLanguage":"EN_US"}""") == (TranscriptionProvider.MicLink, true) && Read("""{"micLinkLanguage":"UK_UA"}""") == (TranscriptionProvider.MicLink, true),
-            "English and Ukrainian go the same way");
+        C(Read("""{"provider":3,"micLinkLanguage":"EN_US"}""") == (TranscriptionProvider.Local, true) && Read("""{"provider":3,"micLinkLanguage":"UK_UA"}""") == (TranscriptionProvider.Local, true),
+            "Parakeet with English and Ukrainian goes the same way");
         C(Read("""{"provider":1,"micLinkLanguage":"RU_RU"}""") == (TranscriptionProvider.Deepgram, false) && Read("""{"provider":2,"micLinkLanguage":"RU_RU"}""") == (TranscriptionProvider.Gemini, false),
             "Deepgram and Gemini, chosen with a key, stay");
         C(Read("""{"provider":0,"micLinkLanguage":"DE_DE"}""") == (TranscriptionProvider.MicLink, false) && Read("""{"provider":3,"micLinkLanguage":"PL_PL"}""") == (TranscriptionProvider.Local, false),
             "a language TinyASR does not have keeps its engine");
-        var fresh = SettingsOf(null).Value;
-        C(fresh.Provider == TranscriptionProvider.MicLink && fresh.TinyAsrDefaultApplied && fresh.SwitchToTinyAsr == (TinyAsrLanguages.Of(fresh.MicLinkLanguage) is not null),
-            "a new installation begins with the cloud and goes to TinyASR");
+
+        // A new installation and a user of the cloud without a saved engine: told apart by what is in the data folder.
+        var culture = CultureInfo.CurrentUICulture;
+        try
+        {
+            CultureInfo.CurrentUICulture = new CultureInfo("ru-RU");
+            static bool GoesToTinyAsr(AppSettings value) => value is { Provider: TranscriptionProvider.MicLink, SwitchToTinyAsr: true, TinyAsrDefaultApplied: true };
+            static bool StaysOnCloud(AppSettings value) => value is { Provider: TranscriptionProvider.MicLink, SwitchToTinyAsr: false };
+            var clean = Path.Combine(TempFolder("tinyasr-new"), "AiMouseDictation");
+            C(GoesToTinyAsr(StartIn(clean)) && GoesToTinyAsr(StartIn(TempFolder("tinyasr-new"))), "a new installation (no data folder, or an empty one) begins with the cloud and goes to TinyASR");
+            C(GoesToTinyAsr(StartIn(clean)), "its first start was broken off: the second one knows it is a new installation");
+            string Used(string file, string content)
+            {
+                var used = TempFolder("tinyasr-used");
+                File.WriteAllText(Path.Combine(used, file), content);
+                return used;
+            }
+            var never = Used("app.log", "==== 2026-12-20 10:00:00 start ====\n");
+            C(StaysOnCloud(StartIn(never)) && StaysOnCloud(StartIn(never)), "a user of the cloud who never changed a setting — a journal and no settings — stays, at every start");
+            C(StaysOnCloud(StartIn(Used("settings.json", "{ not json"))) && StaysOnCloud(StartIn(Used("settings.json.tmp", "{}"))), "settings that cannot be read, or that a crash left half-written, are not a new installation");
+            CultureInfo.CurrentUICulture = new CultureInfo("de-DE");
+            C(StartIn(Path.Combine(TempFolder("tinyasr-new"), "AiMouseDictation")) is { Provider: TranscriptionProvider.MicLink, SwitchToTinyAsr: false, MicLinkLanguage: "DE_DE" }, "a new installation in German, which TinyASR does not have, is on the cloud");
+        }
+        finally { CultureInfo.CurrentUICulture = culture; }
 
         var folder = TempFolder("tinyasr-settings");
         var store = SettingsOf("""{"provider":3,"micLinkLanguage":"RU_RU"}""", folder);
@@ -204,7 +237,8 @@ public static partial class Program
             return () => Volatile.Read(ref failures);
         }
         const string Parakeet = """{"provider":3,"micLinkLanguage":"RU_RU"}""";
-        const string Cloud = """{"provider":0,"micLinkLanguage":"RU_RU"}""";
+        // A new installation: the cloud dictates until TinyASR can.
+        const string Cloud = """{"provider":0,"micLinkLanguage":"RU_RU","switchToTinyAsr":true,"tinyAsrDefaultApplied":true}""";
 
         // The ordinary way: an update of a copy that dictated with Parakeet.
         server.Slow["words.bin.gz"] = 15;
@@ -303,16 +337,30 @@ public static partial class Program
         server.Slow.Clear();
 
         // Nobody asked for it: nothing is downloaded.
-        server.Asked.Clear();
-        var deepgram = Make("""{"provider":1,"micLinkLanguage":"RU_RU"}""", retryMs: 20);
-        deepgram.Switch.Start();
-        await Task.Delay(150);
-        C(server.Asked.Count == 0 && Engine(deepgram.Settings) == TranscriptionProvider.Deepgram, "a user of Deepgram downloads nothing");
-        deepgram.Switch.Dispose();
+        foreach (var (json, engine, who) in new[]
+        {
+            ("""{"provider":1,"micLinkLanguage":"RU_RU"}""", TranscriptionProvider.Deepgram, "a user of Deepgram"),
+            ("""{"provider":2,"micLinkLanguage":"RU_RU"}""", TranscriptionProvider.Gemini, "a user of Gemini"),
+            ("""{"provider":0,"micLinkLanguage":"RU_RU"}""", TranscriptionProvider.MicLink, "a user of the cloud from before the update"),
+            ("""{"micLinkLanguage":"RU_RU"}""", TranscriptionProvider.MicLink, "a user of the cloud whose settings name no engine"),
+        })
+        {
+            server.Asked.Clear();
+            var stays = Make(json, retryMs: 20);
+            stays.Switch.Start();
+            await Task.Delay(150);
+            C(server.Asked.Count == 0 && Engine(stays.Settings) == engine && !stays.Switch.Pending && !Directory.Exists(stays.Service.Model.Folder), who + " downloads nothing and stays");
+            if (engine == TranscriptionProvider.MicLink)
+            {
+                stays.Switch.Choose(TranscriptionProvider.TinyAsr);
+                C(await Until(() => Engine(stays.Settings) == TranscriptionProvider.TinyAsr), who + " can choose TinyASR: it is installed and comes on");
+            }
+            stays.Switch.Dispose();
+        }
     }
 
     /// <summary>
-    /// TinyASR with its real model, as an update of the program meets it: a copy that dictated with the cloud, in a folder with
+    /// TinyASR with its real model, as a new installation meets it: a copy that begins with the cloud, in a folder with
     /// Cyrillic letters, downloads the model from the hub and comes to TinyASR by itself; then two recordings (Russian and English),
     /// and the sounds a library can stumble over. Needs the library (tools/build-tinyasr.ps1) and the net; no mouse, no insertion.
     /// </summary>
@@ -322,7 +370,7 @@ public static partial class Program
         Directory.CreateDirectory(folder);
         void C(bool ok, string what) => Check(ok, "tinyasr real: " + what);
         AppLog.Init(Path.Combine(folder, "app.log"));
-        var settings = SettingsOf("""{"provider":0,"micLinkLanguage":"RU_RU"}""", folder);
+        var settings = SettingsOf("""{"provider":0,"micLinkLanguage":"RU_RU","switchToTinyAsr":true,"tinyAsrDefaultApplied":true}""", folder);
         var engines = new EngineFactory(settings, new AppPaths(folder));
         var service = engines.TinyAsr;
         service.Model.Refresh();

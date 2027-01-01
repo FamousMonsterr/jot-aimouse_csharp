@@ -199,7 +199,7 @@ public sealed class AppSettings
     public TranscriptionProvider Provider { get; set; } = TranscriptionProvider.MicLink;
     /// <summary>TinyASR takes the place of <see cref="Provider"/> as soon as its model is downloaded, checked and loaded.</summary>
     public bool SwitchToTinyAsr { get; set; }
-    /// <summary>One-time switch to TinyASR, the default since 0.1.30: done for this installation.</summary>
+    /// <summary>Whether this installation goes to TinyASR, the default since 0.1.30, has been decided (once).</summary>
     public bool TinyAsrDefaultApplied { get; set; }
     /// <summary>Interface language: "" as in Windows, "ru" or "en".</summary>
     public string UiLanguage { get; set; } = "";
@@ -362,12 +362,21 @@ public sealed class SettingsStore
         }
         if (!value.TinyAsrDefaultApplied)
         {
-            // New installations and the two engines TinyASR replaces. Deepgram and Gemini were chosen with a key of the user's
-            // own and stay; so does everyone whose dictation language the pack of TinyASR does not have.
+            // An update moves only the users of Parakeet. The cloud stays whether it was chosen or never touched: settings
+            // without an engine, or none that can be read, are those of a user of the cloud — a new installation has been
+            // through StartNew. So does everyone whose dictation language the pack of TinyASR does not have.
             value.TinyAsrDefaultApplied = true;
-            value.SwitchToTinyAsr = value.Provider is TranscriptionProvider.MicLink or TranscriptionProvider.Local
-                                    && TinyAsrLanguages.Of(value.MicLinkLanguage) is not null;
+            value.SwitchToTinyAsr = value.Provider == TranscriptionProvider.Local && TinyAsrLanguages.Of(value.MicLinkLanguage) is not null;
         }
+    }
+
+    /// <summary>The settings of a new installation, written at once: TinyASR is its engine as soon as the model works. Later
+    /// starts find the file, so a first start that was broken off is still a new installation.</summary>
+    public static void StartNew(string path)
+    {
+        var value = new AppSettings { TinyAsrDefaultApplied = true };
+        value.SwitchToTinyAsr = TinyAsrLanguages.Of(value.MicLinkLanguage) is not null;
+        JsonFile.Save(path, value);
     }
 
     /// <summary>The name of the slot of a button of the mouse, as <see cref="AppSettings.ButtonCommands"/> knows it.</summary>
