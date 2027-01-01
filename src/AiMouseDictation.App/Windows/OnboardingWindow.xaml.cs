@@ -81,6 +81,8 @@ public partial class OnboardingWindow : Window
         SubText.Text = step switch
         {
             0 => T("Зажмите голосовую кнопку мыши и говорите — готовый текст появится там, где курсор. Языки: русский, английский и ещё 30 — в меню значка в трее."),
+            1 when _ctx.Settings.Read(s => s.SwitchToTinyAsr || s.Provider == TranscriptionProvider.TinyAsr) =>
+                T("По умолчанию речь распознаёт TinyASR на этом компьютере: ключ не нужен, звук никуда не уходит. Его модель ({0:0} МБ) скачивается сама, а до этого работает облако MicLink. Другие движки — на странице «Диктовка».", _ctx.Engines.TinyAsr.Model.TotalBytes / 1048576.0),
             1 => T("По умолчанию работает облако MicLink (модель 61): ключ не нужен. Deepgram и Gemini добавляют живой текст, десятки языков и исправление речи — по желанию."),
             2 => T("Вставьте USB-приёмник и включите мышь. Затем нажмите любую кнопку, чтобы проверить её."),
             3 => T("Зажмите голосовую кнопку и скажите что-нибудь обычным голосом."),
@@ -147,7 +149,7 @@ public partial class OnboardingWindow : Window
         var gemini = Ui.Password(T("Ключ Gemini (необязательно)"));
         var status = Ui.Text("", JotUI.Label, wrap: true);
         var card = Ui.Card(T("Ключи (необязательно)"),
-            Ui.Subtitle(T("Облако MicLink уже работает. Ключи нужны только для движков Deepgram и Gemini; сохранить можно и позже в настройках.")),
+            Ui.Subtitle(T("Диктовка уже работает без ключа. Ключи нужны только для движков Deepgram и Gemini; сохранить можно и позже в настройках.")),
             Ui.Horizontal(deepgram, Ui.Button(T("Сохранить Deepgram"), () => Save(CredentialStore.DeepgramTarget, deepgram, T("Ключ Deepgram сохранён.")))),
             Ui.Horizontal(gemini, Ui.Button(T("Сохранить Gemini"), () => Save(CredentialStore.GeminiTarget, gemini, T("Ключ Gemini сохранён.")))),
             status);

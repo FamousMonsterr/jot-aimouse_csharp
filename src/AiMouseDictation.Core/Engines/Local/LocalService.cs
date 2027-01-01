@@ -41,21 +41,43 @@ public static class LocalEngineWords
 }
 
 /// <summary>
-/// Recognition on this computer with Parakeet TDT 0.6B v3: no cloud, no key, the sound never leaves the machine.
+/// Recognition on this computer: no cloud, no key, the sound never leaves the machine. One service holds one model — Parakeet
+/// TDT 0.6B v3 (<see cref="Parakeet"/>) or TinyASR (<see cref="TinyAsr"/>).
 /// A dictation is recognized whole; the pill shows guesses that are the same recognition of the sound so far, made
-/// again and again while the user speaks. The model finds the language itself (25 European languages), so the language
-/// of the buttons and of the settings does not apply to this engine; the rules of the dictionary are applied after it
-/// as after any other.
+/// again and again while the user speaks. Parakeet finds the language itself (25 European languages), so the language
+/// of the buttons and of the settings does not apply to it; TinyASR is told one. The rules of the dictionary are applied
+/// after them as after any other.
 /// </summary>
-public sealed class LocalService(LocalModel model) : ITranscriptionService
+public sealed class LocalService : ITranscriptionService
 {
+    private readonly LocalModel model;
+    private readonly Func<SessionLanguage, LocalLanguage> _language;
+
+    internal LocalService(LocalModel model, Func<LocalModel, ILoadedModel> load, Func<SessionLanguage, LocalLanguage> language)
+    {
+        this.model = model;
+        _language = language;
+        Recognizer = new LocalRecognizer(model, load);
+    }
+
+    public LocalService(LocalModel model) : this(model, files => new ParakeetModel(files), _ => LocalLanguage.Any) { }
+
+    public static LocalService Parakeet(LocalModel model) => new(model);
+
+    /// <param name="language">The dictation language of the settings at the moment of a dictation («RU_RU»).</param>
+    public static LocalService TinyAsr(LocalModel model, Func<string> language) =>
+        new(model, files => new TinyAsrModel(files), session => TinyAsrLanguages.Choose(session.Override, language(), IsEnglish));
+
+    internal LocalLanguage LanguageOf(SessionLanguage session) => _language(session);
+
     public string Provider => "local";
     public bool SupportsBatchFallback => true;
     /// <summary>What History keeps as the model of a record made with this engine.</summary>
     public const string Id = LocalModel.Name + "/auto";
-    public string ModelId => Id;
+    public static readonly string TinyAsrId = LocalModelInfo.TinyAsr.Name + "/auto";
+    public string ModelId => model.Info.Name + "/auto";
     public LocalModel Model => model;
-    internal LocalRecognizer Recognizer { get; } = new(model);
+    internal LocalRecognizer Recognizer { get; }
 
     /// <summary>The model is in memory now; it is let go after a long time without dictations.</summary>
     public bool InMemory => Recognizer.IsLoaded;
@@ -80,7 +102,7 @@ public sealed class LocalService(LocalModel model) : ITranscriptionService
             AppLog.Warn($"local model: not in place ({model.State}{(model.IsDownloading ? $" {model.Progress:P0}" : "")}) — the dictation goes to the retry queue");
             return null;
         }
-        return new LocalLiveSession(this);
+        return new LocalLiveSession(this, LanguageOf(language));
     }
 
     public async Task<TranscriptionResult> TranscribeAsync(ReadOnlyMemory<byte> wavBytes, double durationSeconds, SessionLanguage language,
@@ -94,7 +116,7 @@ public sealed class LocalService(LocalModel model) : ITranscriptionService
         string text;
         try
         {
-            text = await Recognizer.DecodeAsync(LocalAudio.Pieces(LocalAudio.Lead(samples)), ct);
+            text = await Recognizer.DecodeAsync(LocalAudio.Pieces(LocalAudio.Lead(samples)), LanguageOf(language), ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -135,7 +157,7 @@ public sealed class LocalService(LocalModel model) : ITranscriptionService
 /// One dictation with the local model. The sound is kept from the first frame — nothing is lost while the model loads —
 /// and a worker recognizes it again and again for the pill; the end is one recognition of the whole.
 /// </summary>
-internal sealed class LocalLiveSession(LocalService service) : ILiveTranscriber
+internal sealed class LocalLiveSession(LocalService service, LocalLanguage language) : ILiveTranscriber
 {
     private static readonly TimeSpan Poll = TimeSpan.FromMilliseconds(100);
     private readonly LocalPcmBuffer _buffer = new();
@@ -178,7 +200,7 @@ internal sealed class LocalLiveSession(LocalService service) : ILiveTranscriber
                 try
                 {
                     // Not stopped on purpose: a decode once begun ends, and its answer is kept — it may be the whole dictation.
-                    text = await service.Recognizer.DecodeAsync([guess], CancellationToken.None);
+                    text = await service.Recognizer.DecodeAsync([guess], language, CancellationToken.None);
                 }
                 finally
                 {
@@ -217,7 +239,7 @@ internal sealed class LocalLiveSession(LocalService service) : ILiveTranscriber
         // The deadline is the one the cloud is given; the processor is asked once and its answer is the dictation, so it is
         // waited for whatever the clock says.
         var clock = Stopwatch.StartNew();
-        var text = await service.Recognizer.DecodeAsync(LocalAudio.Pieces(samples), ct);
+        var text = await service.Recognizer.DecodeAsync(LocalAudio.Pieces(samples), language, ct);
         AppLog.Info($"local: {samples.Length / (double)LocalAudio.Rate:0.0} s of sound recognized in {clock.Elapsed.TotalSeconds:0.00} s");
         return new TranscriptionResult(text, service.ModelId);
     }

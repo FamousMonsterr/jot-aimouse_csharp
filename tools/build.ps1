@@ -13,6 +13,7 @@ if (-not $Version) {
   } else { $Version = "0.0.0-dev" }
 }
 Write-Host "version $Version"
+& (Join-Path $PSScriptRoot "build-tinyasr.ps1")       # the library of the default engine: goes into the exe
 dotnet publish src/AiMouseDictation.App/AiMouseDictation.App.csproj -c $Configuration -r win-x64 --self-contained true `
   -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true `
   -p:PublishTrimmed=false -p:Version=$Version -o publish --nologo -v q

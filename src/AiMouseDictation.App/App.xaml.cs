@@ -82,7 +82,17 @@ public partial class App : Application
         var paths = new AppPaths(shots ? Path.Combine(Path.GetTempPath(), "AiMouseDictation-shots") : null);
         if (shots && Directory.Exists(paths.Root))
             Directory.Delete(paths.Root, true);
-        AppLog.Init(paths.LogFile);
+        // A new installation is known by its data folder before the first line is written there. The setup runs the new program
+        // with `--quit` before the first start: on a computer without the program that must leave nothing behind.
+        var unused = paths.IsUnused;
+        var quit = args.Contains("--quit");
+        if (unused && !quit)
+        {
+            try { SettingsStore.StartNew(paths.SettingsFile); }
+            catch (Exception error) { AppLog.Warn("the settings of a new installation could not be written: " + error.Message); }
+        }
+        if (!unused || !quit)
+            AppLog.Init(paths.LogFile);
         AppLog.Info($"start {Environment.ProcessPath} ({string.Join(' ', args)})");
         // The interface language: `--lang en|ru` wins; otherwise the setting, once it is loaded; otherwise the Windows language.
         var forcedLanguage = ArgValue(args, "--lang");
@@ -120,10 +130,11 @@ public partial class App : Application
             return;
         }
         paths.SoundsDir = ResolveSoundsDir();
-        UnpackSounds(paths.SoundsDir);
+        if (!unused || !quit)
+            UnpackSounds(paths.SoundsDir);
 
         // `--quit` (the setup, scripts): ask the running copy to exit and wait for it. Exit code 0 when it listened.
-        if (args.Contains("--quit"))
+        if (quit)
         {
             var signalled = SingleInstance.QuitRunning();
             var name = Path.GetFileNameWithoutExtension(Environment.ProcessPath);
@@ -306,12 +317,19 @@ public partial class App : Application
         { Keyboard = keyboardHook };
         ctx.OpenMenuRequested = () => Dispatcher.BeginInvoke(new Action(OpenQuickMenu));
         _ctx = ctx;
-        // The local model: while its engine is chosen, a model that is in place comes into memory before the first dictation,
-        // and the records that waited for it are recognized once it is there.
-        engines.LocalModel.Refresh();
-        engines.LocalModel.Changed += () => Dispatcher.BeginInvoke(new Action(() => LocalModelChanged(engines, settings, retry)));
-        if (settings.Read(s => s.Provider) == TranscriptionProvider.Local)
-            LocalModelChanged(engines, settings, retry);
+        // The local models: while the engine of one is chosen, a model that is in place comes into memory before the first
+        // dictation, and the records that waited for it are recognized once it is there.
+        foreach (var local in new[] { engines.Local, engines.TinyAsr })
+        {
+            local.Model.Refresh();
+            local.Model.Changed += () => Dispatcher.BeginInvoke(new Action(() => LocalModelChanged(engines, settings, retry)));
+        }
+        LocalModelChanged(engines, settings, retry);
+        // TinyASR, the default engine: its model is downloaded by the program itself, and the engine of before dictates until
+        // it works. A demo / screenshot / probe copy downloads nothing.
+        engines.Switch.Switched += () => coordinator.RaiseNotice(PillTexts.SwitchedToTinyAsr, TimeSpan.FromSeconds(5));
+        if (!demoRun)
+            engines.Switch.Start();
         menu = quickMenu;
         mouseMic.Changed += () => Dispatcher.BeginInvoke(new Action(() =>
         {
@@ -504,6 +522,7 @@ public partial class App : Application
             {
                 s.HasCompletedOnboarding = true;
                 s.MicLinkLanguage = Text.IsEnglish ? "EN_US" : "RU_RU";       // the dictation language of the pictures follows the interface one
+                s.SwitchToTinyAsr = false;                                    // this copy downloads nothing: its page waits for no model
             }, save: false);
             if (ArgValue(args, "--probe-search") is { } searchOut)
             {
@@ -1623,6 +1642,7 @@ public partial class App : Application
             if (place++ == 3)
                 language.Items.Add(new Separator());             // the three most used, then all the other languages of the model
             var item = new MenuItem { Header = T(MicLinkOptions.LanguageName(code)), IsCheckable = true, Command = new RelayCommand(() => SetLanguage(code)) };
+            ToolTipService.SetShowOnDisabled(item, true);
             _languageItems[code] = item;
             language.Items.Add(item);
         }
@@ -1760,15 +1780,16 @@ public partial class App : Application
         return (parts, hosts);
     }
 
-    /// <summary>When the local engine is chosen, and at every change of its model while it is: a model that is in place comes
-    /// into memory before the first dictation, and the records that waited for it are recognized. The installation of the model
-    /// is not begun here: it begins only by the button on the page «Dictation» (0.1.25 — the user asked for a process under
-    /// their own control), and the page says what to press when the model is not there.</summary>
+    /// <summary>When a local engine is chosen, and at every change of its model while it is: a model that is in place comes
+    /// into memory before the first dictation, and the records that waited for it are recognized. The installation is not begun
+    /// here: that of Parakeet begins only by the button on the page «Dictation» (0.1.25 — the user asked for a process under
+    /// their own control), and the page says what to press when the model is not there; that of TinyASR is the work of
+    /// <see cref="AiMouseDictation.Core.Engines.Local.TinyAsrSwitch"/>.</summary>
     private static void LocalModelChanged(EngineFactory engines, SettingsStore settings, RetryQueue retry)
     {
-        if (settings.Read(s => s.Provider) != TranscriptionProvider.Local || !engines.LocalModel.IsReady)
+        if (engines.LocalOf(settings.Read(s => s.Provider)) is not { Model.IsReady: true } local)
             return;
-        engines.Local.WarmInBackground();
+        local.WarmInBackground();
         _ = retry.DrainAsync(CancellationToken.None);
     }
 
@@ -1807,14 +1828,20 @@ public partial class App : Application
         _mouseMicItem.Header = mic.Enabled ? T("Мышь — микрофон для программ") + " · " + mic.ShortText : T("Мышь — микрофон для программ");
         _installMicItem.Visibility = mic.Cable?.IsVbCable == true ? Visibility.Collapsed : Visibility.Visible;
         var language = _ctx.Settings.Read(s => s.MicLinkLanguage);
+        var provider = _ctx.Settings.Read(s => s.Provider);
         foreach (var (code, item) in _languageItems)
+        {
             item.IsChecked = code == language;
+            // TinyASR has three languages: the others can be chosen with another engine.
+            item.IsEnabled = provider != TranscriptionProvider.TinyAsr || AiMouseDictation.Core.Engines.Local.TinyAsrLanguages.Of(code) is not null;
+            item.ToolTip = item.IsEnabled ? null : T("TinyASR понимает русский, английский и украинский");
+        }
         _autostartItem.IsChecked = Autostart.IsEnabled;
         // A test copy keeps its label: with the normal text two identical icons sat in the tray (the user's and mine).
         // The engine that works now is in the hint of the tray too: one more place to see that the choice took effect.
         _ctx.Tray.ToolTip = _ctx.Tray.TestMode
             ? T("Диктовка AiMouse {0} — тестовая копия", UpdateService.RunningVersion)
-            : T("Диктовка AiMouse {0} — {1}", UpdateService.RunningVersion, _ctx.Settings.Read(s => s.Provider) == TranscriptionProvider.Local
+            : T("Диктовка AiMouse {0} — {1}", UpdateService.RunningVersion, provider.IsLocal()
                 ? T("на этом компьютере")
                 : T(MicLinkOptions.LanguageName(language)));
     }

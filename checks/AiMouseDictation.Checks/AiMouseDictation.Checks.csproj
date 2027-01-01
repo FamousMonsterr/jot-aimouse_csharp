@@ -10,4 +10,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\AiMouseDictation.Core\AiMouseDictation.Core.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <None Include="samples\*.wav" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

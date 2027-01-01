@@ -375,10 +375,10 @@ public sealed class DictationCoordinator : IAsyncDisposable
             Status = SessionStatus.Recording,
             TargetAppId = s.TargetProcess,
             TargetAppName = CurrentWindowTitle(_services.Foreground),
-            // The local model finds the language itself: «auto» is what History shows.
+            // Parakeet finds the language itself: «auto» is what History shows.
             Language = language.Override ?? (settings.Provider switch
             {
-                TranscriptionProvider.MicLink => settings.MicLinkLanguage,
+                TranscriptionProvider.MicLink or TranscriptionProvider.TinyAsr => settings.MicLinkLanguage,
                 TranscriptionProvider.Local => "auto",
                 _ => settings.DeepgramLanguage,
             }),

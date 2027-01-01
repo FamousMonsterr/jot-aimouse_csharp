@@ -19,7 +19,9 @@ public sealed class EngineFactory
         Keys = new AppKeyStore();
         Gemini = new GeminiService(settings, Keys);
         LocalModel = new LocalModel(paths, localParts, localHosts);
-        Local = new LocalService(LocalModel);
+        Local = LocalService.Parakeet(LocalModel);
+        TinyAsr = LocalService.TinyAsr(new LocalModel(paths, info: LocalModelInfo.TinyAsr), () => settings.Read(s => s.MicLinkLanguage));
+        Switch = new TinyAsrSwitch(settings, TinyAsr);
     }
 
     public SettingsStore Settings { get; }
@@ -28,12 +30,24 @@ public sealed class EngineFactory
     /// <summary>The local model and its files on disk (one for the whole program: the download is shown on the settings page).</summary>
     public LocalModel LocalModel { get; }
     public LocalService Local { get; }
+    /// <summary>The default engine and the way to it: its model is installed by the program itself.</summary>
+    public LocalService TinyAsr { get; }
+    public TinyAsrSwitch Switch { get; }
+
+    /// <summary>The service of an engine that works on this computer; null for a service of the net.</summary>
+    public LocalService? LocalOf(TranscriptionProvider provider) => provider switch
+    {
+        TranscriptionProvider.Local => Local,
+        TranscriptionProvider.TinyAsr => TinyAsr,
+        _ => null,
+    };
 
     public ITranscriptionService Create() => Settings.Read(s => s.Provider) switch
     {
         TranscriptionProvider.Deepgram => new DeepgramService(Settings, Keys),
         TranscriptionProvider.Gemini => Gemini,
         TranscriptionProvider.Local => Local,
+        TranscriptionProvider.TinyAsr => TinyAsr,
         _ => new MicLinkService(new MicLinkOptions(DefaultLanguage: Settings.Read(s => s.MicLinkLanguage))),
     };
 

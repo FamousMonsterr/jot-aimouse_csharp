@@ -144,7 +144,7 @@ public static class Pages
             if (m.ErrorMessage is not null)
                 lines.Add(T("Подробности: ") + (m.ErrorMessage.Length > 160 ? m.ErrorMessage[..160] : m.ErrorMessage));
             if (m.ModelId is { } model)
-                lines.Add(T("Модель: ") + (model == LocalService.Id ? T("Parakeet v3 — на этом компьютере") : model));
+                lines.Add(T("Модель: ") + (model == LocalService.Id ? T("Parakeet v3 — на этом компьютере") : model == LocalService.TinyAsrId ? T("TinyASR — на этом компьютере") : model));
             lines.Add(audioPath.Length > 0 && File.Exists(audioPath) ? T("Звук записи сохранён.") : T("Звук записи удалён по сроку хранения или не записывался."));
             playButton.IsEnabled = audioPath.Length > 0 && File.Exists(audioPath);
             detail.Text = string.Join(Environment.NewLine, lines);
@@ -938,18 +938,33 @@ public static class Pages
             TranscriptionProvider.MicLink => T("Облако MicLink (модель 61)"),
             TranscriptionProvider.Deepgram => "Deepgram Nova-3",
             TranscriptionProvider.Gemini => "Google Gemini",
+            TranscriptionProvider.TinyAsr => T("На этом компьютере (TinyASR)"),
             _ => T("На этом компьютере (Parakeet v3)"),
         };
-        var engines = Enum.GetValues<TranscriptionProvider>();
+        var engines = EngineOrder;
         // What works now, in one line under the list: the choice works at once, and with the local engine the line says whether
         // its model is there and what to press. Until 0.1.24 nothing on the page told whether the engine had switched: on
         // 2026-12-09 the user chose the local engine and dictated — and took the silence of the model being loaded (seven
         // seconds without a word) for a switch that had not happened.
         var engineStatus = Ui.Text("", JotUI.Body, FontWeights.SemiBold, wrap: true);
         Action refreshCard = () => { };
+        System.Windows.Controls.ComboBox provider = null!;
+        var following = false;
         void RefreshEngine()
         {
-            var look = LocalLook.Of(ctx);
+            // The engine may change by itself while the page is open (TinyASR): the list follows, and that is no choice.
+            if (provider is not null && LocalSample is null)
+            {
+                following = true;
+                provider.SelectedIndex = Array.IndexOf(engines, ShownEngine(ctx));
+                following = false;
+            }
+            if (TinyAsrStatus(ctx) is { } tiny)
+            {
+                (engineStatus.Text, engineStatus.Foreground) = tiny;
+                return;
+            }
+            var look = LocalLook.Of(ctx, TranscriptionProvider.Local);
             if (!look.Chosen)
             {
                 // The cloud and the other services work whatever is on the disk.
@@ -974,7 +989,6 @@ public static class Pages
                 _ => (T("Движок «На этом компьютере» выбран, но модель не установлена: нажмите «Установить модель» ниже ({0:0} МБ, один раз) — без модели диктовки сохраняются в историю и распознаются после установки.", size), Theme.Error),
             };
         }
-        System.Windows.Controls.ComboBox provider = null!;
         void Choose(TranscriptionProvider engine)
         {
             // The list is turned as when the user chooses in it: the page hears of it and follows.
@@ -982,20 +996,26 @@ public static class Pages
             if (provider.SelectedIndex != index)
                 provider.SelectedIndex = index;
         }
-        provider = Ui.Combo(engines, S(ctx, s => s.Provider), v =>
+        provider = Ui.Combo(engines, ShownEngine(ctx), v =>
         {
-            // The engine works from this moment. The installation of the model of the local one is not begun here — only by
-            // the button of its card (0.1.25).
-            Set(ctx, s => s.Provider = v, nameof(AppSettings.Provider));
+            if (following)
+                return;
+            // The engine works from this moment. The installation of Parakeet is not begun here — only by the button of its
+            // card (0.1.25). TinyASR downloads its model by itself and comes on when it works.
+            ctx.Engines.Switch.Choose(v);
             RefreshEngine();
             refreshCard();
         }, NameOf);
         var providerCard = Ui.Card(T("Движок распознавания"),
             Ui.Row(Ui.Text(T("Движок")), provider),
             engineStatus,
-            Ui.Subtitle(T("Выбранный движок начинает работать сразу — ничего сохранять не нужно. Облако MicLink работает без ключа: модель 61 понимает 32 языка, от русского и английского до японского и иврита. Deepgram и Gemini подключаются со своим ключом на странице «Ключи API».")),
-            Ui.Row(Ui.Text(T("Язык для облака MicLink")), Ui.Combo(MicLinkOptions.LanguagesInUserOrder.ToArray(), S(ctx, s => s.MicLinkLanguage), v => Set(ctx, s => s.MicLinkLanguage = v, nameof(AppSettings.MicLinkLanguage)), LanguageName)),
-            Ui.Subtitle(T("Язык для MicLink задаётся явно: облако не определяет его само, с неверным языком получается пустота или бессмыслица.")));
+            Ui.Subtitle(T("Выбранный движок начинает работать сразу — ничего сохранять не нужно. TinyASR включается, когда скачается его модель: до этого диктует прежний движок. Облако MicLink работает без ключа: модель 61 понимает 32 языка, от русского и английского до японского и иврита. Deepgram и Gemini подключаются со своим ключом на странице «Ключи API».")),
+            Ui.Row(Ui.Text(T("Язык для TinyASR и MicLink")), Ui.Combo(MicLinkOptions.LanguagesInUserOrder.ToArray(), S(ctx, s => s.MicLinkLanguage), v =>
+            {
+                Set(ctx, s => s.MicLinkLanguage = v, nameof(AppSettings.MicLinkLanguage));
+                RefreshEngine();                     // TinyASR has three of these languages: the line says so for the others
+            }, LanguageName)),
+            Ui.Subtitle(T("TinyASR понимает русский, английский и украинский и обычно сам замечает, что вы заговорили по-английски. Облако MicLink язык не определяет: с неверным получается пустота или бессмыслица.")));
 
         var deepgram = Ui.Card("Deepgram Nova-3",
             Ui.Row(Ui.Text(T("Модель")), Ui.Combo(new[] { "nova-3", "nova-2" }, S(ctx, s => s.DeepgramModel), v => Set(ctx, s => s.DeepgramModel = v, nameof(AppSettings.DeepgramModel)))),
@@ -1014,20 +1034,66 @@ public static class Pages
             Ui.Row(Ui.Text(T("Старый эндпоинт распознавания")), Ui.Toggle("", S(ctx, s => s.LegacyTranscribeEndpoint), v => Set(ctx, s => s.LegacyTranscribeEndpoint = v, nameof(AppSettings.LegacyTranscribeEndpoint)))),
             Ui.Subtitle(T("Исправление текста (чистка) — отдельный проход через Gemini: убирает паразиты и самопоправки, ставит пунктуацию. Он включается здесь и требует ключа Gemini.")));
 
-        var (localCard, refresh, controls) = LocalCard(ctx, RefreshEngine, Choose, engineStatus, provider);
+        var (tinyCard, refreshTiny, _) = LocalCard(ctx, TranscriptionProvider.TinyAsr, RefreshEngine, Choose, engineStatus, provider);
+        var (localCard, refreshLocal, controls) = LocalCard(ctx, TranscriptionProvider.Local, RefreshEngine, Choose, engineStatus, provider);
         if (ctx.Tray.TestMode)
             LastLocalControls = controls;
-        refreshCard = refresh;
+        refreshCard = () =>
+        {
+            refreshTiny();
+            refreshLocal();
+        };
         // A screenshot session with the engine of the sample chosen: the list shows it chosen too.
-        if (ctx.Tray.TestMode && LocalLook.Of(ctx).Chosen)
+        if (ctx.Tray.TestMode && LocalLook.Of(ctx, TranscriptionProvider.Local).Chosen)
             provider.SelectedIndex = Array.IndexOf(engines, TranscriptionProvider.Local);
-        var body = Ui.Stack(providerCard, localCard, deepgram, gemini);
+        var body = Ui.Stack(providerCard, tinyCard, localCard, deepgram, gemini);
         return Ui.Page(T("Диктовка"), body, Ui.Subtitle(T("Какая модель слушает и что делает с текстом.")));
     }
 
     // ---------------------------------------------------------------- local model
 
-    /// <summary>What a screenshot session shows of the local engine on the page «Dictation»: the state of its model — "missing",
+    /// <summary>The engines as the list shows them: those of this computer first, the default one at the head.</summary>
+    private static readonly TranscriptionProvider[] EngineOrder =
+        [TranscriptionProvider.TinyAsr, TranscriptionProvider.Local, TranscriptionProvider.MicLink, TranscriptionProvider.Deepgram, TranscriptionProvider.Gemini];
+
+    /// <summary>The engine the list shows: TinyASR from the moment it is to come on, whoever dictates until then.</summary>
+    private static TranscriptionProvider ShownEngine(AppContext ctx) => S(ctx, s => s.SwitchToTinyAsr ? TranscriptionProvider.TinyAsr : s.Provider);
+
+    /// <summary>The line of the engine while it is TinyASR or TinyASR is on its way: who dictates now and what is awaited. Null
+    /// when TinyASR has nothing to do with it.</summary>
+    private static (string Text, Brush Color)? TinyAsrStatus(AppContext ctx)
+    {
+        var model = ctx.Engines.TinyAsr.Model;
+        if (ctx.Engines.Switch.Pending)
+        {
+            var now = S(ctx, s => s.Provider) switch
+            {
+                TranscriptionProvider.Local => T("Сейчас диктует: Parakeet v3 на этом компьютере."),
+                TranscriptionProvider.Deepgram => T("Сейчас диктует: Deepgram Nova-3 — нужен ключ на странице «Ключи API»."),
+                TranscriptionProvider.Gemini => T("Сейчас диктует: Google Gemini — нужен ключ на странице «Ключи API»."),
+                _ => T("Сейчас диктует: облако MicLink (модель 61)."),
+            } + " ";
+            return ctx.Engines.Switch.LoadError is { } error ? (now + T("TinyASR скачан, но не запустился: {0}", error), Theme.Error)
+                : model.State switch
+                {
+                    LocalModelState.Ready => (now + T("TinyASR скачан и сейчас включится."), Theme.OnSurface),
+                    LocalModelState.Downloading => (now + T("TinyASR скачивается ({0:P0}) и включится сам.", model.Progress), Theme.OnSurface),
+                    _ => (now + T("TinyASR включится сам, когда скачается его модель: программа повторяет попытку каждые 10 минут и когда появляется сеть."), Theme.OnSurface),
+                };
+        }
+        if (S(ctx, s => s.Provider) != TranscriptionProvider.TinyAsr)
+            return null;
+        return model.State switch
+        {
+            LocalModelState.Ready when TinyAsrLanguages.Of(S(ctx, s => s.MicLinkLanguage)) is null =>
+                (T("Сейчас диктует: TinyASR на этом компьютере. Он понимает только русский, английский и украинский — для другого языка выберите другой движок."), Theme.Error),
+            LocalModelState.Ready => (T("Сейчас диктует: TinyASR на этом компьютере — звук не покидает компьютер, интернет не нужен."), Theme.Success),
+            LocalModelState.Downloading => (T("Движок TinyASR включён, но его модель ещё скачивается ({0:P0}): пока диктовки сохраняются в историю и распознаются после установки.", model.Progress), Theme.OnSurface),
+            _ => (T("Движок TinyASR включён, но его модели нет на диске: нажмите «Установить модель» ниже — пока диктовки сохраняются в историю и распознаются после установки."), Theme.Error),
+        };
+    }
+
+    /// <summary>What a screenshot session shows of the engine of Parakeet on the page «Dictation»: the state of its model — "missing",
     /// "interrupted", "downloading", "failed" or "ready" — with "-chosen" or "-notchosen" for the engine ("ready-cold":
     /// installed, not in memory); otherwise the real state of its files and the real choice of the engine.</summary>
     public static string? LocalSample { get; set; }
@@ -1045,11 +1111,12 @@ public static class Pages
     private sealed record LocalLook(bool Chosen, LocalModelState State, double Part, bool InMemory, string? Error)
     {
         /// <summary>The real facts — or, in a screenshot session, those <see cref="LocalSample"/> names.</summary>
-        public static LocalLook Of(AppContext ctx)
+        public static LocalLook Of(AppContext ctx, TranscriptionProvider engine)
         {
-            var model = ctx.Engines.LocalModel;
-            var look = new LocalLook(S(ctx, s => s.Provider) == TranscriptionProvider.Local, model.State, model.Progress, ctx.Engines.Local.InMemory, model.Error);
-            if (!ctx.Tray.TestMode || LocalSample is not { } sample)
+            var service = ctx.Engines.LocalOf(engine)!;
+            var model = service.Model;
+            var look = new LocalLook(ShownEngine(ctx) == engine, model.State, model.Progress, service.InMemory, model.Error);
+            if (engine != TranscriptionProvider.Local || !ctx.Tray.TestMode || LocalSample is not { } sample)
                 return look;
             var words = sample.Split('-');
             var state = words[0] switch
@@ -1072,23 +1139,24 @@ public static class Pages
         }
     }
 
-    /// <summary>The card of the local engine: whether its model is installed, the installation with its progress (begun only
-    /// by the button and stopped by the one next to it — as the driver of the virtual microphone is installed), the press that
+    /// <summary>The card of a local engine: whether its model is installed, the installation with its progress (that of Parakeet
+    /// is begun only by the button, that of TinyASR by the program too; the button next to it stops it), the press that
     /// turns the engine on once the model is there, and what the model is. It follows the model while the page is open, and
     /// <paramref name="refreshEngine"/> draws the line of the engine over it anew every time. Returns the card, its refresh and
     /// its controls (for a check).</summary>
-    private static (UIElement Card, Action Refresh, LocalControls Controls) LocalCard(AppContext ctx, Action refreshEngine, Action<TranscriptionProvider> choose,
+    private static (UIElement Card, Action Refresh, LocalControls Controls) LocalCard(AppContext ctx, TranscriptionProvider engine, Action refreshEngine, Action<TranscriptionProvider> choose,
         TextBlock refreshEngineStatus, ComboBox comboProvider)
     {
-        var model = ctx.Engines.LocalModel;
-        var local = ctx.Engines.Local;
+        var local = ctx.Engines.LocalOf(engine)!;
+        var model = local.Model;
+        var tiny = engine == TranscriptionProvider.TinyAsr;
         var status = Ui.Text("", JotUI.Body, wrap: true);
         var progress = new ProgressBar { Minimum = 0, Maximum = 1, Height = 8, Margin = new Thickness(0, JotUI.Xs, 0, JotUI.Xs), Visibility = Visibility.Collapsed };
         Button install = null!, stop = null!, enable = null!;
 
         void Refresh()
         {
-            var look = LocalLook.Of(ctx);
+            var look = LocalLook.Of(ctx, engine);
             var size = model.TotalBytes / 1048576.0;
             // The model is there and the engine is not chosen: the words under it say so, the button below turns it on.
             var off = look.State == LocalModelState.Ready && !look.Chosen ? " " + T("Движок пока не выбран.") : "";
@@ -1109,6 +1177,7 @@ public static class Pages
                 LocalModelState.Downloading => (T("Устанавливаю модель… {0:P0} из {1:0} МБ", look.Part, size), Theme.OnSurface),
                 LocalModelState.Failed => (T("Не удалось установить модель: {0}", look.Error ?? T("ошибка")), Theme.Error),
                 LocalModelState.Ready when look.InMemory => (T("Модель установлена и в памяти ({0:0} МБ).", size) + off, Theme.Success),
+                LocalModelState.Ready when tiny => (T("Модель установлена ({0:0} МБ). В память она загружается перед диктовкой меньше чем за секунду; после 30 минут без диктовок память освобождается.", size) + off, Theme.Success),
                 LocalModelState.Ready => (T("Модель установлена ({0:0} МБ). В память она загружается перед диктовкой — несколько секунд — и занимает около 800 МБ; после 30 минут без диктовок память освобождается.", size) + off, Theme.Success),
                 _ when look.Part > 0 => (T("Установка прервана — скачано {0:P0} из {1:0} МБ. «Продолжить установку» докачает остальное с того же места.", look.Part, size), Theme.Error),
                 _ => (T("Модель не установлена: один раз нужно скачать {0:0} МБ с Hugging Face — кнопкой «Установить модель». Скачивание можно прервать: оно продолжится с того же места.", size), Theme.OnSurface),
@@ -1116,28 +1185,53 @@ public static class Pages
             refreshEngine();
         }
 
-        install = Ui.Button(T("Установить модель"), () => model.DownloadInBackground(), primary: true);
-        stop = Ui.Button(T("Остановить"), () => model.Stop());
-        enable = Ui.Button(T("Включить движок «На этом компьютере»"), () => choose(TranscriptionProvider.Local), primary: true);
+        install = Ui.Button(T("Установить модель"), () =>
+        {
+            if (!tiny)
+            {
+                model.DownloadInBackground();
+                return;
+            }
+            // Its model is installed to dictate with it: the engine comes on by itself when the files are there.
+            ctx.Engines.Switch.Choose(TranscriptionProvider.TinyAsr);
+            Refresh();
+        }, primary: true);
+        stop = Ui.Button(T("Остановить"), () =>
+        {
+            if (tiny)
+                ctx.Engines.Switch.Stop();
+            else
+                model.Stop();
+        });
+        enable = Ui.Button(tiny ? T("Включить движок TinyASR") : T("Включить движок «На этом компьютере»"), () => choose(engine), primary: true);
         void Changed() => Application.Current.Dispatcher.BeginInvoke(new Action(Refresh));
+        void SettingChanged(string name)
+        {
+            if (name is nameof(AppSettings.Provider) or nameof(AppSettings.SwitchToTinyAsr))
+                Changed();
+        }
         void Loaded(object? sender, RoutedEventArgs e)
         {
             model.Changed += Changed;
             local.MemoryChanged += Changed;
+            ctx.Settings.Changed += SettingChanged;
             Refresh();
         }
         void Unloaded(object sender, RoutedEventArgs e)
         {
             model.Changed -= Changed;
             local.MemoryChanged -= Changed;
+            ctx.Settings.Changed -= SettingChanged;
         }
         var body = Ui.Stack(status, progress, Ui.Horizontal(install, stop), enable,
-            Ui.Subtitle(T("NVIDIA Parakeet TDT 0.6B v3, лицензия CC-BY-4.0. 25 европейских языков — русский, английский, украинский и другие; язык модель определяет сама, поэтому язык кнопок и облака на неё не действует. Запятые, точки и заглавные буквы расставляет тоже она. Если первые слова фразы не попали в запись, текст может выйти без запятых.")),
-            Ui.Button(T("Страница модели"), () => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(LocalModel.Page) { UseShellExecute = true })));
+            Ui.Subtitle(tiny
+                ? T("TinyASR (Telegram), лицензия Apache-2.0. Русский, английский и украинский; запятые, точки и заглавные буквы расставляет сама. Отвечает быстрее Parakeet v3 и занимает во много раз меньше памяти. Короткие команды с именами и названиями и английскую речь Parakeet v3 распознаёт точнее.")
+                : T("NVIDIA Parakeet TDT 0.6B v3, лицензия CC-BY-4.0. 25 европейских языков — русский, английский, украинский и другие; язык модель определяет сама, поэтому язык кнопок и облака на неё не действует. Запятые, точки и заглавные буквы расставляет тоже она. Если первые слова фразы не попали в запись, текст может выйти без запятых.")),
+            Ui.Button(T("Страница модели"), () => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(model.Info.Page) { UseShellExecute = true })));
         body.Loaded += Loaded;
         body.Unloaded += Unloaded;
         Refresh();
-        return (Ui.Card(T("На этом компьютере"), body), Refresh, new LocalControls(refreshEngineStatus, comboProvider, status, progress, install, stop, enable, body));
+        return (Ui.Card(tiny ? T("На этом компьютере (TinyASR)") : T("На этом компьютере (Parakeet v3)"), body), Refresh, new LocalControls(refreshEngineStatus, comboProvider, status, progress, install, stop, enable, body));
     }
 
     /// <summary>
@@ -1169,7 +1263,7 @@ public static class Pages
         {
             Say("start");
             // The engine is chosen while its model is not installed: the line says what to press — and nothing is begun by itself.
-            var engines = Enum.GetValues<TranscriptionProvider>();
+            var engines = EngineOrder;
             controls.Provider.SelectedIndex = Array.IndexOf(engines, TranscriptionProvider.Local);
             await System.Threading.Tasks.Task.Delay(1500);
             Say("chosen");
@@ -1437,7 +1531,7 @@ public static class Pages
                 Ui.Subtitle(T("Тексты остаются в истории, пока вы их не удалите. Звук удаляется по истечении срока, как только текст получен.")),
                 Ui.Button(T("Удалить всю историю"), () => ctx.History.DeleteAll())),
             Ui.Card(T("Что покидает этот компьютер"),
-                Ui.Text(T("С движком «На этом компьютере» звук не покидает компьютер: модель Parakeet v3 (NVIDIA) распознаёт его здесь. Один раз скачиваются её файлы ({0:0} МБ) с Hugging Face.", LocalModel.Parts.Sum(part => part.Size) / 1048576.0), JotUI.Body, wrap: true),
+                Ui.Text(T("С движками «На этом компьютере» звук не покидает компьютер: модель TinyASR (Telegram) или Parakeet v3 (NVIDIA) распознаёт его здесь. Файлы модели скачиваются один раз с Hugging Face: TinyASR ({0:0} МБ) — сами, когда выбран этот движок, Parakeet ({1:0} МБ) — по кнопке.", ctx.Engines.TinyAsr.Model.TotalBytes / 1048576.0, LocalModel.Parts.Sum(part => part.Size) / 1048576.0), JotUI.Body, wrap: true),
                 Ui.Text(T("Звук с микрофона мыши → облако MicLink (live.miclink.net, Китай), нешифрованный канал. Это неофициальное использование сервиса: он может перестать работать в любой момент."), JotUI.Body, wrap: true),
                 Ui.Text(T("С ключами Deepgram / Gemini звук уходит только соответствующему сервису. Термины словаря отправляются туда же как подсказки."), JotUI.Body, wrap: true),
                 Ui.Text(T("История, настройки и ключи (диспетчер учётных данных Windows) остаются на этом компьютере. Без аналитики, без скриншотов, без записи клавиш."), JotUI.Body, wrap: true)));
@@ -1608,6 +1702,7 @@ public static class Pages
                 Ui.Text(T("Полный перенос Jot AI Mouse (форк Jot, Apache License 2.0) под Windows — для мыши AiMouse M108L и диктовки по-русски и по-английски."), JotUI.Body, wrap: true),
                 Ui.Text(T("Звуки интерфейса: Kenney «Interface Sounds», CC0. Папка sounds\\ — файлы можно заменить своими."), JotUI.Body, wrap: true),
                 Ui.Text(T("Виртуальный микрофон: VB-CABLE — VB-Audio Software (www.vb-cable.com), donationware, все благодарности приветствуются."), JotUI.Body, wrap: true),
+                Ui.Text(T("Локальное распознавание: TinyASR (Apache-2.0) — библиотека dkaraush/tinyasr и модели Telegram; определение речи — Silero VAD (MIT)."), JotUI.Body, wrap: true),
                 Ui.Text(T("Локальное распознавание: NVIDIA Parakeet TDT 0.6B v3 (CC-BY-4.0) — через sherpa-onnx (Apache-2.0) и ONNX Runtime (MIT)."), JotUI.Body, wrap: true),
                 Ui.Button(T("Страница VB-CABLE"), () => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(VirtualMicDriver.Site) { UseShellExecute = true })),
                 Ui.Button(T("Страница модели"), () => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(LocalModel.Page) { UseShellExecute = true })),

@@ -34,7 +34,7 @@ namespace AiMouseDictation.Checks;
 
 /// <summary>Console checks for the Core library: unit checks, a WAV replay through the real cloud,
 /// and a hands-free probe on the real mouse. Usage: Checks [unit|wav <file> [--coordinator]|handsfree <sec>|dongle]</summary>
-public static class Program
+public static partial class Program
 {
     private static int _failed, _passed;
 
@@ -56,6 +56,12 @@ public static class Program
                     args.Contains("late"));
             case "local":
                 return await LocalAsync(args[1], args[2], args[3], args[4], args.Skip(5).ToArray());
+            case "tinyasr-unit":
+                await TinyAsrUnitAsync();
+                Console.WriteLine($"tinyasr unit: {_passed} passed, {_failed} failed");
+                return _failed == 0 ? 0 : 1;
+            case "tinyasr":
+                return await TinyAsrAsync(args.Length > 1 ? args[1] : null);
             case "wav-cloud":
                 return await CloudTraceAsync(args.Length > 1 ? args[1] : "",
                     args.Length > 2 && int.TryParse(args[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out var runs) ? runs : 1,
@@ -708,6 +714,7 @@ public static class Program
         await QueuedReasonAsync();
         await LocalTooSlowAsync();
         await LocalModelStoreAsync();
+        await TinyAsrUnitAsync();
 
         // state machine
         DictationState? R(DictationState s, SessionEvent e) => DictationStateMachine.Reduce(s, e);

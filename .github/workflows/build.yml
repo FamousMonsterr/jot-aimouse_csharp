@@ -25,12 +25,30 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
+      - name: Build the TinyASR library
+        shell: pwsh
+        run: ./tools/build-tinyasr.ps1
+
       - name: Unit checks
         run: dotnet run --project checks/AiMouseDictation.Checks -c Release -- unit
+
+      # The real model from the Hugging Face hub through the library just built, on two recordings.
+      - name: TinyASR on Windows
+        run: dotnet run --project checks/AiMouseDictation.Checks -c Release -- tinyasr
 
       - name: Publish single-file exe
         shell: pwsh
         run: ./tools/build.ps1 -Configuration Release
+
+      # The exe itself: a new installation and an update of a user of Parakeet come to TinyASR without a press, a user of the
+      # cloud stays there — also one who only ever started 0.1.29, the last version before TinyASR, and then updated it.
+      - name: First start of the exe
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          gh release download win-v0.1.29 --pattern AiMouseDictation.exe --dir previous
+          ./tools/check-first-start.ps1 -Exe AiMouseDictation.exe -Previous previous/AiMouseDictation.exe
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

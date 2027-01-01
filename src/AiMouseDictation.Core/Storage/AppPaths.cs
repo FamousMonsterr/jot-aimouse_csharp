@@ -12,6 +12,19 @@ public sealed class AppPaths
     }
 
     public string Root { get; }
+
+    /// <summary>No version of the program has worked here yet: the folder is not there or has nothing in it. Every version since
+    /// the first writes its journal here before it reads the settings, so this is asked before anything is written. A folder
+    /// that cannot be looked into counts as used.</summary>
+    public bool IsUnused
+    {
+        get
+        {
+            try { return !Directory.Exists(Root) || !Directory.EnumerateFileSystemEntries(Root).Any(); }
+            catch (Exception) { return false; }
+        }
+    }
+
     public string Recordings => Path.Combine(Root, "recordings");
     public string SettingsFile => Path.Combine(Root, "settings.json");
     public string LogFile => Path.Combine(Root, "app.log");

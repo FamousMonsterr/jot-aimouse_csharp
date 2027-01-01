@@ -24,7 +24,7 @@ Both files are built on GitHub automatically and attached to every release. The 
 
 Plug in the mouse's USB receiver, start the program and walk through the setup: it finds the mouse, asks you to press its buttons and checks the microphone.
 
-**Updates come from inside the program.** It checks the releases at start and every 6 hours. When a new version is out, the tray shows a notification and «About» gets a card with the notes and a «Download and update» button: the file is downloaded from GitHub, checked, and replaces the running program («Restart and update»). Nothing is downloaded without your click. For a copy installed in Program Files the update is done by the installer — Windows asks for permission once.
+**Updates come from inside the program.** It checks the releases at start and every 6 hours. When a new version is out, the tray shows a notification and «About» gets a card with the notes and a «Download and update» button: the file is downloaded from GitHub, checked, and replaces the running program («Restart and update»). A new version is not downloaded without your click; the speech model of TinyASR (37 MB, see below) is, on a new installation or when Parakeet was the engine. For a copy installed in Program Files the update is done by the installer — Windows asks for permission once.
 
 ## Languages
 
@@ -34,10 +34,13 @@ Plug in the mouse's USB receiver, start the program and walk through the setup: 
 
 | Engine | What you need | Languages |
 |---|---|---|
-| **MicLink cloud (model 61)** — the default | nothing: the key is built in | **32 languages**, listed below. You choose the language yourself: the cloud cannot detect it, and with the wrong one you get nothing or nonsense. Tray icon → «Language», or Settings → «Dictation». |
+| **On this computer — TinyASR** (Telegram) — the default of new installations since 0.1.30 | nothing: the model (37 MB from the Hugging Face hub) is downloaded by the program itself. Until it is there and works, the previous engine dictates — the MicLink cloud on a new installation — also when the download fails or there is no network; it is tried again every 10 minutes | **Russian, English, Ukrainian**, with commas, full stops and capital letters. The language is that of Settings → «Dictation»; a switch between it and English is usually noticed from the sound. The sound never leaves the computer. |
+| **MicLink cloud (model 61)** — the default for the other languages and before 0.1.30 | nothing: the key is built in | **32 languages**, listed below. You choose the language yourself: the cloud cannot detect it, and with the wrong one you get nothing or nonsense. Tray icon → «Language», or Settings → «Dictation». |
 | **Deepgram Nova-3** | your own key | The language presets of the original Jot: multi (automatic), Russian, English, Ukrainian, German, French, Spanish, Italian, Portuguese, Polish, Turkish, Japanese, Korean, Chinese, Arabic, Hindi. |
 | **Google Gemini** | your own key | The model detects the language itself. |
-| **On this computer** — NVIDIA Parakeet v3 | nothing to sign up for: the model (691 MB of files from the Hugging Face hub) is installed once by the button «Install the model» on the page «Dictation» | **25 European languages**: Bulgarian, Croatian, Czech, Danish, Dutch, English, Estonian, Finnish, French, German, Greek, Hungarian, Italian, Latvian, Lithuanian, Maltese, Polish, Portuguese, Romanian, Slovak, Slovenian, Spanish, Swedish, Russian, Ukrainian. The model detects the language itself and puts commas, full stops and capital letters. The sound never leaves the computer; the recognition takes about a tenth of the sound's length on a six-core processor. |
+| **On this computer — NVIDIA Parakeet v3** | nothing to sign up for: the model (691 MB of files from the Hugging Face hub) is installed once by the button «Install the model» on the page «Dictation» | **25 European languages**: Bulgarian, Croatian, Czech, Danish, Dutch, English, Estonian, Finnish, French, German, Greek, Hungarian, Italian, Latvian, Lithuanian, Maltese, Polish, Portuguese, Romanian, Slovak, Slovenian, Spanish, Swedish, Russian, Ukrainian. The model detects the language itself and puts commas, full stops and capital letters. The sound never leaves the computer; the recognition takes about a tenth of the sound's length on a six-core processor. |
+
+**TinyASR or Parakeet v3?** On our runs over public recordings (2027-01-01) TinyASR made fewer errors in read Russian and as many in live Russian speech, answers several times faster and takes less than a tenth of the memory. Parakeet v3 is clearly better at short commands with names and titles, a little better in English, and knows 22 languages more. An update moves those who dictated in Russian, English or Ukrainian with Parakeet to TinyASR once; Parakeet can be chosen again on the page «Dictation», and its files stay where they are. Who dictates with the cloud stays on it — the two were not compared — and can choose TinyASR on the same page.
 
 The 32 languages of the MicLink cloud: Bulgarian, Catalan, Chinese (Traditional), Croatian, Czech, Danish, Dutch, English, Filipino, Finnish, French, German, Greek, Hebrew, Hungarian, Italian, Japanese, Korean, Lithuanian, Malay, Polish, Portuguese, Romanian, Russian, Serbian, Slovak, Spanish, Swedish, Tamil, Thai, Turkish, Ukrainian.
 
@@ -90,7 +93,7 @@ The tray icon (Windows 11 hides it next to the clock — drag it out): **mouse �
 * **The pill** as in Jot: the resting dot → «Dictate», the wave of five bars, the end of a phrase on one line, the lock and «Stop», «Still working…», the «N words» tick, hints, the error with a shake. Every change of the state comes and goes as Jot's: what was there fades out where it stood while the next one fades in at its full size; the circle with the small mark also grows from 0,6 of its size.
 * **Dictation**: holding the button, hands-free mode, the 10-minute limit, cancelling, losing the receiver in the middle of a recording (what was recognized already is inserted).
 * **Text insertion**: clipboard + Ctrl+V (your clipboard comes back a second later) or typing character by character; if you switched windows during the dictation, the text is only copied. When the caret stands after other words, a space is put in front of the text, so that the new words do not stick to the old ones (switched off in «General»). Into a program on Chromium whose page shows nothing to UI Automation the text is pasted without a check once dictations were inserted into that program before, and it stays on the clipboard (since 0.1.26).
-* **Engines**: the MicLink cloud (the default), Deepgram Nova-3 (batch and live, with a fallback to batch), Google Gemini (recognition, live mode), and «On this computer» — NVIDIA Parakeet v3 on the processor of the PC itself, without a cloud (since 0.1.24).
+* **Engines**: TinyASR on the processor of the PC itself (the default of new installations since 0.1.30), the MicLink cloud, Deepgram Nova-3 (batch and live, with a fallback to batch), Google Gemini (recognition, live mode), and NVIDIA Parakeet v3, also without a cloud (since 0.1.24).
 * **Text cleanup** (Gemini): removes filler words and self-corrections, adds punctuation, adapts to the app; the result is checked so that the model invents nothing.
 * **Dictionary**: terms and «hears as», hints for the engines, correction rules, import and export of CSV.
 * **The computer's microphone**: the device is chosen from the tray, the recording goes on when the device changes.
@@ -154,13 +157,13 @@ Not verified live yet: a paste without a check into the real blind page of a des
 * **The MicLink cloud is used unofficially**, with a request «as model 61», the profile for which Russian is allowed there. It can stop working at any moment.
 * **The MicLink cloud is not encrypted**: the sound goes as it is, over an open channel, to the vendor's servers — the Hong Kong node (`att.miclink.net`) first, the Shenzhen one (`live.miclink.net`) when the first is unavailable.
 * **With Deepgram or Gemini** the sound goes only to that service, with your key.
-* **With «On this computer»** the sound does not leave the computer at all: the recognition runs in the program itself. The model files (691 MB) are downloaded once from the Hugging Face hub (`huggingface.co`, or its mirror `hf-mirror.com` when the first is not reached): the download begins only by the button «Install the model» on the page «Dictation» (since 0.1.25) and goes on from where it stopped when the button is pressed again; once the model is in place the engine is turned on by a second press, «Turn on the engine “On this computer”» — not by itself.
-* The program has no servers of its own. It reads the releases of this repository on GitHub to look for updates; nothing is downloaded without your click.
+* **With «On this computer»** the sound does not leave the computer at all: the recognition runs in the program itself. Since 0.1.30 the model of TinyASR (37 MB) is downloaded once by the program itself, without a question, on a new installation and for those who dictated with Parakeet (for others, when they choose TinyASR), and the engine comes on when it works; the button «Stop» of its card, or another engine in the list, ends that. The files of Parakeet v3 (691 MB) are downloaded once from the Hugging Face hub (`huggingface.co`, or its mirror `hf-mirror.com` when the first is not reached): the download begins only by the button «Install the model» on the page «Dictation» (since 0.1.25) and goes on from where it stopped when the button is pressed again; once the model is in place the engine is turned on by a second press, «Turn on the engine “On this computer”» — not by itself.
+* The program has no servers of its own. It reads the releases of this repository on GitHub to look for updates; but for the model of TinyASR nothing is downloaded without your click.
 * Dictations are kept on your computer, in `%LOCALAPPDATA%\AiMouseDictation`, together with the recordings; the retention is set on the «Privacy» page, and History can be cleared with one button.
 
 ## Build from the sources
 
-You need the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) and PowerShell 7:
+You need the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) and PowerShell 7, and [Rust](https://rustup.rs) with the MSVC build tools for the library of TinyASR (`tools/build-tinyasr.ps1`, run by the build):
 
 ```
 pwsh -NoProfile -File tools/build.ps1
@@ -173,6 +176,7 @@ Checks and tools:
 ```
 dotnet run --project checks/AiMouseDictation.Checks -- unit
 dotnet run --project checks/AiMouseDictation.Checks -- strings
+dotnet run --project checks/AiMouseDictation.Checks -- tinyasr
 dotnet run --project checks/AiMouseDictation.Checks -- paste-live
 dotnet run --project checks/AiMouseDictation.Checks -- wav recording.wav --coordinator
 dotnet run --project checks/AiMouseDictation.Checks -- miclink-langs recording.wav DE_DE FR_FR
@@ -184,8 +188,9 @@ pwsh -NoProfile -File tools/screenshots.ps1
 | `src/AiMouseDictation.Core` | the core without an interface: HID and the mouse protocol, audio, the recognition engines, text cleanup, the dictation coordinator, insertion, history, the dictionary |
 | `src/AiMouseDictation.App` | the WPF application: the pill, the tray, the windows, the wizard, sounds |
 | `checks/AiMouseDictation.Checks` | the console checks |
-| `tools/` | `build.ps1` (the single exe), `build-installer.ps1`, `screenshots.ps1` (the pictures of this page, drawn by the app itself), `release-notes.ps1` |
+| `tools/` | `build.ps1` (the single exe), `build-tinyasr.ps1` (the library of TinyASR), `build-installer.ps1`, `check-first-start.ps1` (the engine the built exe comes to by itself, new and updated), `screenshots.ps1` (the pictures of this page, drawn by the app itself), `release-notes.ps1` |
 | `sounds/` | the interface sounds (Kenney, CC0) |
+| `third_party/tinyasr/` | where the library of TinyASR comes from, its licence; the built `tinyasr.dll` lands here |
 | `third_party/VBCABLE/` | the original VB-CABLE package — the virtual microphone of the «mouse — microphone for apps» mode |
 
 ## License and thanks

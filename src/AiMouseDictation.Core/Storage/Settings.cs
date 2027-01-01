@@ -1,3 +1,4 @@
+using AiMouseDictation.Core.Engines.Local;
 using AiMouseDictation.Core.Engines.MicLink;
 using AiMouseDictation.Core.Input;
 using AiMouseDictation.Core.Mouse;
@@ -9,7 +10,14 @@ using static AiMouseDictation.Core.Localization.Text;
 namespace AiMouseDictation.Core.Storage;
 
 /// <summary>Who recognizes. The order is the one of the menu; the setting keeps the number, so new engines go to the end.</summary>
-public enum TranscriptionProvider { MicLink, Deepgram, Gemini, Local }
+public enum TranscriptionProvider { MicLink, Deepgram, Gemini, Local, TinyAsr }
+
+public static class TranscriptionProviderExtensions
+{
+    /// <summary>The sound is recognized on this computer.</summary>
+    public static bool IsLocal(this TranscriptionProvider provider) => provider is TranscriptionProvider.Local or TranscriptionProvider.TinyAsr;
+}
+
 public enum AudioSource { MouseMic, SystemMic }
 public enum InsertionMode { Paste, Type }
 public enum HotkeyKey { RightCtrl, RightAlt, CapsLock, ScrollLock, F8, F9, Pause }
@@ -186,7 +194,13 @@ public static class QuickCells
 
 public sealed class AppSettings
 {
+    /// <summary>Who recognizes now. TinyASR is the default since 0.1.30, but it comes here only when its model works
+    /// (<see cref="SwitchToTinyAsr"/>): a new installation begins with the cloud, which needs nothing.</summary>
     public TranscriptionProvider Provider { get; set; } = TranscriptionProvider.MicLink;
+    /// <summary>TinyASR takes the place of <see cref="Provider"/> as soon as its model is downloaded, checked and loaded.</summary>
+    public bool SwitchToTinyAsr { get; set; }
+    /// <summary>Whether this installation goes to TinyASR, the default since 0.1.30, has been decided (once).</summary>
+    public bool TinyAsrDefaultApplied { get; set; }
     /// <summary>Interface language: "" as in Windows, "ru" or "en".</summary>
     public string UiLanguage { get; set; } = "";
     /// <summary>MicLink cloud language for model 61 (one of MicLinkOptions.Languages). The cloud cannot detect it. A new
@@ -346,6 +360,23 @@ public sealed class SettingsStore
             if (value.KeyboardHotkeyEnabled && key != 0)
                 value.KeyboardButtons.Add(new KeyboardButton { Id = "hotkey", Keys = KeyTrigger.Format(key, 0), Action = MouseAction.DictateHold });
         }
+        if (!value.TinyAsrDefaultApplied)
+        {
+            // An update moves only the users of Parakeet. The cloud stays whether it was chosen or never touched: settings
+            // without an engine, or none that can be read, are those of a user of the cloud — a new installation has been
+            // through StartNew. So does everyone whose dictation language the pack of TinyASR does not have.
+            value.TinyAsrDefaultApplied = true;
+            value.SwitchToTinyAsr = value.Provider == TranscriptionProvider.Local && TinyAsrLanguages.Of(value.MicLinkLanguage) is not null;
+        }
+    }
+
+    /// <summary>The settings of a new installation, written at once: TinyASR is its engine as soon as the model works. Later
+    /// starts find the file, so a first start that was broken off is still a new installation.</summary>
+    public static void StartNew(string path)
+    {
+        var value = new AppSettings { TinyAsrDefaultApplied = true };
+        value.SwitchToTinyAsr = TinyAsrLanguages.Of(value.MicLinkLanguage) is not null;
+        JsonFile.Save(path, value);
     }
 
     /// <summary>The name of the slot of a button of the mouse, as <see cref="AppSettings.ButtonCommands"/> knows it.</summary>

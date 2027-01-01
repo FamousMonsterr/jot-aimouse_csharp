@@ -444,6 +444,7 @@ public sealed class PillView : FrameworkElement
             ("copied", Notice(PillTexts.CopiedToClipboard)),
             ("blind", Notice(PillTexts.InsertedBlind)),
             ("switched", Notice(PillTexts.SwitchedApps)),
+            ("tinyasr", Notice(PillTexts.SwitchedToTinyAsr)),
             ("held", Notice(T("Здесь нельзя вставить — сохранено в истории"))),
         };
         foreach (var failure in Enum.GetValues<FailureKind>())
