@@ -196,6 +196,13 @@ public static partial class Program
             return (settings, service, way, told);
         }
         TranscriptionProvider Engine(SettingsStore settings) => settings.Read(s => s.Provider);
+        // Failures are counted as they are told: the next attempt may begin before a look at the state would see one.
+        Func<int> FailuresOf(LocalService of)
+        {
+            var failures = 0;
+            of.Model.Changed += () => { if (of.Model.State == LocalModelState.Failed) Interlocked.Increment(ref failures); };
+            return () => Volatile.Read(ref failures);
+        }
         const string Parakeet = """{"provider":3,"micLinkLanguage":"RU_RU"}""";
         const string Cloud = """{"provider":0,"micLinkLanguage":"RU_RU"}""";
 
@@ -221,19 +228,22 @@ public static partial class Program
         server.Slow.Clear();
 
         // No network: the engine of before stays for as long as it takes, and the next start goes on.
-        var offline = Make(Cloud, host: $"http://localhost:{FreeTcpPort()}/", retryMs: 50);
+        // Windows tries a refused address for two seconds before it says so, and a download makes six attempts.
+        var offline = Make(Cloud, host: $"http://127.0.0.1:{FreeTcpPort()}/", retryMs: 50);
+        var failures = FailuresOf(offline.Service);
         offline.Switch.Start();
-        C(await Until(() => offline.Service.Model.State == LocalModelState.Failed) && Engine(offline.Settings) == TranscriptionProvider.MicLink && offline.Switch.Pending, "offline: the download fails, the cloud goes on dictating, the switch waits");
-        var failures = 0;
-        offline.Service.Model.Changed += () => { if (offline.Service.Model.State == LocalModelState.Failed) Interlocked.Increment(ref failures); };
-        C(await Until(() => failures >= 2) && Engine(offline.Settings) == TranscriptionProvider.MicLink, "offline: it is tried again and again by itself");
+        C(await Until(() => failures() >= 1, 60) && Engine(offline.Settings) == TranscriptionProvider.MicLink && offline.Switch.Pending, "offline: the download fails, the cloud goes on dictating, the switch waits");
+        C(await Until(() => failures() >= 2, 60) && Engine(offline.Settings) == TranscriptionProvider.MicLink && offline.Switch.Pending, "offline: it is tried again by itself");
         offline.Switch.Dispose();
 
         // The network comes back: the next attempt succeeds.
         server.Refuse["speech.bin.gz"] = 6;
         var back = Make(Cloud, retryMs: 100);
+        var refusals = FailuresOf(back.Service);
+        var engineAtFailure = (TranscriptionProvider)(-1);
+        back.Service.Model.Changed += () => { if (back.Service.Model.State == LocalModelState.Failed) engineAtFailure = Engine(back.Settings); };
         back.Switch.Start();
-        C(await Until(() => back.Service.Model.State == LocalModelState.Failed) && Engine(back.Settings) == TranscriptionProvider.MicLink, "a server that refuses: the cloud stays");
+        C(await Until(() => refusals() >= 1) && await Until(() => engineAtFailure == TranscriptionProvider.MicLink), "a server that refuses: the cloud stays");
         C(await Until(() => Engine(back.Settings) == TranscriptionProvider.TinyAsr), "a later attempt succeeds and the engine changes without a press");
         back.Switch.Dispose();
 
