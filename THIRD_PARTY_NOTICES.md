@@ -41,6 +41,36 @@ This project is a Windows rewrite of open-source work by others. Their licences 
 The origin of VB-CABLE: www.vb-cable.com.
 VB-CABLE is a donationware, all participations are welcome.
 
+## TinyASR — dkaraush and Telegram
+
+* Library: https://github.com/dkaraush/tinyasr, commit `82df8aaa266baacd80f54f80459028dd24e55b31`, unchanged
+* Model: https://huggingface.co/TelegramMessenger/TinyASR (`en-ru-uk.tzf`, `tinylid.bin`, `silero_vad.onnx`)
+* Licence: Apache License 2.0 — the text is in `third_party/tinyasr/LICENSE`. The authors say the models were trained primarily on YODAS v3 (ESPnet, CC BY 3.0).
+* Used: recognition on this computer, the default engine. `tinyasr.dll` is built from the source by `tools/build-tinyasr.ps1` and ships inside the exe; the model is downloaded by the program.
+
+## Silero VAD — Copyright (c) Silero Team
+
+* https://github.com/snakers4/silero-vad
+* Licence: MIT
+* Used: finding speech in a recording; part of TinyASR and of its model.
+
+## Parakeet TDT 0.6B v3 — NVIDIA
+
+* https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3, as the files of https://huggingface.co/csukuangfj made for sherpa-onnx
+* Licence: Creative Commons Attribution 4.0 (CC BY 4.0)
+* Used: recognition on this computer, when it is chosen. The files are not in the exe: they are downloaded at the user's request.
+
+## sherpa-onnx — Copyright (c) Xiaomi Corporation and the k2-fsa authors; ONNX Runtime — Copyright (c) Microsoft Corporation
+
+* https://github.com/k2-fsa/sherpa-onnx — Apache License 2.0; https://github.com/microsoft/onnxruntime — MIT
+* Used: they run Parakeet (`org.k2fsa.sherpa.onnx`).
+
+## FLEURS — Google
+
+* https://huggingface.co/datasets/google/fleurs
+* Licence: Creative Commons Attribution 4.0 (CC BY 4.0)
+* Used: two recordings in `checks/AiMouseDictation.Checks/samples`, for the check of TinyASR; not part of the program.
+
 ## MicLink cloud
 
 Recognition through the MicLink cloud is an unofficial use of a vendor service; this project is not affiliated with MicLink, VenFish or the mouse vendor.

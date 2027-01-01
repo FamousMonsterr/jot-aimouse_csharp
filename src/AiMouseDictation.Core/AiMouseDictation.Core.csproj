@@ -12,6 +12,12 @@
     <PackageReference Include="org.k2fsa.sherpa.onnx" Version="2.0.3" />
   </ItemGroup>
   <ItemGroup>
+    <!-- The library of TinyASR (Apache-2.0), the default engine: built from its source by tools/build-tinyasr.ps1. Without it
+         the program works, but that engine does not load. -->
+    <None Include="..\..\third_party\tinyasr\*.dll;..\..\third_party\tinyasr\*.so" Link="%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
     <!-- The Checks project tests the audio ring of the virtual microphone directly. -->
     <InternalsVisibleTo Include="AiMouseDictation.Checks" />
   </ItemGroup>

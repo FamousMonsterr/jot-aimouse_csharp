@@ -6,3 +6,7 @@ publish/
 *.user
 *.suo
 AiMouseDictation.exe
+# built from its source by tools/build-tinyasr.ps1
+third_party/tinyasr/tinyasr.dll
+third_party/tinyasr/tinyasr.commit
+third_party/tinyasr/libtinyasr.so

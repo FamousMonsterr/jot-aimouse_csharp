@@ -36,6 +36,8 @@ public static class PillTexts
 
     public static string CopiedToClipboard => T("Скопировано — щёлкните в поле ввода и нажмите Ctrl+V");
     public static string SwitchedApps => T("Вы переключили окно — нажмите Ctrl+V");
+    /// <summary>The model of TinyASR is in place and the engine has changed by itself. One line of the pill.</summary>
+    public static string SwitchedToTinyAsr => T("Теперь диктует TinyASR — на этом компьютере");
     /// <summary>The text went into a page that showed UI Automation nothing, without a check: it is where the keyboard focus of
     /// that page was, and on the clipboard. A notice is one line of the pill: the check of the pop measures it.</summary>
     public static string InsertedBlind => T("Вставлено без проверки — нет текста? Он в буфере обмена");
@@ -166,7 +168,7 @@ public sealed class PillController(DictationCoordinator coordinator, SettingsSto
     }
 
     private string Badge(string? language) => settings.Read(s => s.Provider) == TranscriptionProvider.Local
-        ? "LOCAL"                                   // the model finds the language itself: the badge says which engine listens
+        ? "LOCAL"                                   // Parakeet finds the language itself: the badge says which engine listens
         : language?.ToUpperInvariant() switch
     {
         null or "" => "",
@@ -367,7 +369,7 @@ public sealed class PillController(DictationCoordinator coordinator, SettingsSto
                 ScheduleDismiss(TimeSpan.FromSeconds(5), null);
                 break;
             case Outcome.QueuedForRetry:
-                ApplyState(new PillState(PillKind.Notice, Text: PillTexts.Queued(settings.Read(s => s.Provider) == TranscriptionProvider.Local, coordinator.QueuedReason)), true);
+                ApplyState(new PillState(PillKind.Notice, Text: PillTexts.Queued(settings.Read(s => s.Provider).IsLocal(), coordinator.QueuedReason)), true);
                 ScheduleDismiss(TimeSpan.FromSeconds(4), null);
                 break;
             case Outcome.HeldForSecureField:

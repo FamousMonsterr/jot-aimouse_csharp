@@ -25,12 +25,25 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
+      - name: Build the TinyASR library
+        shell: pwsh
+        run: ./tools/build-tinyasr.ps1
+
       - name: Unit checks
         run: dotnet run --project checks/AiMouseDictation.Checks -c Release -- unit
+
+      # The real model from the Hugging Face hub through the library just built, on two recordings.
+      - name: TinyASR on Windows
+        run: dotnet run --project checks/AiMouseDictation.Checks -c Release -- tinyasr
 
       - name: Publish single-file exe
         shell: pwsh
         run: ./tools/build.ps1 -Configuration Release
+
+      # The exe itself, as a new installation and as an update: it comes to TinyASR without a press.
+      - name: First start of the exe
+        shell: pwsh
+        run: ./tools/check-first-start.ps1 -Exe AiMouseDictation.exe
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
